@@ -450,10 +450,15 @@ extension LibraryStore {
 }
 
 extension LibraryStore {
-  func preserveFailedEdit(id:String,title:String,text:String,format:Int, clearSourceDraft:Bool = false) throws {
+  /// Pass the ID of an earlier copy to update it as more of the same edit arrives.
+  @discardableResult func preserveFailedEdit(id:String,title:String,text:String,format:Int,
+                                             clearSourceDraft:Bool = false, updating copyID:String? = nil) throws -> String {
     var row = try writableNote(id)
     guard [1,2].contains(format) else { throw LibraryError.unavailable }
-    row.id = Self.id()
+    let existing = copyID.flatMap { data.items[$0] }.flatMap {
+      $0.fields["is_conflict"] == "1" && $0.fields["conflict_original_id"] == id && $0.libraryDeleted == 0 ? $0.id : nil
+    }
+    row.id = existing ?? Self.id()
     row.title = title.components(separatedBy:.newlines).joined(separator:" ")
     row.body = text
     row.fields["markup_language"] = String(format)
@@ -465,6 +470,7 @@ extension LibraryStore {
       Self.transferStaging(from:id,to:row,in:&state)
       enqueue(row,in:&state)
     }
+    return row.id
   }
   func setOffline(_ id:String,_ flag:Bool) throws {
     guard canRead(notebookID:id) else { throw LibraryError.unavailable }

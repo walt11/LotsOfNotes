@@ -49,6 +49,13 @@ extension LibraryStore: JoplinSyncStore {
     issued.formUnion(ordered.map(\.token))
     return ordered
   }
+  /// Queued edits to a shared item this account can no longer change. They stay
+  /// on the device, but pendingSyncItems never offers them for upload.
+  func heldSyncItemIDs() -> Set<String> {
+    Set(data.pending.values.map(\.item).filter {
+      !$0.libraryShare.isEmpty && data.settings.shareAccess?[$0.libraryShare] != true
+    }.map(\.id))
+  }
   func acknowledgeSync(token: String) throws {
     guard let change = data.pending[token] else { return }
     let merge = data.settings.pendingMerges?.contains {

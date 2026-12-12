@@ -38,6 +38,12 @@ enum JoplinKeychain {
       throw JoplinFault.message("The server session could not be saved in Keychain.")
     }
   }
+  static func delete() throws {
+    let result = SecItemDelete(item as CFDictionary)
+    guard result == errSecSuccess || result == errSecItemNotFound else {
+      throw JoplinFault.message("The server session could not be removed from Keychain. Try again.")
+    }
+  }
 }
 
 private final class JoplinRedirectPolicy: NSObject, URLSessionTaskDelegate {

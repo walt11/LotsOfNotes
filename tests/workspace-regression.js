@@ -309,10 +309,12 @@ async function runWorkspaceRegression(phase) {
     await click('.ln-bookrow [data-book-id="' + dest + '"]');
     await action('book-actions'); await action('organize-book'); await action('book-color');
     const designs = all('.ln-cover-grid .ln-cover-design');
-    assert(designs.length === 16 && all('.ln-cover-grid input').length === 24, 'Missing cover styles');
+    const coverInputs = all('.ln-cover-grid input');
+    assert(designs.length === 48 && new Set(coverInputs.map(input => input.value)).size === 56, 'Missing cover styles');
+    assert(new Set(coverInputs.map(input => input.getAttribute('aria-label'))).size === 56, 'Ambiguous cover labels');
     await Promise.all(designs.map(image => image.decode()));
     const row = '.ln-bookrow [data-book-id="' + dest + '"] ';
-    for (const style of ['folder-manila', 'book-spiral']) {
+    for (const style of ['folder-manila', 'book-spiral', 'folder-cobalt', 'book-cobalt', 'book-silver']) {
         await click('.ln-cover-option input[value="' + style + '"]');
         await click('.ln-dialog button[type=submit]');
         const icon = await wait(() => $(row + '[data-color="' + style + '"] img'), 'Sidebar cover missing');
@@ -338,7 +340,7 @@ async function runWorkspaceRegression(phase) {
         getComputedStyle(logo).objectFit === 'contain', 'Unexpected background or logo cropping');
     await action('shelf');
     await wait(() => $('.ln-book-card[data-book-id="' + dest + '"] .ln-cover-art'), 'Shelf artwork missing');
-    record('Verified all 24 covers, folder and notebook selection, photo preview, opt-out, sidebar and shelf.');
+    record('Verified all 56 covers, folder and notebook selection, photo preview, opt-out, sidebar and shelf.');
     await openNote(source);
     await tool('toolbar');
     assert(!visible(formatting), 'Toolbar did not remain collapsed for relaunch');

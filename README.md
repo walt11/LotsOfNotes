@@ -47,7 +47,7 @@ Use **⋯** in the editor or notebook heading, or right-click the corresponding 
 - **Copy App Link** copies a direct link to the note or notebook. Opening it requires access to that item in Lots of Notes.
 - **Note actions → Organize** offers moving, additional notebooks, tags, protection, templates and eligible merge or Markdown source actions. **Export and print** includes publishing.
 - **Notebook actions → Organize** includes rename, cover, notebook space, move and **Set as capture default** for eligible private notebooks. **Access and storage** contains offline files and local locks. **Share notebook** invites people to the notebook.
-- Choose **Notebook cover** to pick a folder, notebook or landscape, or upload an image. The preview keeps transparent areas. When the app detects a white background around the subject, turn off **Remove white background** to keep it. Click **Save** to apply the preview.
+- Choose **Notebook cover** to pick a folder, notebook or landscape, or upload an image. Folders and notebooks share [16 matching colors](assets/CoverColors.png) alongside their original designs. The preview keeps transparent areas. When the app detects a white background around the subject, turn off **Remove white background** to keep it. Click **Save** to apply the preview.
 
 Drag a note onto a notebook to move it. Option-drag or choose **Organize → Add to notebooks** for additional memberships with compatible sharing permissions. Edits update one note everywhere. Stock Joplin shows the primary notebook and may display Lots of Notes metadata notebooks. Share through the primary notebook.
 

@@ -124,6 +124,8 @@ final class LibraryDatabase {
       }
     }
   }
+  /// Deleted rows stay readable in free pages until the file is rebuilt.
+  func compact() throws { try execute("VACUUM") }
   // Narrow commits are used only by operations whose complete write set is
   // known. All modes use the same SQLite transaction and stale-writer guard.
   enum CommitScope {

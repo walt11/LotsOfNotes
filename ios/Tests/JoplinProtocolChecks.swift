@@ -23,7 +23,7 @@
     static var failNextConfig = false
     static var loseNextRevocation = false
     static var offlineBinary = false
-    static var failNextItem = Set<String>()
+    static var failNextItem = Set<String>(), rejected = Set<String>()
     static var requestFlags = [(method:String,cellular:Bool,expensive:Bool)]()
     static var publicToken: String?, roleChanged = false, stoppedSharing = false
     static var cryptoInfo: [String: Any]?, encryptedNoteID: String?
@@ -225,6 +225,7 @@
       }
       if method == "PUT" {
         if Self.failNextItem.remove(name) != nil { json(503, [:]); return }
+        if Self.rejected.contains(name) { json(403, [:]); return }
         if let incoming = Self.race.removeValue(forKey: name) { Self.content[name] = incoming }
         if let previous = r.value(forHTTPHeaderField: "If-Match") {
           Self.guardedWrites += 1
@@ -290,6 +291,7 @@
       resources[remote.id] = cache
     }
     func canFetchResource(id: String) -> Bool { id == resourceID }
+    func eraseLibrary() throws { cursor = [:]; items = [:]; outbox = [] }
     func applySharedNotebook(id: String, shareID: String) throws {}
     func shareTransitionItems(notebookID: String) throws -> [JoplinSyncItem] { [] }
     func applySharePermissions(_ writable: [String: Bool], owned: Set<String>) throws {
@@ -347,7 +349,7 @@
       let server = JoplinServer(network: URLSession(configuration: config),settings:preferences)
       let store = FixtureStore()
       let sync = JoplinSync(
-        store: store, client: server, readCredentials: { nil }, writeCredentials: { _ in })
+        store: store, client: server, readCredentials: { nil }, writeCredentials: { _ in }, deleteCredentials: {})
       try await sync.connect(
         serverURL: "https://sync.example.test/base/", email: "person@example.test",
         password: "synthetic")
@@ -497,6 +499,9 @@
         "encrypted profile allowed plaintext")
       try await personalEncryptionChecks(server)
       try await recoveryChecks(server)
+      let encryption = URL(fileURLWithPath: CommandLine.arguments[1])
+      try await isolationChecks(server, encryption: encryption)
+      try await sessionChecks(server)
       try require(ProtocolFixture.requestFlags.contains { $0.method == "GET" } &&
         ProtocolFixture.requestFlags.contains { $0.method == "PUT" } &&
         ProtocolFixture.requestFlags.allSatisfy { !$0.cellular && !$0.expensive },
@@ -513,7 +518,7 @@
         userID: "user1")
       func engine(_ store: LibraryStore) throws -> JoplinSync {
         try store.setSyncCursor(session.account, for: "mobile-account")
-        return JoplinSync(store:store,client:server,readCredentials:{session},writeCredentials:{_ in})
+        return JoplinSync(store:store,client:server,readCredentials:{session},writeCredentials:{_ in},deleteCredentials:{})
       }
       func setup(shared: Bool = false) throws -> (JoplinSyncItem,JoplinSyncItem) {
         ProtocolFixture.content.removeAll()
@@ -678,7 +683,7 @@
       let session = JoplinCredentials(base: URL(string: "https://sync.example.test/base")!,
           email: "qa", sessionID: token, userID: "user1")
       func restore() -> JoplinSync {
-        JoplinSync(store:store,client:server,readCredentials:{session},writeCredentials:{_ in})
+        JoplinSync(store:store,client:server,readCredentials:{session},writeCredentials:{_ in},deleteCredentials:{})
       }
       let before = ProtocolFixture.requests.count
       for owner in [nil, "another account"] {
@@ -730,7 +735,7 @@
       try store.setSyncCursor(credentials.account, for: "mobile-account")
       let sync = JoplinSync(
         store: store, client: server, pollInterval: .milliseconds(600),
-        editDelay: .milliseconds(15), readCredentials: { credentials }, writeCredentials: { _ in })
+        editDelay: .milliseconds(15), readCredentials: { credentials }, writeCredentials: { _ in }, deleteCredentials: {})
       func waitFor(_ description: String, _ predicate: () -> Bool) async throws {
         let clock = ContinuousClock()
         let limit = clock.now.advanced(by: .seconds(5))
@@ -865,7 +870,7 @@
           ]))
       let store = FixtureStore()
       let sync = JoplinSync(
-        store: store, client: server, readCredentials: { nil }, writeCredentials: { _ in })
+        store: store, client: server, readCredentials: { nil }, writeCredentials: { _ in }, deleteCredentials: {})
       let before = ProtocolFixture.requests.filter { $0.0 == "PUT" }.count
       try await sync.connect(
         serverURL: "https://sync.example.test/base", email: "synthetic", password: "synthetic")
@@ -953,6 +958,187 @@
       print(
         "PASS: 18 encrypted notes, retired key isolation, passphrase checks, authenticated file transfers and downgrade protection."
       )
+    }
+    @MainActor static func isolationChecks(_ server: JoplinServer, encryption file: URL) async throws {
+      let fixture = try JoplinServer.obj(Data(contentsOf: file))
+      let session = JoplinCredentials(
+        base: URL(string: "https://sync.example.test/base")!, email: "qa", sessionID: token,
+        userID: "user1")
+      func reset() {
+        ProtocolFixture.content = [:]
+        ProtocolFixture.bulkIDs = []
+        ProtocolFixture.requests = []
+        ProtocolFixture.encryptedNoteID = nil
+        ProtocolFixture.cryptoInfo = nil
+        ProtocolFixture.encrypted = false
+        ProtocolFixture.stoppedSharing = true
+        ProtocolFixture.rejected = []
+      }
+      defer {
+        reset()
+        ProtocolFixture.accepted = false
+        ProtocolFixture.incomingWrite = 0
+        ProtocolFixture.stoppedSharing = false
+      }
+      ProtocolFixture.accepted = true
+      ProtocolFixture.incomingWrite = 1
+      func library(shared: Bool = false) throws -> (LibraryStore, JoplinSync, JoplinSyncItem) {
+        reset()
+        var fields = ["updated_time": "1000"]
+        if shared { fields["share_id"] = "incoming"; fields["is_shared"] = "1" }
+        ProtocolFixture.content[folderID + ".md"] = try JoplinWire.encode(
+          .init(id: folderID, type: 2, title: "Folder", body: "", fields: fields))
+        fields["parent_id"] = folderID
+        fields["markup_language"] = "2"
+        let note = JoplinSyncItem(id: noteID, type: 1, title: "Note", body: "baseline", fields: fields)
+        ProtocolFixture.content[noteID + ".md"] = try JoplinWire.encode(note)
+        let store = try LibraryStore(
+          directory: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+        try store.setSyncCursor(session.account, for: "mobile-account")
+        return (store, JoplinSync(store: store, client: server, readCredentials: { session },
+          writeCredentials: { _ in }, deleteCredentials: {}), note)
+      }
+      func addPersonalNotes(_ store: LibraryStore) throws -> [String] {
+        let book = try store.createNotebook(title: "Personal")
+        return try (0..<12).map { try store.createNote(notebookID: book.id, title: "P\($0)", body: "text").id }
+      }
+      func uploaded(_ ids: [String]) -> Int { ids.filter { ProtocolFixture.content[$0 + ".md"] != nil }.count }
+
+      // A server restored from a backup, and a server that rejects one note.
+      for rejected in [false, true] {
+        var (store, sync, note) = try library()
+        defer { try? FileManager.default.removeItem(at: store.directory) }
+        try await sync.sync()
+        try store.saveNote(id: noteID, title: "Note", body: "edited", expectedUpdatedAt: 1000)
+        if rejected { ProtocolFixture.rejected = [noteID + ".md"] }
+        else {
+          note.fields["updated_time"] = "500"
+          ProtocolFixture.content[noteID + ".md"] = try JoplinWire.encode(note)
+        }
+        // This note is in the same notebook and links to the paused one.
+        let linked = try store.createNote(notebookID: folderID, title: "Link", body: "[x](:/\(noteID))").id
+        let ids = try addPersonalNotes(store) + [linked]
+        do { try await sync.sync(); throw Failure.unexpected } catch JoplinFault.message {}
+        try require(uploaded(ids) == 13, "one refused note blocked unrelated uploads")
+        try require(store.waitingCount == 1 && Array(sync.pausedItems.keys) == [noteID]
+          && store.note(id: noteID)?.body == "edited", "refused edit was lost or not reported")
+        if rejected {
+          ProtocolFixture.rejected = []
+          try await sync.sync()
+          try require(store.waitingCount == 0 && sync.pausedItems.isEmpty, "paused note did not recover")
+        }
+      }
+      do {
+        let (store, sync, _) = try library(shared: true)
+        defer { try? FileManager.default.removeItem(at: store.directory) }
+        try await sync.sync()
+        try require(store.note(id: noteID)?.readOnly == false, "unencrypted account lost edit access")
+        // This edit was queued by a version that still allowed it.
+        try store.saveNote(id: noteID, title: "Note", body: "queued", expectedUpdatedAt: 1000)
+        ProtocolFixture.cryptoInfo = fixture["info"] as? [String: Any]
+        let ids = try addPersonalNotes(store)
+        try await sync.unlockEncryption(password: fixture["password"] as! String)
+        try require(uploaded(ids) == 12, "shared edit blocked encrypted personal uploads")
+        try require(store.note(id: noteID)?.readOnly == true && store.note(id: noteID)?.body == "queued"
+          && sync.pausedItems[noteID] != nil, "shared note stayed editable or its queued edit was hidden")
+        let plain = String(decoding: ProtocolFixture.content[noteID + ".md"]!, as: UTF8.self)
+        try require(plain.contains("baseline"), "encrypted account wrote to a shared notebook")
+      }
+      do {
+        let (store, sync, note) = try library()
+        defer { try? FileManager.default.removeItem(at: store.directory) }
+        ProtocolFixture.content[noteID + ".md"] = Data(
+          "Note\n\nbody\n\nid: \(noteID)\nupdated_time: not-a-date\ntype_: 1".utf8)
+        let ids = try addPersonalNotes(store)
+        try await sync.sync()
+        try require(uploaded(ids) == 12 && store.waitingCount == 0
+          && store.notebooks.contains { $0.id == folderID }, "damaged server item stopped sync")
+        try require(sync.pausedItems[noteID] != nil && store.note(id: noteID) == nil
+          && sync.lastSuccessfulSync == nil, "damaged server item was not reported")
+        // A lost cursor must not read a damaged item as a deletion.
+        ProtocolFixture.content[noteID + ".md"] = try JoplinWire.encode(note)
+        try await sync.sync()
+        try require(store.note(id: noteID)?.body == "baseline" && sync.pausedItems.isEmpty
+          && sync.lastSuccessfulSync != nil, "repaired item did not download")
+        ProtocolFixture.content[noteID + ".md"] = Data("broken".utf8)
+        ProtocolFixture.expired = true
+        try await sync.sync()
+        try require(store.note(id: noteID)?.body == "baseline" && sync.pausedItems[noteID] != nil,
+          "damaged server item deleted the local note")
+      }
+      print("PASS: refused notes, shared notes on encrypted accounts and damaged server items do not block other notes.")
+    }
+    @MainActor static func sessionChecks(_ server: JoplinServer) async throws {
+      ProtocolFixture.content = [:]
+      ProtocolFixture.bulkIDs = []
+      ProtocolFixture.encryptedNoteID = nil
+      ProtocolFixture.cryptoInfo = nil
+      let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+      defer { try? FileManager.default.removeItem(at: directory) }
+      let session = JoplinCredentials(
+        base: URL(string: "https://sync.example.test/base")!, email: "qa", sessionID: token,
+        userID: "user1")
+      let store = try LibraryStore(directory: directory)
+      try store.setSyncCursor(session.account, for: "mobile-account")
+      var keychain: JoplinCredentials? = session
+      func engine() -> JoplinSync {
+        JoplinSync(store: store, client: server, editDelay: .seconds(60), readCredentials: { keychain },
+          writeCredentials: { keychain = $0 }, deleteCredentials: { keychain = nil })
+      }
+      let sync = engine()
+      let book = try store.createNotebook(title: "Personal")
+      let first = try store.createNote(notebookID: book.id, title: "First", body: "text")
+      sync.scheduleSync()
+      sync.suspend()
+      await sync.uploadBeforeSuspension()
+      try require(store.waitingCount == 0 && ProtocolFixture.content[first.id + ".md"] != nil,
+        "edit made before leaving the app did not upload")
+
+      // An edit made during a running pass still goes out, and an expired pass keeps its queue.
+      let running = Task { try await sync.sync() }
+      while !sync.isSyncing { await Task.yield() }
+      let second = try store.createNote(notebookID: book.id, title: "Second", body: "text")
+      await sync.uploadBeforeSuspension()
+      try await running.value
+      try require(store.waitingCount == 0 && ProtocolFixture.content[second.id + ".md"] != nil,
+        "edit made during a running sync was left behind")
+      let third = try store.createNote(notebookID: book.id, title: "Third", body: "text")
+      let expiring = Task { await sync.uploadBeforeSuspension() }
+      while !sync.isSyncing { await Task.yield() }
+      sync.cancelPass()
+      await expiring.value
+      try require(store.waitingCount == 1 && sync.lastError == nil && !sync.isSyncing,
+        "expired background upload lost an edit or reported an error")
+
+      try await sync.signOut(removingLibrary: false)
+      try require(keychain == nil && !sync.isConnected && sync.hasLinkedAccount
+        && store.note(id: third.id) != nil && store.waitingCount == 1, "sign out lost local notes")
+      do { try await sync.sync(); throw Failure.unexpected } catch JoplinFault.message {}
+      try await sync.connect(serverURL: "https://sync.example.test/base", email: "qa", password: "synthetic")
+      try require(store.waitingCount == 0 && ProtocolFixture.content[third.id + ".md"] != nil,
+        "signing in again did not resume the queue")
+
+      try store.setLocked(noteID: third.id, locked: true)
+      try Data("cached".utf8).write(to: store.resourceDirectory.appendingPathComponent("leftover"))
+      let before = ProtocolFixture.requests.filter { $0.0 == "DELETE" }.count
+      try await sync.signOut(removingLibrary: true)
+      try require(store.data.items.isEmpty && store.data.pending.isEmpty && store.data.history.isEmpty
+        && store.data.baseline.isEmpty && !store.hasProtectedItems && !sync.hasLinkedAccount
+        && keychain == nil, "library was not removed")
+      let files = try FileManager.default.contentsOfDirectory(atPath: store.resourceDirectory.path)
+      let raw = try Data(contentsOf: directory.appendingPathComponent("library.sqlite3"))
+      try require(files.isEmpty && raw.range(of: Data(first.id.utf8)) == nil, "removed notes remain on disk")
+      let relaunched = try LibraryStore(directory: directory)
+      try require(relaunched.data.items.isEmpty, "removed library returned on relaunch")
+      try require(ProtocolFixture.requests.filter { $0.0 == "DELETE" }.count == before
+        && ProtocolFixture.content[first.id + ".md"] != nil, "removing local notes deleted server notes")
+      _ = try store.createNotebook(title: "New library")
+
+      // Reinstalling leaves the Keychain item behind with an unlinked library.
+      keychain = session
+      let reinstalled = engine()
+      try require(!reinstalled.isConnected && keychain == nil, "leftover Keychain session was kept")
+      print("PASS: background upload, expiry, sign out, reconnect, library removal and leftover Keychain session.")
     }
     enum Failure: Error { case unexpected }
   }

@@ -159,6 +159,7 @@ struct Drawing {
         stroke(front,black,0.95,0.3)
         if name == "Linen" { band(0xC85438,0x8C3729) }
         if name == "Cherry" { band(0x6A233A,0x42142A) }
+        if name == "Classic" { band(dark,binding) }
     }
     func spiral() {
         fill(box(7,5,88,120,5),0x1D5275)
@@ -265,3 +266,28 @@ for (name,light,dark,binding,ribbon) in books {
     _ = Drawing("book-" + name.lowercased(),96,130) { $0.book(name,light,dark,binding,ribbon) }
 }
 _ = Drawing("book-spiral",96,130) { $0.spiral() }
+
+// Two rows of matching solid covers. Each pastel sits below its deeper shade.
+// Use the same front gradient for both shapes, with a tonal elastic on the book.
+let solidCovers = [
+    ("ruby",     0xFF6A70,0xC82344,0x861A39),
+    ("orange",   0xFFA453,0xEC5816,0xAC3915),
+    ("gold",     0xFFE065,0xF3AD04,0xBA7400),
+    ("emerald",  0x59D79C,0x0B9860,0x096647),
+    ("lagoon",   0x42D6D5,0x018A9D,0x075B74),
+    ("cobalt",   0x628FFF,0x234BD1,0x183192),
+    ("iris",     0xAA83FA,0x6935C6,0x46228F),
+    ("graphite", 0x606876,0x262C36,0x121721),
+    ("blush",    0xFFC2DC,0xEC82B0,0xB4477B),
+    ("peach",    0xFFDBB8,0xFFA477,0xC56544),
+    ("butter",   0xFFF9BC,0xF3DA70,0xC59C30),
+    ("mint",     0xC4F7BC,0x87D58A,0x429858),
+    ("seafoam",  0xA9F6E0,0x55D2B9,0x25907C),
+    ("ice",      0xD1EAFF,0x8BBDF0,0x497DB9),
+    ("lilac",    0xE9D8FF,0xC2A4F7,0x8D69C6),
+    ("silver",   0xE7ECF2,0xACB6C5,0x748197)
+]
+for (name,light,dark,edge) in solidCovers {
+    _ = Drawing("folder-" + name,120,98) { $0.folder("Classic",light,dark,edge) }
+    _ = Drawing("book-" + name,96,130) { $0.book("Classic",light,dark,edge,edge) }
+}
