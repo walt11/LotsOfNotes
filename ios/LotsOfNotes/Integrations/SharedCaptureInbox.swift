@@ -13,6 +13,18 @@ enum CaptureProblem: LocalizedError {
     }
 }
 
+/// Captures stay encrypted while the device is locked. Mac checks also compile
+/// this file, and some Mac volumes refuse to set an iOS protection class.
+private enum CaptureProtection {
+    #if os(iOS)
+    static let attributes: [FileAttributeKey: Any] = [.protectionKey: FileProtectionType.complete]
+    static let writing: Data.WritingOptions = [.atomic, .completeFileProtection]
+    #else
+    static let attributes: [FileAttributeKey: Any] = [:]
+    static let writing: Data.WritingOptions = .atomic
+    #endif
+}
+
 extension UUID {
     fileprivate var joplinID: String { uuidString.replacingOccurrences(of: "-", with: "").lowercased() }
 }
@@ -37,11 +49,11 @@ struct CaptureAttachment: Sendable, Identifiable {
         if (name as NSString).pathExtension.isEmpty, let ext = type?.preferredFilenameExtension { name += "." + ext }
         let folder = staging.appendingPathComponent(uuid.uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true,
-            attributes: [.protectionKey:FileProtectionType.complete])
+            attributes: CaptureProtection.attributes)
         let file = folder.appendingPathComponent(name)
         do {
             try write(file)
-            try FileManager.default.setAttributes([.protectionKey:FileProtectionType.complete], ofItemAtPath:file.path)
+            try FileManager.default.setAttributes(CaptureProtection.attributes, ofItemAtPath:file.path)
             return Self(id: uuid.joplinID, url: file, name: name,
                         mime: type?.preferredMIMEType ?? UTType(filenameExtension: file.pathExtension)?.preferredMIMEType ?? "application/octet-stream")
         } catch {
@@ -119,7 +131,7 @@ enum SharedCaptureInbox {
         }
         let folder = group.appendingPathComponent("CaptureInbox", isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true,
-            attributes: [.protectionKey:FileProtectionType.complete])
+            attributes: CaptureProtection.attributes)
         return folder
     }
     static func enqueue(title: String, text: String, links: [URL], files: [CaptureAttachment], article: ClippedArticle? = nil,
@@ -131,18 +143,18 @@ enum SharedCaptureInbox {
         let root = try directory ?? inbox(), id = UUID(), manager = FileManager.default
         let staged = root.appendingPathComponent(".preparing-" + id.uuidString, isDirectory: true)
         try manager.createDirectory(at: staged, withIntermediateDirectories: false,
-            attributes: [.protectionKey:FileProtectionType.complete])
+            attributes: CaptureProtection.attributes)
         defer { try? manager.removeItem(at: staged) }
         for file in files {
             guard validID(file.id) else { throw CaptureProblem.invalidCapture }
             let target = staged.appendingPathComponent(file.id)
             try manager.copyItem(at: file.url, to: target)
-            try manager.setAttributes([.protectionKey:FileProtectionType.complete], ofItemAtPath: target.path)
+            try manager.setAttributes(CaptureProtection.attributes, ofItemAtPath: target.path)
         }
         let manifest = Manifest(version: 1, id: id, createdAt: Date(), title: title, text: text, links: links,
                                 files: files.map { StoredFile(id: $0.id, name: $0.name, mime: $0.mime) }, article: article)
         try JSONEncoder().encode(manifest).write(to: staged.appendingPathComponent("capture.json"),
-                                                 options: [.atomic,.completeFileProtection])
+                                                 options: CaptureProtection.writing)
         try manager.moveItem(at: staged, to: root.appendingPathComponent(id.uuidString, isDirectory: true))
     }
     static func pending(in directory: URL? = nil) throws -> [InboxCapture] {

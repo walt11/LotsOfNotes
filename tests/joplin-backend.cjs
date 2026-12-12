@@ -183,6 +183,10 @@ async function verifyEditor(api, core) {
     assert.match(view, /<h1>Dinner<\/h1>/);
     assert.match(view, /<input type="checkbox">/);
     assert.match(view, /<mark>Check the pantry<\/mark>/);
+    const snippet = api.renderMarkdown('~~~c++\nif (x < 2) return;\n~~~');
+    assert.match(snippet, /<pre><code class="language-c\+\+">if \(x &lt; 2\) return;/);
+    const imported = api.renderMarkdown('<pre class="extra language-js"><code class="hljs">const x = 1</code></pre>');
+    assert.ok(imported.includes('<pre class="language-js"><code>const x = 1</code></pre>'));
     await api.changeTag(legacy, {title:'Direct edits'}, true);
     const readLegacy = (await api.snapshot()).notes.find(n => n.id === legacy);
     await api.saveNote(legacy, { title: 'Pantry', markupLanguage: 1 }, readLegacy.updatedAt);

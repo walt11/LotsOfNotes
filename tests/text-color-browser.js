@@ -21,8 +21,6 @@ async function runTextColorRegression(compactToolbar) {
         b.click();
     }
     function reset() {
-        if (compactToolbar && !host.querySelector('.lon-tools [data-writer-action="ink"]').offsetWidth)
-            click('.lon-tools [data-writer-action="next"]');
         if (!host.querySelector('.lon-tools [data-writer-action="ink"]').offsetWidth)
             click('.lon-tools [data-writer-action="more"]');
         click('[data-writer-action="ink"]');

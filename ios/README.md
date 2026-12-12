@@ -30,7 +30,9 @@ Note lists show the title and date together, with up to one line of preview unde
 
 Long-press a notebook and tap **Change cover**. Tap a folder, notebook or landscape to use it. Folders and notebooks share [16 matching colors](../assets/CoverColors.png) alongside their original designs. To use your own image, tap **Choose a photo**. The preview keeps transparency and offers **Remove white background** when it detects white around the subject. Tap **Use photo** to apply it. Covers are local to this device.
 
-The formatting bar groups bulleted lists, numbered lists and checklists next to the paperclip. Tap the paperclip to choose a file, take a photo, open the photo library, scan a document or draw. Cancel returns to the previous insertion point. The top row contains Find, Note information and one Note actions menu (…). The lower status row appears only for messages or to leave a code block. An inline save warning clears after the latest edit saves successfully. Other warnings stay visible.
+Swipe horizontally across the formatting bar to reach text styles, colors, tables, links and **More**. The list and checklist buttons sit next to the paperclip. Tap the paperclip to choose a file, take a photo, open the photo library, scan a document or draw. Cancel returns to the previous insertion point. The top row contains Find, Note information and one Note actions menu (…). The lower status row appears for messages and code block controls. An inline save warning clears after the latest edit saves successfully. Other warnings stay visible.
+
+Code blocks highlight syntax offline as you type. Tap inside a block and use the menu beside **Leave code** to choose a language, switch back to **Auto**, or turn off colors with **Plain text**. Markdown fences keep their language.
 
 In the visual editor, Return creates another task. Backspace on an empty task or deleting the last text in a simple task leaves a regular typing line. Deleting part of a label keeps the checkbox and its checked state.
 
