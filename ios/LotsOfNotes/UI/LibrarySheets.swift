@@ -496,6 +496,7 @@ private struct MobileCoverPicker: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel(Text("\(MobileBookCovers.title(style)), \(title)"))
                     .accessibilityAddTraits(selected ? .isSelected : [])
                     .accessibilityIdentifier("cover." + style)
                 }

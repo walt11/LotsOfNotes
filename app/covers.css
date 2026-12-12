@@ -185,8 +185,8 @@
 #lots-app .ln-dialog label.ln-cover-clean {display:flex; gap:7px; align-items:center; cursor:pointer; font-weight:450;}
 #lots-app .ln-dialog .ln-cover-clean input {width:auto; margin:0; accent-color:var(--accent);}
 #lots-app .ln-cover-upload [data-status]:not(:empty) {margin-top:6px; font-size:12px; color:var(--dim);}
-@media(max-height:590px) {
-  #lots-app .ln-dialog .ln-cover-option .ln-cover {--ln-cover-width:32px;}
+@media(max-height:900px) {
+  #lots-app .ln-dialog .ln-cover-option .ln-cover {--ln-cover-width:35px;}
   #lots-app .ln-dialog label.ln-cover-option {padding-block:4px;}
   #lots-app .ln-cover-picker section + section {margin-top:6px;}
 }

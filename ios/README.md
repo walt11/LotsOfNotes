@@ -28,7 +28,7 @@ From **List options → Sort notes**, choose a field and direction in a notebook
 
 Note lists show the title and date together, with up to one line of preview underneath. The current notebook name is omitted from its own note list. For a single line at standard text sizes, choose **List options → Use compact list**. **Show note previews** restores previews. The library tree keeps its expandable hierarchy and notebook counts. Tap Notebooks for a grid of covers.
 
-Long-press a notebook and tap **Change cover**. Tap a folder, notebook or landscape to use it. To use your own image, tap **Choose a photo**. The preview keeps transparency and offers **Remove white background** when it detects white around the subject. Tap **Use photo** to apply it. Covers are local to this device.
+Long-press a notebook and tap **Change cover**. Tap a folder, notebook or landscape to use it. Folders and notebooks share [16 matching colors](../assets/CoverColors.png) alongside their original designs. To use your own image, tap **Choose a photo**. The preview keeps transparency and offers **Remove white background** when it detects white around the subject. Tap **Use photo** to apply it. Covers are local to this device.
 
 The formatting bar groups bulleted lists, numbered lists and checklists next to the paperclip. Tap the paperclip to choose a file, take a photo, open the photo library, scan a document or draw. Cancel returns to the previous insertion point. The top row contains Find, Note information and one Note actions menu (…). The lower status row appears only for messages or to leave a code block. An inline save warning clears after the latest edit saves successfully. Other warnings stay visible.
 

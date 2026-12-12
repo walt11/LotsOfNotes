@@ -13,10 +13,14 @@
       icon(symbol) + '</button>';
   const colors = ['blue', 'teal', 'amber', 'violet', 'green', 'coral', 'slate', 'rose'];
   // Store the old landscape keys as-is. New styles are explicit choices only.
+  const solidColors = ['ruby', 'orange', 'gold', 'emerald', 'lagoon', 'cobalt', 'iris', 'graphite',
+                       'blush', 'peach', 'butter', 'mint', 'seafoam', 'ice', 'lilac', 'silver'];
   const folders = ['folder-sky', 'folder-manila', 'folder-sage', 'folder-coral',
-                   'folder-plum', 'folder-projects', 'folder-archive', 'folder-canvas'];
+                   'folder-plum', 'folder-projects', 'folder-archive', 'folder-canvas',
+                   ...solidColors.map(color => 'folder-' + color)];
   const notebooks = ['book-spiral', 'book-leather', 'book-navy', 'book-linen',
-                     'book-marble', 'book-field', 'book-cherry', 'book-grid'];
+                     'book-marble', 'book-field', 'book-cherry', 'book-grid',
+                     ...solidColors.map(color => 'book-' + color)];
   const coverGroups = [['Folders', folders], ['Notebooks', notebooks], ['Landscapes', colors]];
   const coverStyles = new Set([...folders, ...notebooks, ...colors]);
   function coverName(style) {
@@ -46,7 +50,8 @@
     const choices = coverGroups.map(([label, options]) =>
         '<section aria-label="' + label + '"><h3>' + label + '</h3><div class="ln-cover-grid">' +
         options.map(style => '<label class="ln-cover-option">' +
-          '<input type="radio" name="color" value="' + style + '"' + (initial === style ? ' checked' : '') + '>' +
+          '<input type="radio" name="color" value="' + style + '" aria-label="' + coverName(style) + ', ' + label +
+          '"' + (initial === style ? ' checked' : '') + '>' +
           coverMarkup(style) + '<span>' + coverName(style) + '</span></label>').join('') +
         '</div></section>').join('');
     let pending = null, request = 0;
@@ -111,7 +116,12 @@
         if (ticket === request) submit.disabled = false;
       }
     };
-    form.querySelector('input:checked')?.focus({preventScroll:true});
+    // Automatic landscape defaults sit at the end of the list. Show the new
+    // choices first on pointer opens, but keep keyboard focus visible.
+    const checked = form.querySelector('input:checked');
+    if (!current && !coverStyles.has(prefs.colors?.[id]) && !checked?.matches(':focus-visible')) {
+      form.querySelector('.ln-cover-picker').scrollTop = 0;
+    }
     return close;
   }
   const calendarDate = new Intl.DateTimeFormat(undefined,{month:'short', day:'numeric'});

@@ -35,7 +35,12 @@ final class AttachmentWritingTests: XCTestCase {
     }
 
     func testNotebookCoverDesignsAreAvailable() throws {
-        XCTAssertEqual(Set(MobileBookCovers.styles).count, 24)
+        XCTAssertEqual(MobileBookCovers.folders.count, 24)
+        XCTAssertEqual(MobileBookCovers.notebooks.count, 24)
+        XCTAssertEqual(Set(MobileBookCovers.styles).count, 56)
+        let folderColors = MobileBookCovers.folders.suffix(16).map(MobileBookCovers.title)
+        let notebookColors = MobileBookCovers.notebooks.suffix(16).map(MobileBookCovers.title)
+        XCTAssertEqual(folderColors, notebookColors)
         for style in MobileBookCovers.folders + MobileBookCovers.notebooks {
             let image = try XCTUnwrap(UIImage(named: "covers/" + style + ".png"), style)
             XCTAssertTrue(MobileBookCovers.isArtwork(image))

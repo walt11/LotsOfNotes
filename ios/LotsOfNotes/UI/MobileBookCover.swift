@@ -205,10 +205,16 @@ final class MobileBookCovers: ObservableObject {
 
 extension MobileBookCovers {
     // Keep the original landscape names and index order stable for existing libraries.
+    private static let solidColors = [
+        "ruby", "orange", "gold", "emerald", "lagoon", "cobalt", "iris", "graphite",
+        "blush", "peach", "butter", "mint", "seafoam", "ice", "lilac", "silver"
+    ]
     static let folders = ["folder-sky", "folder-manila", "folder-sage", "folder-coral",
                           "folder-plum", "folder-projects", "folder-archive", "folder-canvas"]
+        + solidColors.map { "folder-" + $0 }
     static let notebooks = ["book-spiral", "book-leather", "book-navy", "book-linen",
                             "book-marble", "book-field", "book-cherry", "book-grid"]
+        + solidColors.map { "book-" + $0 }
     static let styles = folders + notebooks + colors
 
     static func title(_ style: String) -> String {
