@@ -364,8 +364,10 @@
             if (Number.isInteger(n) && ((n > 1 && n <= 999) || (key === 'rowspan' && node.getAttribute(key) === '0')))
               out.setAttribute(key, String(n));
           }
-        if (name === 'code' && /^language-[\w-]{1,30}$/.test(classes))
-          out.className = classes;
+        if (name === 'code' || name === 'pre') {
+          const hint = classes.split(/\s+/).find(c => /^language-[\w+#-]{1,30}$/i.test(c));
+          if (hint) out.className = hint;
+        }
         if (name === 'details' && node.hasAttribute('open') && !revealed.has(node))
           out.setAttribute('open', '');
       }
@@ -531,7 +533,6 @@
       table:'M5 4h14q2 0 2 2v12q0 2-2 2H5q-2 0-2-2V6q0-2 2-2ZM3 10h18M3 15h18M10 4v16',
       link:'M10 13a5 5 0 0 0 7.5.5L21 10a5 5 0 1 0-7-7l-2 2m2 6a5 5 0 0 0-7.5-.5L3 14a5 5 0 1 0 7 7l2-2',
       undo:'M9 14 3.5 8.5 9 3M4 8.5h10a6 6 0 1 1 0 12h-3',
-      next:'M9 5l7 7-7 7',
       more:'M3 12h1M11.5 12h1M20 12h1'
     };
     const allowed = action => capabilities[action === 'internal-link' ? 'internalLink' : action] !== false;
@@ -578,14 +579,6 @@
     addTool('table','Insert table','secondary');
     addTool('link','Insert link (⌘K)','secondary');
     const more = addTool('more','More formatting','secondary');
-    const next = compact && addTool('next','Show text formatting and more tools','switch');
-    function showTools(format) {
-      if (!compact) return;
-      tools.classList.toggle('lon-page-two',format);
-      next.title = format ? 'Show lists, insert, undo and redo' : 'Show text formatting and more tools';
-      next.setAttribute('aria-label',next.title);
-      tools.setAttribute('aria-label',format ? 'Text formatting and insertion' : 'Lists, insert, undo and redo');
-    }
     function colorsAtSelection() {
       let el = getSelection()?.anchorNode;
       if (el?.nodeType === 3) el = el.parentElement;
@@ -604,6 +597,35 @@
     }
     const footer = plain('div', 'lon-foot'), status = plain('span', 'lon-status'),
           count = plain('span', 'lon-words');
+    const syntax = window.LotsCodeSyntax?.mount(visual);
+    const codeLanguage = plain('select', 'lon-code-language');
+    codeLanguage.setAttribute('aria-label', 'Code language');
+    codeLanguage.title = 'Code language';
+    codeLanguage.hidden = true;
+    if (syntax) {
+      const options = [['', 'Auto'], ['plaintext', 'Plain text'], ...window.LotsCodeSyntax.languages
+          .filter(([id]) => id !== 'plaintext')];
+      for (const [id, label] of options) codeLanguage.append(new Option(label, id));
+    }
+    codeLanguage.onpointerdown = remember;
+    codeLanguage.onchange = () => {
+      const pre = codeBlockAt(savedRange?.startContainer);
+      if (!editable || !pre || codeBlockAt(savedRange.endContainer) !== pre) return;
+      const id = codeLanguage.value;
+      restoreSelection();
+      markBody();
+      // Preserve the Markdown renderer's CODE wrapper, if present. A block
+      // created by formatBlock is a bare PRE and should stay that way.
+      const code = pre.querySelector('code');
+      for (const node of [pre, code]) {
+        if (!node) continue;
+        for (const cls of [...node.classList]) if (/^language-/i.test(cls)) node.classList.remove(cls);
+        if (!node.className) node.removeAttribute('class');
+      }
+      if (id) (code || pre).classList.add('language-' + id);
+      updateBody();
+      reflect();
+    };
     const leaveCode = tool('leave-code', 'Leave code', 'Leave code', 'lon-leave-code');
     const leaveCodeKey = plain('span', 'lon-code-key', '⌘Return');
     leaveCodeKey.setAttribute('aria-hidden', 'true');
@@ -632,8 +654,8 @@
     info.title = 'Note information';
     notebookSlot.hidden = capabilities.notebook === false;
     info.hidden = capabilities.info === false;
-    if (callbacks.compactToolbar) footer.append(leaveCode, status);
-    else footer.append(notebookSlot, leaveCode, status, count, formatToggle, info);
+    if (callbacks.compactToolbar) footer.append(codeLanguage, leaveCode, status);
+    else footer.append(notebookSlot, codeLanguage, leaveCode, status, count, formatToggle, info);
     const toolbarKey = 'lots-format-toolbar.' + (window.lotsDraftNamespace || 'primary');
     let toolbarOpen = true;
     try {
@@ -911,7 +933,7 @@
       count.textContent = n + ' ' + (n === 1 ? 'word' : 'words');
     }
     function enable(value) {
-      leaveCode.hidden = true;
+      codeLanguage.hidden = leaveCode.hidden = true;
       editable = Boolean(value && !guarded && loaded && !reviewRequired);
       visual.contentEditable = editable ? 'true' : 'false';
       visual.setAttribute('aria-readonly', String(!editable));
@@ -1168,7 +1190,7 @@
     function placeDialog(panel, action, target) {
       const button = tools.querySelector('[data-writer-action="' + action + '"]') ||
         tools.querySelector('[data-writer-action="more"]');
-      dialogTrigger = [target, button, more, next, formatToggle].find(el => window.LotsPopovers.visible(el, root)) || formatToggle;
+      dialogTrigger = [target, button, more, formatToggle].find(el => window.LotsPopovers.visible(el, root)) || formatToggle;
       if (tools.contains(dialogTrigger)) {
         dialogTrigger.setAttribute('aria-haspopup', panel.matches('.lon-format-menu') ? 'menu' : 'dialog');
         dialogTrigger.setAttribute('aria-expanded','true');
@@ -1188,6 +1210,7 @@
       notice.hidden = false;
     }
     function clear() {
+      syntax?.clear();
       themeObserver.disconnect();
       titleObserver.disconnect();
       appearance.removeEventListener('change',recolor);
@@ -1214,6 +1237,7 @@
     function open(value, opts = {}) {
       if (!value)
         return clear();
+      syntax?.clear();
       attachments?.clear();
       document.addEventListener('selectionchange', selectionChanged);
       const generation = ++rev;
@@ -1231,7 +1255,7 @@
       notice.hidden = true;
       root.hidden = false;
       status.textContent = '';
-      showTools(false);
+      if (compact) tools.scrollLeft = 0;
       style.value = 'p';
       reflectStyle();
       title.value = value.title || '';
@@ -1278,6 +1302,7 @@
           });
         }
         visual.replaceChildren(content);
+        syntax?.open();
         paintReadableText(visual);
         colorsAtSelection();
         updateSectionHints();
@@ -1640,14 +1665,12 @@
       editBar.prepend(panel);
       if (kind === 'more') {
         const commands = [];
-        // The same controls that no longer fit the current pane stay
-        // reachable in More. A secondary page is different from overflow.
-        if (!style.offsetWidth && (!compact || tools.clientWidth < 368))
+        // Desktop controls hidden by the pane width stay reachable in More.
+        if (!style.offsetWidth)
           commands.push(['paragraph','Paragraph style…']);
         for (const b of tools.querySelectorAll('.lon-tool')) {
           const action = b.dataset.writerAction;
-          if (b.offsetWidth || ['more','next','table'].includes(action) ||
-              (compact && b.classList.contains('lon-primary'))) continue;
+          if (b.offsetWidth || ['more','table'].includes(action)) continue;
           commands.push([action, b.getAttribute('aria-label')]);
         }
         commands.push(['strike', 'Strikethrough'],
@@ -1726,17 +1749,11 @@
     }
     function command(action, button) {
       if (!allowed(action)) return;
-      if (action === 'next') {
-        closeDialog();
-        showTools(!tools.classList.contains('lon-page-two'));
-        return;
-      }
       if (action === 'undo' || action === 'redo') return step(action);
       if (!editable)
         return;
       markBody();
       if (['more','paragraph','ink','highlight'].includes(action)) {
-        if (compact && button?.classList.contains('lon-secondary') && !button.offsetWidth) showTools(true);
         showFormatMenu(action);
         return;
       }
@@ -1782,7 +1799,7 @@
       if (action === 'table') {
         // A narrow toolbar offers Table inside More. Anchor to the visible
         // launcher when the original button is in overflow.
-        const anchor = [button, more, next].find(b => b && window.LotsPopovers?.visible(b,root));
+        const anchor = [button, more].find(b => b && window.LotsPopovers?.visible(b,root));
         if (tableEditor?.showSelectionOptions(anchor)) return;
         const f = document.createDocumentFragment(), table = plain('table'), tr = table.createTHead().insertRow();
         const token = String(++tableCounter);
@@ -1890,6 +1907,11 @@
       reflectStyle();
       const pre = codeBlockAt(savedRange?.startContainer);
       leaveCode.hidden = !pre || codeBlockAt(savedRange.endContainer) !== pre;
+      codeLanguage.hidden = !syntax || leaveCode.hidden;
+      if (!codeLanguage.hidden) {
+        const hint = window.LotsCodeSyntax.language(pre);
+        codeLanguage.value = window.LotsCodeSyntax.canonical(hint) || '';
+      }
     }
     style.onpointerdown = remember;
     style.onchange = () => {
@@ -1900,11 +1922,12 @@
         document.execCommand('formatBlock', false, style.value);
         remember();
         updateBody();
+        reflect();
       }
     };
     tools.addEventListener('pointerdown', e => {
       if (e.target.closest('button')) {
-        e.preventDefault();
+        if (!compact || e.pointerType !== 'touch') e.preventDefault();
         remember();
       }
     });
@@ -2445,7 +2468,14 @@
       remember();
       if (receiveFiles(e.clipboardData)) return;
       const text = e.clipboardData.getData('text/plain');
-      if (callbacks.linkOnPaste && libraryLink.test(text.trim()) && !codeBlockAt(savedRange?.startContainer)) {
+      const pre = codeBlockAt(savedRange?.startContainer);
+      if (text && pre && pre === codeBlockAt(savedRange.endContainer)) {
+        // WebKit's insertText splits PRE at every newline and can turn
+        // straight quotes into smart quotes. Paste one escaped text node.
+        insertFragment(document.createTextNode(text.replace(/\r\n?/g, '\n')));
+        return;
+      }
+      if (callbacks.linkOnPaste && libraryLink.test(text.trim()) && !pre) {
         insertLink(text.trim().toLowerCase());
         return;
       }
@@ -2503,7 +2533,7 @@
     menuHistory(action) {
       if (action !== 'undo' && action !== 'redo') return;
       const active = document.activeElement;
-      const root = active?.closest('.lon-title,.lon-rich,.lon-tools,.lon-leave-code')?.closest('.lon-editor') ||
+      const root = active?.closest('.lon-title,.lon-rich,.lon-tools,.lon-leave-code,.lon-code-language')?.closest('.lon-editor') ||
           (active === document.body && !document.querySelector('[aria-modal="true"]:not([hidden]),dialog[open]') &&
            [...document.querySelectorAll('.lon-editor')].find(el => el.getClientRects().length));
       if (root && !root.dispatchEvent(new CustomEvent('lots-history', {detail:action, cancelable:true}))) return;

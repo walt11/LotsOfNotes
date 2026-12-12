@@ -237,10 +237,15 @@ final class LibraryFlowUITests: XCTestCase {
         body.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 35, dy: 14)).doubleTap()
         // WebKit can expose aria-haspopup controls as popup buttons.
         let more = web.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "More formatting")).firstMatch
-        let next = web.buttons["Show text formatting and more tools"]
-        if next.exists && next.isHittable {
-            next.tap()
-            XCTAssertTrue(web.buttons["Show lists, insert, undo and redo"].waitForExistence(timeout: 5))
+        if !more.isHittable {
+            let checklist = web.buttons["Checklist"]
+            XCTAssertTrue(checklist.waitForExistence(timeout: 5))
+            let left = app.coordinate(withNormalizedOffset: .zero)
+                .withOffset(CGVector(dx: web.frame.minX + 20, dy: checklist.frame.midY))
+            let right = left.withOffset(CGVector(dx: web.frame.width - 50, dy: 0))
+            for _ in 0..<2 where !more.isHittable {
+                right.press(forDuration: 0.05, thenDragTo: left)
+            }
         }
         XCTAssertTrue(more.waitForExistence(timeout: 5))
         XCTAssertTrue(more.isHittable)

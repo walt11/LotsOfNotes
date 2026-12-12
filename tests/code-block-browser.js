@@ -48,6 +48,85 @@ async function runCodeBlockBrowserRegression(useDatabase = true) {
       noteId = await window.notesAPI.createNote(book,title,source,2);
       updatedAt = (await window.notesAPI.snapshot()).notes.find(n => n.id === noteId).updatedAt;
     }
+    const picker = editorHost.querySelector('.lon-code-language');
+    const painted = kind => Array.from(CSS.highlights.get('lots-code-' + kind) || [])
+      .filter(range => body.contains(range.startContainer))
+      .map(range => range.startContainer.data.slice(range.startOffset, range.endOffset));
+    const repaint = () => new Promise(resolve => setTimeout(resolve, 120));
+    function choose(id) {
+      picker.focus();
+      picker.value = id;
+      picker.dispatchEvent(new Event('change', {bubbles:true}));
+    }
+    open('<p>const apples = 3;</p>');
+    place(body.querySelector('p').firstChild, 6);
+    const style = editorHost.querySelector('.lon-style');
+    style.value = 'pre';
+    style.dispatchEvent(new Event('change', {bubbles:true}));
+    await repaint();
+    assert(!picker.hidden && painted('keyword').includes('const') && painted('number').includes('3'),
+      'Formatting text as a code block did not activate highlighting');
+    choose('javascript');
+    assert(body.querySelector('pre.language-javascript') && !body.querySelector('code'),
+      'Formatting a bare block added a redundant code wrapper or lost its language');
+
+    open(source);
+    assert(painted('keyword').includes('let') && painted('number').includes('2'), 'Missing automatic code highlighting');
+    assert(!changes.length && editor.snapshot().body === source && !body.querySelector('pre span'),
+      'Syntax colors modified the note on open');
+    const codeText = body.querySelector('code').firstChild;
+    place(codeText, 4);
+    assert(!picker.hidden && picker.value === '', 'No automatic language control in code');
+    choose('plaintext');
+    await repaint();
+    assert(!painted('keyword').length && editor.snapshot().body.includes('language-plaintext'), 'Plain text retained syntax colors');
+    assert(getSelection().anchorNode === codeText && getSelection().anchorOffset === 4, 'Language choice moved the caret');
+    editor.undo();
+    await repaint();
+    assert(editor.snapshot().body === source && painted('number').includes('2'), 'Undo did not restore automatic coloring');
+    editor.redo();
+    await repaint();
+    assert(!painted('number').length, 'Redo failed to turn off highlighting');
+
+    open('<p><code>let x = 17</code></p><pre><code class="hljs language-js">const n = </code></pre>');
+    const line = body.querySelector('pre code').firstChild;
+    place(line, line.length);
+    assert(picker.value === 'javascript' && !painted('number').length, 'Wrong language alias or inline code was colored');
+    document.execCommand('insertText', false, '42');
+    function pasteCode(text) {
+      const paste = new Event('paste', {bubbles:true,cancelable:true});
+      Object.defineProperty(paste, 'clipboardData', {value:{
+        getData: type => type === 'text/plain' ? text : '<b>unwanted styles</b>'
+      }});
+      body.dispatchEvent(paste);
+    }
+    pasteCode('; // <tag> 🗒️');
+    await repaint();
+    assert(painted('number').includes('42') && painted('comment').join('') === '// <tag> 🗒️', 'Typed or pasted code did not refresh');
+    assert(atCode() && !body.querySelector('pre b, pre span') && editor.snapshot().body.includes('&lt;tag&gt;'),
+      'Pasting formatted code lost the caret or inserted markup');
+    choose('python');
+    assert(window.LotsMarkdown.fromHTML(editor.snapshot().body).includes('```python\nconst n = 42; // <tag> 🗒️\n```'),
+      'Language did not survive Markdown export');
+    choose('');
+    assert(!editor.snapshot().body.includes('language-'), 'Auto should remove explicit language');
+    const multiline = '\nif (n > 0) {\n\n  return "yes";\n}';
+    pasteCode(multiline);
+    await repaint();
+    assert(body.querySelectorAll('pre').length===1 && body.querySelector('pre').textContent.endsWith(multiline) &&
+        painted('string').includes('"yes"'), 'Multiline paste split the code block or rewrote quotes or indentation');
+    editor.undo();
+    assert(!body.querySelector('pre').textContent.includes('yes'), 'Pasted code was not a single undo step');
+    assert(window.LotsMarkdown.fromHTML('<pre class="language-c++">x<br>y</pre>') === '```c++\nx\ny\n```\n',
+      'Export lost language or line breaks from a bare code block');
+    open('<pre class="language-python"># test<br>return "ok"</pre>', true);
+    assert(picker.hidden && painted('string').includes('"ok"') && painted('comment').includes('# test') && !changes.length,
+      'Read-only code was not highlighted correctly');
+    const oldText = body.querySelector('pre').firstChild;
+    editor.clear();
+    assert(!Array.from(CSS.highlights.get('lots-code-comment') || []).some(r => r.startContainer === oldText),
+      'A closed note left behind syntax ranges');
+
     open(source);
     const toggle = editorHost.querySelector('[data-writer-action="toolbar"]');
     const wasOpen = toggle.getAttribute('aria-expanded') === 'true';
@@ -123,6 +202,6 @@ async function runCodeBlockBrowserRegression(useDatabase = true) {
     } finally {
       if (wasOpen && toggle.getAttribute('aria-expanded') !== 'true') toggle.click();
     }
-    return '⌘Return and double Return exited code, Shift+Return kept a blank code line, and native undo/redo, rich saves and read-only handling passed.';
+    return 'Syntax colors, language selection, literal paste, Markdown export, code exits, undo/redo, rich saves and read-only handling passed.';
   } finally {editor.clear(); editorHost.remove();}
 }

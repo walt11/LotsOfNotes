@@ -137,7 +137,7 @@ html[data-lots-window] body > :not(#lots-app) { display:none !important }
         tags.append((folder / 'view.html').read_text())
     for name in ['menu-keys.js', 'privacy.js', 'publish.js', 'account.js', 'templates.js', 'history.js',
                  'organization.js', 'import-upnote.js', 'markdown.js', 'portable-format.js', 'portable.js', 'export.js', 'adapter.js', 'formula.js', 'popovers.js',
-                 'attachments.js', 'table-editor.js', 'editor.js',
+                 'attachments.js', 'table-editor.js', 'vendor/highlight.min.js', 'code-syntax.js', 'editor.js',
                  'library-state.js', 'note-tools.js', 'inspector.js', 'writing-settings.js', 'tutorial.js',
                  'saved-searches.js', 'conflict-compare.js', 'find-replace.js', 'clipper.js', 'notebook-covers.js', 'app.js']:
         if name == 'menu-keys.js' or (folder / name).exists():
@@ -155,6 +155,7 @@ def add_changes(archive, runtime_only):
     code = archive.read('main-html.bundle.js')
     if not runtime_only:
         for p in ['app/app.js', 'app/style.css', 'app/adapter.js', 'app/editor.js',
+                  'app/vendor/highlight.min.js', 'app/vendor/highlight-LICENSE.txt', 'app/code-syntax.js',
                   'app/editor.css', 'app/library-state.js', 'app/account.js', 'app/account.css',
                   'app/organization.js', 'app/privacy.js', 'app/writing-settings.js', 'app/tutorial.js',
                   'app/templates.js', 'app/import-upnote.js', 'app/history.js',

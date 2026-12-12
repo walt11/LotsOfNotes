@@ -23,7 +23,8 @@ function run() {
         return Promise.resolve(null);
     }}}};`);
     const files = ['ios/LotsOfNotes/Editor/Vendor/marked.min.js','ios/LotsOfNotes/Editor/Vendor/katex.min.js',
-        'app/markdown.js','tests/section-markdown-browser.js','app/popovers.js','app/inspector.js','app/formula.js','app/attachments.js','app/table-editor.js','app/editor.js',
+        'app/markdown.js','tests/section-markdown-browser.js','app/popovers.js','app/inspector.js','app/formula.js','app/attachments.js','app/table-editor.js',
+        'app/vendor/highlight.min.js','app/code-syntax.js','app/editor.js',
         'ios/LotsOfNotes/Editor/PhoneWriter.js','tests/attachment-tail-browser.js','tests/code-block-browser.js','tests/text-color-browser.js','tests/editor-protection-browser.js',
         'tests/editor-undo-browser.js','tests/visual-writer-browser.js'];
     for (const file of files) {
@@ -126,12 +127,35 @@ function run() {
             phoneWriter.open({...cleanNote,body:'<p><a href="'+url+'?bad=1">bad</a></p>'});
             assert(!rich.querySelector('[data-lon-href]'),'Unexpected app URL arguments accepted');
         }
+        const fenced = '~~~py\\n# Fenced example\\nprint(42)\\n~~~';
+        phoneWriter.open({id,title:'Code',body:fenced,markupLanguage:1,readOnly:false,generation:'code'});
+        await new Promise(done=>setTimeout(done,20));
+        const snippet = rich.querySelector('pre code');
+        assert(snippet?.classList.contains('language-py') && CSS.highlights.get('lots-code-number')?.size &&
+            !events.some(e=>e.name==='change' && e.generation==='code'), 'Opening fenced Markdown changed source or missed syntax');
+        rich.focus();getSelection().collapse(snippet.firstChild,2);
+        document.dispatchEvent(new Event('selectionchange'));
+        const language = footer.querySelector('.lon-code-language');
+        assert(language.value==='python' && language.offsetHeight && footer.scrollWidth<=footer.clientWidth,
+            'Phone language menu lost the Markdown hint or clipped the footer');
         phoneWriter.open({id,title:'Formatting',body:'<p>Select these words</p>',markupLanguage:2,readOnly:false,generation:'format'});
         const selected=document.createRange();
         selected.setStart(rich.firstChild.firstChild,7);selected.setEnd(rich.firstChild.firstChild,12);
         rich.focus();getSelection().removeAllRanges();getSelection().addRange(selected);
         assert(buttons.includes('ink') && buttons.indexOf('ink')===buttons.indexOf('highlight')+1,'Adjacent text and highlight colors');
         const menuButton=kind=>tools.querySelector('[data-writer-action="'+kind+'"]');
+        const checklist=menuButton('checklist'), rect=checklist.getBoundingClientRect();
+        function touch(type,dx) {
+            const event = new Event(type,{bubbles:true,cancelable:true});
+            const points = [{clientX:rect.left+22+dx,clientY:rect.top+22}];
+            Object.defineProperties(event,{touches:{value:type==='touchend'?[]:points},changedTouches:{value:points}});
+            checklist.dispatchEvent(event);
+            return event.defaultPrevented;
+        }
+        assert(!touch('touchstart',0),'A toolbar button prevented native horizontal scrolling');
+        touch('touchmove',-80);
+        assert(!touch('touchend',-80) && !rich.querySelector('input') && getSelection().toString()==='these',
+            'A swipe applied a checklist or lost the selection');
         async function toggle(kind) {
             const button=menuButton(kind);
             button.scrollIntoView({inline:'nearest'});
@@ -241,7 +265,7 @@ function run() {
         await runSectionMarkdownRegression();
         await runAttachmentTailBrowserRegression();
         await runCodeBlockBrowserRegression(false);
-        window.testResult='PASS: contrast, narrow toolbars, title sizing, read-only state, table scrolling, undo and redo, iPad caret, clipboard and drop, media, source backup, locked conversions, nested headings, default color, list grouping, compact toolbar, paperclip action, warning visibility, app links, collapsible section layout, Markdown export, phone Markdown/rich editing, formulas, tables, checkbox deletion and reopen, title-only integrity, bridge save and flush, outline/export, file and code exits.';
+        window.testResult='PASS: syntax highlighting, scrollable toolbar, contrast, narrow toolbars, title sizing, read-only state, table scrolling, undo and redo, iPad caret, clipboard and drop, media, source backup, locked conversions, nested headings, default color, list grouping, compact toolbar, paperclip action, warning visibility, app links, collapsible section layout, Markdown export, phone Markdown/rich editing, formulas, tables, checkbox deletion and reopen, title-only integrity, bridge save and flush, outline/export, file and code exits.';
     })().catch(error=>window.testResult='FAIL: '+String(error.message||error)+' '+String(error.stack||''));`);
     const until = Date.now()+10000;
     while (!execute('window.testResult||""') && Date.now()<until) tick();

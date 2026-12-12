@@ -79,8 +79,15 @@
 .lon-editor .lon-rich td,.lon-editor .lon-rich th {border:1px solid var(--le-line);padding:5px 10px; min-width:54px;text-align:start;vertical-align:top;}
 .lon-editor .lon-rich th {background:var(--hover,#f4f6f8);}
 .lon-editor .lon-rich code {font:.89em/1.5 ui-monospace,Menlo,monospace;background:var(--hover,#f4f6f8);padding:.06em .26em;border-radius:4px;}
-.lon-editor .lon-rich pre {white-space:pre-wrap;overflow-wrap:anywhere;background:var(--hover,#f4f6f8);padding:12px 16px;border-radius:7px;font:.9em/1.6 ui-monospace,Menlo,monospace;}
+.lon-editor .lon-rich pre {white-space:pre-wrap;overflow-wrap:anywhere;tab-size:4;background:var(--hover,#f4f6f8);padding:12px 16px;border-radius:7px;font:.9em/1.6 ui-monospace,Menlo,monospace;}
 .lon-editor .lon-rich pre code {font:inherit;background:transparent;padding:0;}
+/* Text ranges only. Selection, Find and Replace, and the note's HTML remain independent. */
+::highlight(lots-code-keyword) {color:#8132a0;color:light-dark(#8132a0,#dcb1ff);}
+::highlight(lots-code-string) {color:#066444;color:light-dark(#066444,#91dfb1);}
+::highlight(lots-code-number) {color:#0754a2;color:light-dark(#0754a2,#94caff);}
+::highlight(lots-code-comment) {color:#526477;color:light-dark(#526477,#b1bdcb);}
+::highlight(lots-code-function) {color:#91400d;color:light-dark(#91400d,#ffbd81);}
+::highlight(lots-code-type) {color:#a22451;color:light-dark(#a22451,#ffa5be);}
 .lon-editor .lon-rich [data-lon-contrast] {-webkit-text-fill-color:var(--lon-fill,currentColor);caret-color:var(--lon-fill,currentColor);}
 .lon-editor .lon-rich [data-lon-contrast]::selection {-webkit-text-fill-color:HighlightText;color:HighlightText;background-color:Highlight;}
 .lon-editor .lon-rich mark {color:#302716;background:#ffdf84;}
@@ -138,10 +145,14 @@
 @container formatting (width < 146px) {
   .lon-desktop .lon-tools .lon-style-field {display:none;}
 }
-.lon-editor .lon-tools .lon-next {display:none;}
 .lon-editor.lon-touch .lon-tools {
-  min-height:44px;justify-content:space-evenly;padding:0;scrollbar-width:none;
+  min-height:44px;min-width:0;padding:0;overflow-x:auto;overflow-y:hidden;
+  overscroll-behavior-x:contain;scrollbar-width:none;touch-action:pan-x pinch-zoom;
 }
+.lon-touch .lon-tools::-webkit-scrollbar {display:none;}
+/* Auto margins share spare space on iPad and collapse to zero on phones.
+   Keep both ends of the row reachable even in a narrow split view. */
+.lon-touch .lon-tools > * {margin-inline:auto;}
 .lon-touch .lon-tools :is(button,select) {height:44px;min-width:44px;}
 .lon-touch .lon-tools .lon-style {font-size:15px;margin:0;width:110px;padding-inline:4px;}
 .lon-touch .lon-tools svg {width:20px;height:20px;}
@@ -149,11 +160,7 @@
 .lon-touch .lon-tools button:active {background:var(--active);}
 @container formatting (width < 752px) {
   .lon-touch .lon-tools .lon-divider {display:none;}
-  .lon-touch .lon-tools:not(.lon-page-two) .lon-secondary,
-  .lon-touch .lon-tools.lon-page-two :is(.lon-primary,.lon-style-field) {display:none;}
-  .lon-touch .lon-tools .lon-next {display:inline-grid;color:var(--le-accent);}
-  .lon-touch .lon-tools.lon-page-two .lon-next svg {transform:scaleX(-1);}
-  .lon-touch .lon-tools .lon-style {width:clamp(58px,calc(100cqw - 310px),110px);}
+  .lon-touch .lon-tools .lon-style {width:clamp(56px,calc(100cqw - 308px),110px);}
 }
 @container formatting (width < 422px) {
   .lon-touch .lon-tools .lon-style {opacity:0;}
@@ -166,19 +173,6 @@
     position:absolute;right:4px;content:'';pointer-events:none;color:var(--le-muted);width:5px;height:5px;
     border:solid currentColor;border-width:0 1.5px 1.5px 0;transform:translateY(-2px) rotate(45deg);
   }
-}
-/* Paragraph style stays in More when the primary row has no room. */
-@container formatting (width < 398px) {
-  .lon-touch .lon-tools .lon-link {display:none;}
-}
-@container formatting (width < 368px) {
-  .lon-touch .lon-tools .lon-style-field {display:none;}
-}
-@container formatting (width < 354px) {
-  .lon-touch .lon-tools .lon-table {display:none;}
-}
-@container formatting (width < 308px) {
-  .lon-touch .lon-tools button {width:14cqw; min-width:0;}
 }
 
 .lon-editor .lon-foot {display:flex;align-items:center;justify-content:space-between;line-height:1.5;color:var(--le-muted);padding:0 19px 6px;font-size:11.5px;}
@@ -196,6 +190,13 @@
 }
 .lon-editor .lon-foot .lon-aa {font:550 15px/1 -apple-system,BlinkMacSystemFont,sans-serif;letter-spacing:-.05em;}
 .lon-editor .lon-foot .lon-leave-code {border:0;background:transparent;border-radius:4px;white-space:nowrap;color:var(--le-ink);font:inherit;padding:3px 6px;cursor:pointer;}
+.lon-editor .lon-foot .lon-code-language {
+  min-width:65px;max-width:122px;min-height:24px;padding:2px 4px;
+  font:inherit;color:var(--le-ink);background:var(--hover,#f4f6f8);
+  border:1px solid var(--le-line);border-radius:5px;cursor:pointer;
+}
+.lon-editor.lon-touch .lon-foot .lon-code-language {min-height:32px;font-size:13px;}
+.lon-editor .lon-foot:has(.lon-code-language:not([hidden])) {flex-wrap:wrap;}
 .lon-editor .lon-foot .lon-code-key {margin-left:5px;color:var(--le-muted);}
 .lon-editor .lon-foot .lon-aa[aria-expanded=true] {color:var(--le-ink);}
 .lon-editor .lon-foot button:hover {background:var(--active,#edf3fa);color:var(--le-accent);}

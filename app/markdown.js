@@ -102,8 +102,12 @@
       if (tag === 'hr') return block('---');
       if (tag === 'input') return node.type === 'checkbox' ? (node.checked?'[x] ':'[ ] ') : '';
       if (tag === 'pre') {
-        const text = node.innerText || node.textContent;
-        const language = /\blanguage-([\w-]+)\b/.exec(node.querySelector('code')?.className || '')?.[1] || '';
+        // This template is detached, so innerText would lose editor line breaks.
+        const copy = node.cloneNode(true);
+        for (const br of copy.querySelectorAll('br')) br.replaceWith('\n');
+        const text = copy.textContent;
+        const hint = /(?:^|\s)language-([\w+#-]{1,30})(?=\s|$)/i;
+        const language = (hint.exec(node.className) || hint.exec(node.querySelector('code')?.className || ''))?.[1] || '';
         const marker = fence(text,3);
         return block(literal(marker+language+'\n'+text+(text.endsWith('\n')?'':'\n')+marker));
       }

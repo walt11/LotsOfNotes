@@ -67,12 +67,14 @@ def mobile_assets(app):
     check_app(app, identifier, version, build)
     for name, suffix in [('NotesShare', 'share'), ('NotesWidget', 'widget')]:
         check_app(app / 'PlugIns' / (name + '.appex'), identifier + '.' + suffix, version, build)
+    # Xcode flattens individual resources, including app/vendor, into the app root.
     paths = [ROOT / 'app' / name for name in re.findall(
-        r'^\s*- path: \.\./app/([\w.-]+\.(?:js|css))\s*$', project, re.M)]
+        r'^\s*- path: \.\./app/((?:[\w-]+/)*[\w.-]+\.(?:js|css|txt))\s*$', project, re.M)]
+    suffixes = ('.html', '.css', '.js', '.txt')
     paths.extend(p for p in (ROOT / 'ios/LotsOfNotes/Editor').rglob('*')
-                 if p.suffix in ('.html', '.css', '.js'))
+                 if p.suffix in suffixes)
     expected = {p.name for p in paths}
-    shipped = {p.name for p in app.iterdir() if p.suffix in ('.html', '.css', '.js')}
+    shipped = {p.name for p in app.iterdir() if p.suffix in suffixes}
     if len(paths) != len(expected) or expected != shipped:
         raise ValueError(f'Unexpected or missing mobile files: {sorted(expected ^ shipped)}')
     hashes = {}

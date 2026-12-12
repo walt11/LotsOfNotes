@@ -40,19 +40,28 @@ async function runVisualWriterRegression() {
         rich.dispatchEvent(new Event('input'));
         assert(!changes.length && editor.snapshot().body==='<p>'+colored+'</p>','display change dirtied a note');
       }
-      const widths = compactToolbar ? [320,354,368,375,390,430,752,768,1024] : [195,235,320,391,520,620,1100];
+      const widths = compactToolbar ? [280,320,354,368,375,390,430,752,768,1024] : [195,235,320,391,520,620,1100];
       for (const width of widths) {
         host.style.width=width+'px';
-        assert(tools.scrollWidth<=tools.clientWidth+1,'toolbar clipped at '+width);
+        tools.scrollLeft=0;
         assert(control('undo').offsetWidth && control('redo').offsetWidth || width<250,'undo/redo unreachable at '+width);
         assert(control('attach').offsetWidth || !compactToolbar && width<365,'attachment hidden at '+width);
-        if (compactToolbar && width<752) {
-          assert(control('next').offsetWidth>=44,'missing tool group switch at '+width);
-          control('next').click();
-          assert(tools.scrollWidth<=tools.clientWidth+1 && control('ink').offsetWidth && control('highlight').offsetWidth &&
-              control('more').offsetWidth && control('next').offsetWidth,'clipped format tools at '+width);
-          control('next').click();
-        } else assert(control('more').offsetWidth,'missing overflow button at '+width);
+        assert(control('more').offsetWidth,'missing overflow button at '+width);
+        if (compactToolbar) {
+          const bar = tools.getBoundingClientRect();
+          assert(!control('next') && [...tools.querySelectorAll('button')].every(b=>b.offsetWidth>=44),
+            'Touch toolbar hid a command or shrank its tap target at '+width);
+          assert(q('.lon-style-field').getBoundingClientRect().left>=bar.left-1 &&
+              control(width>=320?'redo':'attach').getBoundingClientRect().right<=bar.right+1,'first tools clipped at '+width);
+          if (width<700) {
+            assert(getComputedStyle(tools).overflowX==='auto' && tools.scrollWidth>tools.clientWidth,
+              'toolbar does not allow a swipe at '+width);
+            tools.scrollLeft=tools.scrollWidth;
+            assert(tools.scrollLeft>0 && control('more').getBoundingClientRect().right<=bar.right+1 &&
+              control('highlight').getBoundingClientRect().left>=bar.left-1, 'cannot reach trailing tools at '+width);
+          }
+        }
+        if (!compactToolbar || width>=752) assert(tools.scrollWidth<=tools.clientWidth+1,'toolbar clipped at '+width);
       }
       host.style.width='390px';
       host.style.setProperty('--writing-size','30px');
@@ -67,14 +76,15 @@ async function runVisualWriterRegression() {
         open('<p>Write here</p>');
         rich.focus(); getSelection().setBaseAndExtent(rich.firstChild.firstChild,0,rich.firstChild.firstChild,5);
         document.dispatchEvent(new Event('selectionchange'));
-        control('next').click();
+        assert(tools.scrollLeft===0,'new note did not reset the toolbar');
+        tools.scrollLeft=tools.scrollWidth;
         control('more').click();
         const tableAction=q('.lon-format-menu [data-writer-action="table"]');
-        assert(tableAction?.offsetWidth && getSelection().toString()==='Write' && document.activeElement===rich,'lost selection on tool switch');
+        assert(tableAction?.offsetWidth && getSelection().toString()==='Write' && document.activeElement===rich,'lost selection on toolbar scroll');
         tableAction.click();
-        assert(q('table') && control('table').title==='Table options','secondary page did not insert a table');
+        assert(q('table') && control('table').title==='Table options','scrolled toolbar did not insert a table');
         control('table').click();
-        assert(!q('[data-lon-table-menu]').hidden,'secondary page did not open table actions');
+        assert(!q('[data-lon-table-menu]').hidden,'scrolled toolbar did not open table actions');
         q('[data-table-action="column-right"]').click();
         assert(rich.querySelectorAll('table').length===1 && q('table').rows[0].cells.length===3,'nested table after column addition');
         editor.undo();

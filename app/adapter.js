@@ -1330,8 +1330,10 @@
                 }
                 if (/^[\w.-]{1,130}$/.test(attrs.id || '')) attributes += ' id="' + attrs.id + '"';
                 if (name === 'details' && Object.hasOwn(attrs,'open')) attributes += ' open';
-                if (name === 'code' && /^language-[\w-]{1,30}$/.test(attrs.class || ''))
-                    attributes += ' class="' + attrs.class + '"';
+                if (name === 'code' || name === 'pre') {
+                    const hint = (attrs.class || '').split(/\s+/).find(c => /^language-[\w+#-]{1,30}$/i.test(c));
+                    if (hint) attributes += ' class="' + hint + '"';
+                }
                 output.push('<' + name + attributes + '>');
                 frame.opened = !voidTag.has(name);
             },

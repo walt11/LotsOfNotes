@@ -168,9 +168,8 @@
     article.addEventListener('focus', fitKeyboard);
     article.addEventListener('input', queueReveal);
     document.addEventListener('selectionchange', queueReveal);
-    // WebKit can still move focus on a synthesized mouse click after a
-    // cancelled pointerdown. Keep the native text selection and keyboard in
-    // place for a tap, without intercepting the style picker or menu scroll.
+    // Let WebKit start scrolling on toolbar buttons. Intercept only a
+    // completed tap so it keeps the text selection and keyboard in place.
     let toolTouch;
     function touchedTool(event) {
         return event.target.closest('.lon-tools button:enabled,.lon-format-menu button:enabled,[data-lon-table-tools] button:enabled,[data-lon-table-menu] button:enabled');
@@ -182,7 +181,7 @@
         if (!button) return;
         const {clientX:x,clientY:y} = event.touches[0];
         toolTouch = {button,x,y,generation};
-        if (button.closest('.lon-tools,[data-lon-table-tools]')) event.preventDefault();
+        if (button.closest('[data-lon-table-tools]')) event.preventDefault();
     }, {passive:false});
     host.addEventListener('touchmove', event => {
         if (!toolTouch) return;
@@ -196,7 +195,8 @@
         if (!tap || event.touches.length || !event.cancelable) return;
         event.preventDefault();
         const {clientX:x,clientY:y} = event.changedTouches[0];
-        if (tap.generation===generation && tap.button.contains(document.elementFromPoint(x,y))) tap.button.click();
+        if (tap.generation===generation && Math.hypot(x-tap.x,y-tap.y)<=10 &&
+            tap.button.contains(document.elementFromPoint(x,y))) tap.button.click();
     }, {passive:false});
     // A change between iPad split view and a stack can remount the editor.
     // Keep only numeric DOM coordinates. Never send the selected text.

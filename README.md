@@ -24,6 +24,7 @@ Use **Edit → Undo** (⌘Z) and **Edit → Redo** (⇧⌘Z) or the curved arrow
 | Apply styles, colors, lists and tables | Bottom formatting bar. **More** holds tools that do not fit. |
 | Insert a note link or collapsible section | Formatting bar → **More** |
 | Insert a TeX formula | **⇧⌘M** or **More → TeX formula** |
+| Highlight code | Code blocks detect syntax offline. Click inside a block and choose a language beside **Leave code**, **Auto** for detection, or **Plain text** to turn colors off. Markdown fences keep their language. |
 | Finish a code block | **Leave code**, **⌘Return**, or Return on the empty final line. Shift+Return keeps a blank line. |
 | Open outline, backlinks and counts | **Note information** or **⇧⌘I** |
 | Save a template or use one | **File → Save as Template** or **File → New from Template** |

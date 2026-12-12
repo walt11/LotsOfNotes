@@ -6,6 +6,8 @@ The build uses the user's installed Apple Silicon edition of Joplin Desktop 3.7.
 - [Joplin Desktop 3.7.24 source](https://github.com/laurent22/joplin/tree/v3.7.24)
 - [GNU Affero General Public License, version 3](https://www.gnu.org/licenses/agpl-3.0.html)
 
+The Mac and iOS editors use [highlight.js 11.11.1](https://github.com/highlightjs/cdn-release/tree/11.11.1/build) for offline syntax highlighting. Both apps include the library and its [BSD 3-Clause license](app/vendor/highlight-LICENSE.txt).
+
 The Lots of Notes logo and notebook covers were created for this project. The compact Mac toolbar symbols are provided by AppKit and rendered for use in this macOS client. UpNote is a design reference. Its code, icon, and artwork are not part of the build.
 
 ## Updating the desktop runtime
