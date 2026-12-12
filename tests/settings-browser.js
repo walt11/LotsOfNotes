@@ -49,7 +49,12 @@ function run() {
     assert(trigger.inert && root.dataset.measure==='automatic','default Focus measure');
     change('lineLength','3');
     assert(root.style.getPropertyValue('--writing-max')==='600px','custom width');
-    change('lineLength','17');change('font','serif');page('appearance');change('appearance','dark');change('theme','sage');
+    change('lineLength','17');change('font','serif');page('appearance');change('appearance','dark');
+    for(const option of root.querySelectorAll('[data-pref="theme"] option')) {
+        change('theme',option.value);
+        assert(root.dataset.theme===option.value&&getComputedStyle(root).getPropertyValue('--rail').trim()!=='','theme '+option.value);
+    }
+    change('theme','sage');
     assert(root.dataset.measure==='custom'&&root.dataset.appearance==='dark'&&root.dataset.theme==='sage','explicit full width and theme');
     page('sync');await settle();
     const password=q('input[type=password]');

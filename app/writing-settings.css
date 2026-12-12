@@ -2,7 +2,13 @@
 #lots-app[data-theme="sage"] { --accent:light-dark(#246550,#97d7be); --tint:#428568; }
 #lots-app[data-theme="plum"] { --accent:light-dark(#7a4381,#e6b5ed); --tint:#915899; }
 #lots-app[data-theme="graphite"] { --accent:light-dark(#445a72,#bdccdf); --tint:#65768a; }
-#lots-app:is([data-theme="plum"],[data-theme="sage"],[data-theme="graphite"]) {
+#lots-app[data-theme="teal"] { --accent:light-dark(#0b6a70,#74d5da); --tint:#2f8c92; }
+#lots-app[data-theme="indigo"] { --accent:light-dark(#4a4bb0,#b3b6ff); --tint:#6667c4; }
+#lots-app[data-theme="rose"] { --accent:light-dark(#a63a63,#ffa9c6); --tint:#bf5a80; }
+#lots-app[data-theme="olive"] { --accent:light-dark(#5d6414,#cbd47a); --tint:#858c3a; }
+#lots-app[data-theme="mocha"] { --accent:light-dark(#7a5138,#ddb79e); --tint:#987058; }
+#lots-app:is([data-theme="plum"],[data-theme="sage"],[data-theme="graphite"],
+  [data-theme="teal"],[data-theme="indigo"],[data-theme="rose"],[data-theme="olive"],[data-theme="mocha"]) {
   --button-blue:var(--accent); --rail:color-mix(in srgb,var(--paper) 94%,var(--tint));
   --active:color-mix(in srgb,var(--paper) 82%,var(--accent));
   --rail-label:var(--accent); --rail-selected:var(--active); --selected-secondary:var(--ink);

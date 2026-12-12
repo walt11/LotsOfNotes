@@ -8,8 +8,8 @@ struct LotsOfNotesApp: App {
     @StateObject private var routes = MobileRouteInbox()
     @State private var store: LibraryStore?
     @State private var openError: String?
-    @AppStorage("appAppearance") private var appearance = "System"
-    @AppStorage("appAccent") private var accent = "Ocean"
+    @AppStorage("appAppearance", store: Self.preferences) private var appearance = "System"
+    @AppStorage("appAccent", store: Self.preferences) private var accent = "Ocean"
 
     fileprivate static var uiTestID: UUID? {
         #if DEBUG
@@ -161,6 +161,8 @@ enum AttachmentMaintenance {
 }
 
 enum MobileAccent {
+    static let names = ["Ocean", "Forest", "Plum", "Amber", "Teal", "Indigo", "Rose", "Olive", "Mocha"]
+
     // The native controls and the embedded editor share the same color roles.
     static func rgb(_ name: String, dark: Bool, increasedContrast: Bool) -> Int {
         let palette: (light:Int, dark:Int, strongerLight:Int, strongerDark:Int)
@@ -168,6 +170,11 @@ enum MobileAccent {
         case "Forest": palette = (0x166E4D, 0x7AD7AB, 0x095236, 0xB2F9D7)
         case "Plum": palette = (0x864A92, 0xD7A7EC, 0x682B75, 0xF4D6FF)
         case "Amber": palette = (0x985309, 0xF9BE75, 0x743D03, 0xFFDCAB)
+        case "Teal": palette = (0x0B6A70, 0x74D5DA, 0x064C51, 0xB5F3F6)
+        case "Indigo": palette = (0x4A4BB0, 0xB3B6FF, 0x33348A, 0xDADCFF)
+        case "Rose": palette = (0xA63A63, 0xFFA9C6, 0x7F2347, 0xFFD5E3)
+        case "Olive": palette = (0x5D6414, 0xCBD47A, 0x434908, 0xE8EFB0)
+        case "Mocha": palette = (0x7A5138, 0xDDB79E, 0x5A3822, 0xF5DCCB)
         default: palette = (0x1462AE, 0x8FC5FF, 0x084A87, 0xC5E3FF)
         }
         if increasedContrast { return dark ? palette.strongerDark : palette.strongerLight }
@@ -175,13 +182,21 @@ enum MobileAccent {
     }
 }
 
-func mobileAccent(_ name: String) -> Color {
-    Color(uiColor: UIColor { traits in
+func mobileAccent(_ name: String) -> Color { Color(uiColor: mobileAccentColor(name)) }
+
+// Menus tint symbols with the current accent, so a swatch has to carry its own color.
+func mobileAccentSwatch(_ name: String) -> Image {
+    let circle = UIImage(systemName: "circle.fill") ?? UIImage()
+    return Image(uiImage: circle.withTintColor(mobileAccentColor(name), renderingMode: .alwaysOriginal))
+}
+
+private func mobileAccentColor(_ name: String) -> UIColor {
+    UIColor { traits in
         let rgb = MobileAccent.rgb(name, dark:traits.userInterfaceStyle == .dark,
                                    increasedContrast:traits.accessibilityContrast == .high)
         return UIColor(red:CGFloat((rgb >> 16) & 255) / 255, green:CGFloat((rgb >> 8) & 255) / 255,
                        blue:CGFloat(rgb & 255) / 255, alpha:1)
-    })
+    }
 }
 
 private struct NotesWorkspace: View {

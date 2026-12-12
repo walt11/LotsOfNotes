@@ -62,11 +62,14 @@ struct MobileSettingsView: View {
                 }
                 Section("Appearance") {
                     Picker("Theme", selection: $appearance) { ForEach(["System","Light","Dark"], id: \.self) { Text($0) } }
+                        // Menu pickers keep their first tint until rebuilt with the new one.
+                        .tint(mobileAccent(accent)).id("theme." + accent)
                     Picker("Accent", selection: $accent) {
-                        ForEach(["Ocean","Forest","Plum","Amber"], id: \.self) { name in
-                            Label { Text(name) } icon: { Image(systemName: "circle.fill").foregroundStyle(mobileAccent(name)) }.tag(name)
+                        ForEach(MobileAccent.names, id: \.self) { name in
+                            Label { Text(name) } icon: { mobileAccentSwatch(name) }.tag(name)
                         }
                     }
+                    .tint(mobileAccent(accent)).id("accent." + accent)
                 }
                 Section("Home Screen") {
                     NavigationLink("Capture") { CapturePreferences() }

@@ -7,6 +7,7 @@
     rounded: 'ui-rounded,"Hiragino Maru Gothic ProN",-apple-system,sans-serif',
     mono: 'ui-monospace,Menlo,monospace'
   };
+  const themes = ['blue','sage','plum','graphite','teal','indigo','rose','olive','mocha'];
   const defaults = Object.freeze({lineLength:17, font:'system', size:16, leading:1.5, paragraph:0.55,
     appearance:'light', theme:'blue', showTutorials:false});
   // New libraries and Restore defaults use a 720 px column. Saved widths are kept.
@@ -24,7 +25,7 @@
       leading:number(stored.leading, 1, 2, defaults.leading),
       paragraph:number(stored.paragraph, 0, 1.2, defaults.paragraph),
       appearance:['system','light','dark'].includes(stored.appearance) ? stored.appearance : defaults.appearance,
-      theme:['blue','sage','plum','graphite'].includes(stored.theme) ? stored.theme : defaults.theme
+      theme:themes.includes(stored.theme) ? stored.theme : defaults.theme
     };
   }
   // Preserve a saved width (including Full). A profile with no width yet gets a
@@ -83,7 +84,7 @@
         <div data-section="appearance" class="ln-settings-fields" hidden>
         <h3>Appearance</h3>
         <label for="ln-appearance">Window</label><select id="ln-appearance" data-pref="appearance"><option value="system">Follow system</option><option value="light">Light</option><option value="dark">Dark</option></select>
-        <label for="ln-theme">Accent</label><select id="ln-theme" data-pref="theme"><option value="blue">Blue</option><option value="sage">Sage</option><option value="plum">Plum</option><option value="graphite">Graphite</option></select>
+        <label for="ln-theme">Accent</label><select id="ln-theme" data-pref="theme">${themes.map(name => `<option value="${name}">${name[0].toUpperCase() + name.slice(1)}</option>`).join('')}</select>
         <label for="ln-tutorial">Joplin tutorial notes</label><select id="ln-tutorial" data-pref="showTutorials"><option value="false">Hide</option><option value="true">Show</option></select>
         </div>
         <div data-section="account" class="la-sheet" hidden></div>
