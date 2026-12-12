@@ -1,0 +1,34 @@
+{
+  "generatedWith": "Joplin Desktop 3.7.24, disposable credentials",
+  "password": "Synthetic fixture only! 🔐",
+  "info": {
+    "version": 3,
+    "e2ee": {
+      "value": true,
+      "updatedTime": 1
+    },
+    "activeMasterKeyId": {
+      "value": "cccccccccccccccccccccccccccccccc",
+      "updatedTime": 1
+    },
+    "masterKeys": [
+      {
+        "checksum": "",
+        "encryption_method": 8,
+        "content": "{\"salt\":\"n1SE/1rCmwo6qS7QRnq/dRdREkgeFicSM4T0um8J0I4=\",\"iv\":\"RVuS7ZI/XyuFG2Qw\",\"ct\":\"2XOVdP7GJEA5GP/E4/DhRToAF3H/BiLe5QwMsie/brE0YIeLhPEyC5gJuL/V0IvSnaYm6jmqHBnmbns2/Drwtinz2JJPGYpK4uCeLX+kolQ3BsO7Y9mBk240JemeC3ZhL9E9VhDAYgXBLvkeWifDb2H3ixiZCp6FRfy/W+lmVy0qRP5z6z/Evam8HCbQHJlPvX8wBzwyuABXGD6z36wtYblkI83Y22tUVjBX/tUEAj/NfJEan31C4EWc6wczsuAjvJCjlgt7jzFiZpNwXtZ9QhU13DY5MsHjwWewYBqwCsUhh6JTvJrXxbKZwE+rqJnzLnBB9Di6cSWvqskiXU9Mfz+P0kdy9xNQeWMETjiwsrA=\"}",
+        "created_time": 1797012489628,
+        "updated_time": 1797012489628,
+        "source_application": "test.local",
+        "hasBeenUsed": false,
+        "id": "cccccccccccccccccccccccccccccccc"
+      }
+    ],
+    "ppk": {
+      "value": null,
+      "updatedTime": 0
+    },
+    "appMinVersion": "3.0.0"
+  },
+  "plain": "Interoperability note\n\nSynthetic text from the stock Joplin encryption service.\n\nid: ffffffffffffffffffffffffffffffff\nparent_id: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\ncreated_time: 2026-01-01T00:00:00.000Z\nupdated_time: 2026-01-01T00:00:00.000Z\nmarkup_language: 1\ntype_: 1",
+  "ciphertext": "JED010000220acccccccccccccccccccccccccccccccc000337{\"salt\":\"n1SE/1rCmwo6qS7QRnq/dRdREkgeFicSM4T0um8J0I4=\",\"iv\":\"f0AZ8x6wi7NtLni6\",\"ct\":\"hdibl0FyNDwE1218RK+Njd/OvXGLOld09u6/x615nZsCIHqj0bFI24mRLzNtDueUcI5ftS0kVUfNHc3pQAX0KdXJjHKx8sBkH7a9Q1zs28dvBsA+C+BGfdPVI01ILZaCDycqVITH4X+dWJEqxOG10fSAJKvghNO1+s+VPnOi5uAobq515O07w3iLgDFqloNeNClwMxQFyyLpXlJhI6Fb1MAIgRtCbGyX2zmH6rLsL6f+s1pAcBJRvFqY4axxqaag5QeSBjiVRGsI32WsMm5u/uzUrR5uRI8y/JMyy1l+fnboysS4hka0yAbswgiAqyjXwIZ9iEx2QqIdp+it9EtleSb/nJy1kevzzb4pKruQDWfLg6KaVJ94kq0UgMioDtgrkPu/oSxw8k3/86vvZ65qdWUK6NN0A/AN1fdd635ksBpVTkaXbiuazauotpL7l+/KR2eof0+RinvqjC6QOHC4LJffQ85e/lwMoD/TwqceVoewF1DxJQb9pwIaHcWHK5HH1uO9r+nevxTcN/gPqjiQlRfDI9QQ+N/uZSm9cqPO4m29owt/TM+RivMrc6wnMpITmaOUtT3d9wuJf6peAxFImkMZxS1pHPUvrGqQc2NmKhx8eaRFnaAk2rkg9tnGPPu/oHQUjisJ8Al7LTj22JfG1Zc96OQ4jBiIK9+FASgWG4cdNLeLAedv9fPa/WLM8v0ku4km1MFd3yGQZw3g/snOWsIM7iai/g==\"}"
+}

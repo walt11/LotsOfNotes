@@ -1,0 +1,163 @@
+import SwiftUI
+
+struct LibraryBatchView: View {
+  enum Mode: Hashable {
+    case arrange(String)
+    case merge
+  }
+  let mode: Mode
+  let noteIDs: [String]
+  let spaceID: String
+  let onMerged: (LibraryNote) -> Void
+  @EnvironmentObject private var store: LibraryStore
+  @EnvironmentObject private var privacy: MobilePrivacy
+  @Environment(\.dismiss) private var dismiss
+  @State private var ordered: [String] = []
+  @State private var versions: [String: Int64] = [:]
+  @State private var previousOrder: [String]?
+  @State private var title = ""
+  @State private var problem: String?
+  @State private var ready = false
+
+  private var selected: [LibraryNote] { ordered.compactMap { store.note(id: $0) } }
+  private var candidates: [LibraryNote] {
+    noteIDs.compactMap { store.note(id: $0) }.filter { store.canMerge($0, in: spaceID) }
+  }
+  var body: some View {
+    NavigationStack {
+      Group {
+        if privacy.appLocked || store.applicationLocked {
+          ContentUnavailableView("Library locked", systemImage: "lock")
+        } else {
+          switch mode {
+          case .arrange:
+            List {
+              let pinned = selected.filter(\.pinned)
+              if !pinned.isEmpty { Section("Pinned") { arrangeRows(pinned) } }
+              Section(pinned.isEmpty ? "" : "Notes") { arrangeRows(selected.filter { !$0.pinned }) }
+            }
+          case .merge:
+            List {
+              Section("New note") {
+                TextField("Merged note", text: $title).accessibilityLabel("Merged note title")
+                if let first = selected.first,
+                  let book = store.visibleNotebooks.first(where: { $0.id == first.notebookID })
+                {
+                  LabeledContent("Notebook", value: book.title)
+                }
+              }
+              if !ordered.isEmpty {
+                Section("Merge order") {
+                  ForEach(selected) { note in
+                    HStack {
+                      Button {
+                        deselect(note.id)
+                      } label: {
+                        Image(systemName: "minus.circle.fill").foregroundStyle(.red)
+                      }.buttonStyle(.borderless).accessibilityLabel("Remove " + name(note))
+                      Text(name(note))
+                    }
+                  }.onMove { from, to in
+                    var values = selected.map(\.id)
+                    values.move(fromOffsets: from, toOffset: to)
+                    ordered = values
+                  }
+                }
+              }
+              Section {
+                ForEach(candidates.filter { !ordered.contains($0.id) }) { note in
+                  let eligible = selected.first.map { $0.shareID == note.shareID } ?? true
+                  Button {
+                    ordered.append(note.id)
+                    versions[note.id] = note.updatedAt
+                  } label: {
+                    HStack {
+                      Image(systemName: "plus.circle").foregroundStyle(
+                        eligible ? Color.accentColor : .secondary)
+                      Text(name(note)).foregroundStyle(eligible ? Color.primary : .secondary)
+                      if !eligible {
+                        Spacer()
+                        Image(systemName: "person.2.slash").foregroundStyle(.secondary)
+                      }
+                    }
+                  }.disabled(!eligible)
+                }
+              } header: {
+                Text("Choose notes")
+              } footer: {
+                Text(
+                  "The new note keeps the selected sections in this order. Your original notes stay in place."
+                )
+              }
+            }
+          }
+        }
+      }
+      .environment(\.editMode, .constant(.active))
+      .navigationTitle(mode == .merge ? "Merge notes" : "Arrange notes")
+      .navigationBarTitleDisplayMode(.inline)
+      .toolbar {
+        ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+        ToolbarItem(placement: .confirmationAction) {
+          Button(mode == .merge ? "Merge" : "Done") { commit() }
+            .disabled(
+              !ready || privacy.appLocked
+                || (mode == .merge ? selected.count < 2 || selected.count != ordered.count : false)
+            )
+            .accessibilityIdentifier("library.batchCommit")
+        }
+      }
+    }
+    .onAppear {
+      guard !ready else { return }
+      if case .arrange(let id) = mode {
+        ordered = noteIDs
+        previousOrder = store.manualOrders[id]
+      }
+      ready = true
+    }
+    .onChange(of: privacy.appLocked) { _, locked in if locked { dismiss() } }
+    .onChange(of: store.isUnlocked) { old, new in if old && !new { dismiss() } }
+    .alert(
+      "Lots of Notes",
+      isPresented: Binding(get: { problem != nil }, set: { if !$0 { problem = nil } })
+    ) {
+      Button("Close") { dismiss() }
+    } message: {
+      Text(problem ?? "")
+    }
+  }
+
+  private func name(_ note: LibraryNote) -> String { note.title.isEmpty ? "Untitled" : note.title }
+  private func deselect(_ id: String) {
+    ordered.removeAll { $0 == id }
+    versions[id] = nil
+  }
+
+  @ViewBuilder private func arrangeRows(_ group: [LibraryNote]) -> some View {
+    ForEach(group) { note in Text(name(note)).accessibilityIdentifier("library.arrange." + note.id)
+    }
+    .onMove { from, to in
+      var moved = group.map(\.id)
+      moved.move(fromOffsets: from, toOffset: to)
+      let affected = Set(moved)
+      var iterator = moved.makeIterator()
+      ordered = ordered.map { id in affected.contains(id) ? (iterator.next() ?? id) : id }
+    }
+  }
+  private func commit() {
+    do {
+      guard !privacy.appLocked else { throw LibraryError.unavailable }
+      switch mode {
+      case .arrange(let id):
+        try store.arrangeNotes(notebookID: id, orderedIDs: ordered, previousOrder: previousOrder)
+        dismiss()
+      case .merge:
+        let merged = try store.mergeNotes(
+          ordered, versions: versions, title: title, spaceID: spaceID)
+        dismiss()
+        onMerged(merged)
+      }
+    } catch { problem = error.localizedDescription }
+  }
+}

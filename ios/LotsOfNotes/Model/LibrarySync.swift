@@ -1,0 +1,490 @@
+import Foundation
+
+extension LibraryStore: JoplinSyncStore {
+  var syncIssues: Int { data.items.values.filter { $0.fields["is_conflict"] == "1" && $0.libraryDeleted == 0 }.count }
+  var waitingCount: Int { Set(data.pending.values.map { $0.item.id }).count }
+  func isCurrent(_ change: LibrarySyncChange) -> Bool {
+    data.pending[change.token] != nil && (change.deleted || data.items[change.item.id]?.libraryUpdated == change.item.libraryUpdated)
+  }
+  func pendingSyncItems() -> [LibrarySyncChange] {
+    let latest = Dictionary(grouping: data.pending.values, by: { $0.item.id }).compactMap {
+      _, changes in
+      changes.max { $0.item.libraryUpdated < $1.item.libraryUpdated }
+    }.filter { change in
+      let item = change.item
+      if item.hiddenByEncryption || item.fields["is_read_only"] == "1"
+        || item.fields["is_conflict"] == "1"
+      {
+        return false
+      }
+      if !item.libraryShare.isEmpty && data.settings.shareAccess?[item.libraryShare] != true {
+        return false
+      }
+      if item.type == 6, let noteID = item.fields["note_id"], let note = data.items[noteID] {
+        return note.libraryShare.isEmpty || data.settings.shareAccess?[note.libraryShare] == true
+      }
+      return true
+    }
+    func rank(_ change: LibrarySyncChange) -> Int {
+      switch change.item.type {
+      case 2: return 0
+      case 4: return 1
+      case 1: return 2
+      case 5: return 3
+      default: return 4
+      }
+    }
+    let ordered = latest.sorted { a, b in
+      if a.deleted != b.deleted { return !a.deleted }
+      let ra = rank(a)
+      let rb = rank(b)
+      if ra != rb { return a.deleted ? ra > rb : ra < rb }
+      if a.item.type == 2 {
+        let da = Self.ancestors(a.item.id, in: data)?.count ?? 0
+        let db = Self.ancestors(b.item.id, in: data)?.count ?? 0
+        if da != db { return da < db }
+      }
+      return a.item.id < b.item.id
+    }
+    issued.formUnion(ordered.map(\.token))
+    return ordered
+  }
+  func acknowledgeSync(token: String) throws {
+    guard let change = data.pending[token] else { return }
+    let merge = data.settings.pendingMerges?.contains {
+      $0.key == change.item.id || $0.value.files[change.item.id] != nil
+    } == true
+    try transaction(local: false, project:merge, scope:merge ? .full : .acknowledge(change.item.id)) { state in
+      Self.acknowledge(change, in: &state)
+    }
+    issued.remove(token)
+  }
+  private static func acknowledge(_ change: LibrarySyncChange, in state: inout LibraryState) {
+    let id = change.item.id
+    let version = change.item.libraryUpdated
+    if !state.pending.values.contains(where: { $0.item.id == id && $0.item.libraryUpdated > version }) {
+      state.settings.changedFields?.removeValue(forKey:id)
+    }
+    state.baseline[id] = change.deleted ? nil : version
+    for (token, var other) in state.pending where other.item.id == id {
+      if other.item.libraryUpdated <= version {
+        state.pending.removeValue(forKey: token)
+      } else {
+        other.baseUpdatedAt = version
+        other.baseDigest = change.deleted ? nil : change.item.syncDigest
+        other.baseFolder = change.deleted ? nil : change.item.editableFolderFields
+        state.pending[token] = other
+      }
+    }
+  }
+  static func transferStaging(from originalID: String, to recovery: JoplinSyncItem, in state: inout LibraryState) {
+    guard state.settings.stagedFiles?.isEmpty == false else { return }
+    for fileID in NoteReferences.ids(recovery) where state.settings.stagedFiles?[fileID] == originalID {
+      state.settings.stagedFiles?[fileID] = recovery.id
+    }
+  }
+  @discardableResult private func conflict(_ row: JoplinSyncItem, in state: inout LibraryState,
+      folderID: String? = nil, protected: Bool = false, checkpoint: Bool = true) -> String? {
+    if row.type == 1 {
+      var copy = row
+      copy.id = Self.id()
+      copy.fields["is_conflict"] = "1"
+      copy.fields["conflict_original_id"] = row.id
+      copy.fields["deleted_time"] = "0"
+      copy.fields["updated_time"] = String(Self.now())
+      if let folderID { copy.fields["parent_id"] = folderID }
+      if copy.libraryShare.isEmpty && Self.ancestors(copy.libraryParent,in:state) == nil {
+        let folder = Self.newRow(2,title:"Recovered drafts")
+        state.items[folder.id] = folder
+        copy.fields["parent_id"] = folder.id
+        state.settings.locks.insert(copy.id)
+      }
+      state.items[copy.id] = copy
+      if protected || state.settings.locks.contains(row.id) { state.settings.locks.insert(copy.id) }
+      Self.transferStaging(from:row.id,to:copy,in:&state)
+      if checkpoint { Self.revision(row, in: &state) }
+      return copy.id
+    }
+    return nil
+  }
+  private func apply(_ item: JoplinSyncItem, to state: inout LibraryState, concurrent: Bool = false) throws {
+    guard JoplinWire.validID(item.id), [1, 2, 4, 5, 6].contains(item.type) else {
+      throw LibraryError.invalidID
+    }
+    if let existing = state.items[item.id], existing.type != item.type {
+      throw LibraryError.invalidID
+    }
+    let changes = state.pending.values.filter { $0.item.id == item.id }
+    // A delta containing file metadata does not establish which bytes reached
+    // the server. Keep the local bytes and let push verify the binary.
+    if item.type == 4 && changes.contains(where: { !$0.deleted && $0.baseUpdatedAt == 0 }) { return }
+    if let echo = changes.first(where: { !$0.deleted && $0.item.matchesRemote(item) }) {
+      Self.acknowledge(echo, in: &state)
+      if state.pending.values.contains(where: { $0.item.id == item.id }) { return }
+    } else if let change = changes.max(by: { $0.item.libraryUpdated < $1.item.libraryUpdated }) {
+      // A timestamp alone cannot distinguish a replay from a competing write.
+      if item.libraryUpdated < change.baseUpdatedAt ||
+          (item.libraryUpdated == change.baseUpdatedAt && !concurrent
+            && item.syncDigest == change.baseDigest) { return }
+      if item.type == 2, !change.deleted,
+         preserveFolderConflict(change, incoming:item, in:&state) {
+        // The server version remains authoritative. A private local conflict
+        // records the user's intent for review instead of overwriting it.
+        for old in changes { state.pending.removeValue(forKey:old.token) }
+        state.settings.changedFields?.removeValue(forKey:item.id)
+        Self.retainProtection(onMove:item, in:&state)
+        state.items[item.id] = item
+        state.baseline[item.id] = item.libraryUpdated
+        return
+      }
+      if item.type == 2, !item.hiddenByEncryption, !change.deleted {
+        // Keep server metadata, including future fields. Overlay only explicit
+        // local intent, never an entire stale copy of the folder.
+        var merged = item
+        let dirty = state.settings.changedFields?[item.id] ?? []
+        if dirty.contains("title") { merged.title = change.item.title }
+        for key in ["parent_id", "deleted_time"] where dirty.contains(key) {
+          merged.fields[key] = change.item.fields[key]
+        }
+        if LibraryOrganization.isCatalog(change.item), LibraryOrganization.isCatalog(item) {
+          var metadata = LibraryOrganization.metadata(item)
+          var entries = LibraryOrganization.entries(item)
+          for (key, value) in LibraryOrganization.entries(change.item) {
+            if (value["t"] as? Int64 ?? 0) > (entries[key]?["t"] as? Int64 ?? -1) {
+              entries[key] = value
+            }
+          }
+          metadata[LibraryOrganization.namespace] = entries
+          merged.fields["user_data"] = String(decoding:try JSONSerialization.data(withJSONObject:metadata),as:UTF8.self)
+        }
+        if dirty.contains("share_id"), item.libraryShare == change.item.libraryShare || item.libraryShare.isEmpty {
+          merged.fields["share_id"] = change.item.libraryShare
+          merged.fields["is_shared"] = change.item.fields["is_shared"]
+        }
+        let version = max(Self.now(), item.libraryUpdated + 1,change.item.libraryUpdated + 1)
+        merged.fields["updated_time"] = String(version)
+        merged.fields["user_updated_time"] = String(version)
+        for old in changes { state.pending.removeValue(forKey: old.token) }
+        let replacement = LibrarySyncChange(token: Self.id(),item: merged,deleted:false,
+          baseUpdatedAt:item.libraryUpdated,baseDigest:item.syncDigest,baseFolder:item.editableFolderFields)
+        state.pending[replacement.token] = replacement
+        Self.retainProtection(onMove:merged, in:&state)
+        state.items[item.id] = merged
+        state.baseline[item.id] = item.libraryUpdated
+        return
+      }
+      if let original = state.items[item.id] {
+        conflict(original, in: &state, protected:item.hiddenByEncryption)
+      }
+      state.settings.changedFields?.removeValue(forKey:item.id)
+      for old in changes { state.pending.removeValue(forKey: old.token) }
+    } else if let baseline = state.baseline[item.id], item.libraryUpdated < baseline {
+      return
+    }
+    if let row = state.items[item.id], row.body != item.body || row.title != item.title {
+      Self.revision(row, in: &state)
+    }
+    Self.retainProtection(onMove:item, in:&state)
+    state.items[item.id] = item
+    state.baseline[item.id] = item.libraryUpdated
+  }
+  private func preserveFolderConflict(_ change: LibrarySyncChange, incoming: JoplinSyncItem,
+      in state: inout LibraryState) -> Bool {
+    let local = change.item
+    guard let dirty = state.settings.changedFields?[local.id], !dirty.isEmpty,
+          let proposed = local.editableFolderFields, let server = incoming.editableFolderFields
+    else { return false }
+    let overlap = dirty.contains { key in
+      proposed[key] != server[key] && change.baseFolder?[key] != server[key]
+    }
+    // A move could also become cyclic if the destination moved concurrently.
+    let invalidMove = dirty.contains("parent_id") &&
+      Self.ancestors(local.libraryParent,in:state)?.contains(where:{ $0.id == local.id }) != false
+    let accessChanged = incoming.hiddenByEncryption || incoming.fields["is_read_only"] == "1"
+      || (!dirty.contains("share_id") && incoming.libraryShare != local.libraryShare)
+    guard overlap || invalidMove || accessChanged else { return false }
+    let lineage = Self.ancestors(local.id,in:state)
+    let protect = incoming.hiddenByEncryption ||
+      lineage?.contains(where:{ state.settings.locks.contains($0.id) }) != false
+    let parent: String
+    if local.libraryShare.isEmpty {
+      let recovery = Self.newRow(2,title:"Recovered drafts")
+      state.items[recovery.id] = recovery
+      parent = recovery.id
+    } else {
+      // Keep this strictly within its existing share. An access revocation
+      // must leave the work inaccessible until the original scope returns.
+      parent = local.id
+    }
+    var lines = ["A notebook changed on another device. Review it before reapplying these local changes.",
+                 "Notebook ID: " + local.id]
+    if dirty.contains("title") { lines.append("Name: " + local.title) }
+    if dirty.contains("parent_id") {
+      lines.append("Parent notebook ID: " + (local.libraryParent.isEmpty ? "Top level" : local.libraryParent))
+    }
+    if dirty.contains("deleted_time") { lines.append(local.libraryDeleted == 0 ? "Restore" : "Move to Trash") }
+    if dirty.contains("share_id") { lines.append("Review sharing permissions.") }
+    let text = lines.map { "    " + $0 }.joined(separator:"\n")
+    let draft = Self.newRow(1,title:"Notebook changes",body:text,
+          fields:["markup_language":"1","parent_id":parent,"share_id":local.libraryShare])
+    conflict(draft,in:&state,protected:protect,checkpoint:false)
+    return true
+  }
+  private func rescueSource(_ row: JoplinSyncItem, in state: inout LibraryState,
+      folderID: String? = nil, protected: Bool = false) {
+    guard row.type == 1, row.libraryShare.isEmpty, !row.hiddenByEncryption,
+      let source = state.settings.sourceDrafts?[row.id], source.shareID.isEmpty else { return }
+    var draft = row
+    draft.body = source.body
+    draft.fields["markup_language"] = "1"
+    conflict(draft,in:&state,folderID:folderID,protected:protected,checkpoint:false)
+    state.settings.sourceDrafts?.removeValue(forKey:row.id)
+  }
+  private func remove(id: String, type: Int, from state: inout LibraryState) throws {
+    guard JoplinWire.validID(id) else { throw LibraryError.invalidID }
+    if let row = state.items[id], type != 0 && row.type != type { throw LibraryError.invalidID }
+    let pending = state.pending.values.filter { $0.item.id == id }
+    if state.items[id]?.type == 2 {
+      // Parent removal and child moves can arrive on separate delta pages.
+      if Self.ancestors(id,in:state)?.contains(where:{ state.settings.locks.contains($0.id) }) == true {
+        for child in state.items.values where [1,2].contains(child.type) && child.libraryParent == id {
+          state.settings.locks.insert(child.id)
+        }
+      }
+      // Rescue before the parent disappears. A child delete on the next
+      // delta page must never remove the local recovery copy.
+      let unsent = Set(state.pending.values.filter { !$0.deleted }.map(\.item.id))
+      var recovery: String?
+      var stranded = Set<String>()
+      let candidates = state.items.values.filter {
+        ($0.type == 1 || $0.type == 2) && $0.id != id &&
+        ($0.fields["is_conflict"] == "1" || unsent.contains($0.id) || state.settings.sourceDrafts?[$0.id] != nil)
+      }
+      for var row in candidates {
+        guard let chain = Self.ancestors(row.libraryParent,in:state),
+          chain.contains(where: { $0.id == id }) else { continue }
+        stranded.insert(row.id)
+        state.settings.changedFields?.removeValue(forKey:row.id)
+        // Never transfer a shared or inaccessible draft into a private space.
+        guard !row.hiddenByEncryption, row.type == 1 else { continue }
+        let locked = chain.contains(where: { state.settings.locks.contains($0.id) || $0.hiddenByEncryption })
+        guard row.libraryShare.isEmpty, chain.allSatisfy({ $0.libraryShare.isEmpty }) else {
+          if unsent.contains(row.id) { conflict(row,in:&state,protected:locked) }
+          continue
+        }
+        if recovery == nil {
+          let folder = Self.newRow(2,title:"Recovered drafts")
+          state.items[folder.id] = folder
+          recovery = folder.id
+        }
+        if row.fields["is_conflict"] == "1" {
+          if locked { state.settings.locks.insert(row.id) }
+          row.fields["parent_id"] = recovery
+          state.items[row.id] = row
+        } else if unsent.contains(row.id) {
+          conflict(row,in:&state,folderID:recovery,protected:locked)
+        }
+        rescueSource(row,in:&state,folderID:recovery,protected:locked)
+      }
+      for (token, change) in state.pending where stranded.contains(change.item.id)
+        || (change.item.type == 6 && stranded.contains(change.item.fields["note_id"] ?? "")) {
+        state.pending.removeValue(forKey:token)
+      }
+    }
+    if let row = state.items[id] {
+      if !pending.isEmpty { conflict(row, in: &state) }
+      rescueSource(row,in:&state)
+      Self.revision(row, in: &state)
+    }
+    for change in pending { state.pending.removeValue(forKey: change.token) }
+    state.items.removeValue(forKey: id)
+    state.baseline.removeValue(forKey: id)
+    state.settings.changedFields?.removeValue(forKey:id)
+    state.settings.offlineBooks?.remove(id)
+    state.settings.pinned.remove(id)
+    state.settings.shortcuts.remove(id)
+  }
+  func applyConcurrentRemote(_ item: JoplinSyncItem) throws {
+    // Two different bodies can have the same millisecond timestamp.
+    try transaction(local: false) { try apply(item, to: &$0, concurrent: true) }
+  }
+  func applyRemote(_ item: JoplinSyncItem) throws {
+    try transaction(local: false) { try apply(item, to: &$0) }
+  }
+  func applyRemoteDeletion(id: String, type: Int) throws {
+    try transaction(local: false) { try remove(id: id, type: type, from: &$0) }
+  }
+  func applySyncPage(_ updates: [JoplinDeltaMutation], cursor: String?, account: String) throws {
+    try transaction(local: false) { state in
+      for update in updates {
+        switch update {
+        case .upsert(let item): try apply(item, to: &state)
+        case .remove(let id): try remove(id: id, type: 0, from: &state)
+        }
+      }
+      state.settings.cursors[account] = cursor
+    }
+  }
+  func acknowledgedSyncItemIDs() -> Set<String> { Set(data.baseline.filter { $0.value != 0 }.keys) }
+  func syncCursor(for account: String) -> String? { data.settings.cursors[account] }
+  func setSyncCursor(_ cursor: String?, for account: String) throws {
+    try transaction(local: false, project: false, scope: .settings) { $0.settings.cursors[account] = cursor }
+  }
+  private func sharingPlan(id: String, shareID: String) throws -> (
+    previous: String, records: [JoplinSyncItem], linked: Set<String>
+  ) {
+    let root = try writableNotebook(id)
+    guard root.libraryParent.isEmpty else { throw LibraryError.scope }
+    let previous = root.libraryShare
+    if shareID.isEmpty {
+      guard !previous.isEmpty, data.settings.ownedShares?.contains(previous) == true else {
+        throw LibraryError.readOnly
+      }
+    } else if !previous.isEmpty,
+      previous != shareID || data.settings.ownedShares?.contains(previous) != true
+    {
+      throw LibraryError.readOnly
+    }
+    let books = Set(
+      data.items.values.filter {
+        $0.type == 2 && Self.ancestors($0.id, in: data)?.contains(where: { $0.id == id }) == true
+      }.map(\.id))
+    let records = data.items.values.filter {
+      books.contains($0.id) || ($0.type == 1 && books.contains($0.libraryParent))
+    }
+    guard
+      records.allSatisfy({ row in
+        !row.hiddenByEncryption
+          && (row.libraryShare.isEmpty || row.libraryShare == previous
+            || row.libraryShare == shareID)
+          && (row.type == 2 ? canRead(notebookID: row.id) : canRead(noteID: row.id))
+      })
+    else { throw LibraryError.scope }
+    if !shareID.isEmpty && previous.isEmpty && records.contains(where: {
+      $0.libraryDeleted != 0 || $0.fields["is_conflict"] == "1" || data.settings.locks.contains($0.id)
+    }) {
+      throw LibraryError.disk("Before sharing, move or resolve protected notes, conflicts and items in Trash in this notebook.")
+    }
+    guard !records.contains(where: { data.settings.sourceDrafts?[$0.id] != nil }) else {
+      throw LibraryError.disk("Save or discard Markdown drafts before changing notebook sharing.")
+    }
+    let rows = records.filter { $0.type == 1 }
+    var linked = Set<String>()
+    for note in rows {
+      for key in resourceIDs(in:note) {
+        // Note links stay links. Never copy a target note into this share.
+        if data.items[key]?.type == 1 { continue }
+        guard let resource = authorizedResource(id:key,noteID:note.id), resource.type == 4 else {
+          throw LibraryError.unavailable
+        }
+        linked.insert(key)
+      }
+    }
+    return (previous, records, linked)
+  }
+  func shareTransitionItems(notebookID: String) throws -> [JoplinSyncItem] {
+    let book = try writableNotebook(notebookID)
+    // No records are modified here. Check a private tree as if preparing
+    // a fresh share so locked, conflicted and deleted descendants fail closed.
+    let plan = try sharingPlan(id:notebookID,shareID:book.libraryShare.isEmpty ? "preflight" : book.libraryShare)
+    guard !plan.records.contains(where:{ data.settings.locks.contains($0.id) ||
+      $0.fields["is_conflict"] == "1" || $0.libraryDeleted != 0 }) else {
+      throw LibraryError.disk("Before changing sharing, resolve protected notes, conflicts and items in Trash.")
+    }
+    return (plan.records + plan.linked.compactMap { data.items[$0] }).sorted { $0.id < $1.id }
+  }
+  func invitationContents(_ id: String) throws -> [String:String] {
+    let book = try writableNotebook(id)
+    let scope = try sharingPlan(id: id, shareID: book.libraryShare.isEmpty ? "preflight" : book.libraryShare)
+    var result = [String:String]()
+    for row in scope.records {
+      guard row.libraryDeleted == 0, row.fields["is_conflict"] != "1",
+            !data.settings.locks.contains(row.id) else { throw LibraryError.scope }
+      result[row.id] = (row.type == 2 ? "Notebook · " : "Note · ") + row.title
+    }
+    for key in scope.linked {
+      guard let file = data.items[key], file.type == 4, !file.hiddenByEncryption else {
+        throw LibraryError.unavailable
+      }
+      result[key] = "Attachment · " + file.title
+    }
+    return result
+  }
+  func uncachedSharedCopySources(notebookID: String, destinationShareID: String) throws -> [String]
+  {
+    let plan = try sharingPlan(id: notebookID, shareID: destinationShareID)
+    return try plan.linked.sorted().filter { id in
+      guard let resource = data.items[id], resource.type == 4 else { return false }
+      guard !resource.hiddenByEncryption,
+        resource.libraryShare.isEmpty || resource.libraryShare == plan.previous
+          || resource.libraryShare == destinationShareID
+      else { throw LibraryError.scope }
+      if resource.libraryShare == destinationShareID || syncResourceURL(id: id) != nil {
+        return false
+      }
+      guard canFetchResource(id: id) else { throw LibraryError.unavailable }
+      return true
+    }
+  }
+  func applySharedNotebook(id: String, shareID: String) throws {
+    let (previous, records, linked) = try sharingPlan(id: id, shareID: shareID)
+    try transaction { state in
+      if state.settings.shareAccess == nil { state.settings.shareAccess = [:] }
+      if state.settings.ownedShares == nil { state.settings.ownedShares = [] }
+      if shareID.isEmpty {
+        state.settings.ownedShares?.remove(previous)
+        state.settings.shareAccess?.removeValue(forKey: previous)
+      } else {
+        state.settings.ownedShares?.insert(shareID)
+        state.settings.shareAccess?[shareID] = true
+      }
+      var replacements: [String: String] = [:]
+      for resourceID in linked {
+        guard let resource = state.items[resourceID], resource.type == 4 else { throw LibraryError.unavailable }
+        guard
+          resource.libraryShare.isEmpty || resource.libraryShare == previous
+            || resource.libraryShare == shareID
+        else { throw LibraryError.scope }
+        if resource.libraryShare != shareID {
+          // Joplin stores the blob independently of the metadata PUT. Give
+          // every crossing a fresh resource, even for a single reference.
+          guard let url = syncResourceURL(id: resourceID) else { throw LibraryError.noLocalFile }
+          let copy = try Self.resourceRow(url, name: resource.title, id: Self.id(), share: shareID)
+          try installBlob(url, for: copy)
+          enqueue(copy, in: &state)
+          replacements[resourceID] = copy.id
+        }
+      }
+      for var row in records {
+        let original = row
+        row.body = try NoteReferences.remap(original,using:replacements)
+        row.fields["share_id"] = shareID
+        row.fields["is_shared"] = shareID.isEmpty ? "0" : "1"
+        if original != row {
+          if row.type == 2 {
+            if state.settings.changedFields == nil { state.settings.changedFields = [:] }
+            state.settings.changedFields?[row.id,default:[]].insert("share_id")
+          }
+          enqueue(row, in: &state)
+        }
+      }
+    }
+  }
+  func applySharePermissions(_ writable: [String: Bool]) throws {
+    try applySharePermissions(
+      writable, owned: (data.settings.ownedShares ?? []).intersection(writable.keys))
+  }
+  func applySharePermissions(_ writable: [String: Bool], owned: Set<String>) throws {
+    guard data.settings.shareAccess != writable || (data.settings.ownedShares ?? []) != owned else {
+      return
+    }
+    try transaction(local: false) { state in
+      state.settings.shareAccess = writable
+      state.settings.ownedShares = owned
+      for (id, var item) in state.items where !item.libraryShare.isEmpty {
+        item.fields["is_read_only"] = writable[item.libraryShare] == true ? "0" : "1"
+        state.items[id] = item
+      }
+    }
+  }
+}

@@ -1,0 +1,2 @@
+// Xcode may load development-team settings specific to this Mac.
+#include? "Signing.local.xcconfig"

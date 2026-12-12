@@ -1,0 +1,352 @@
+// Exercise the actual writing surface, browser selection and native editing history.
+async function runChecklistReturnBrowserRegression(useDatabase = true) {
+  const host = document.createElement('section');
+  Object.assign(host.style, {position: 'fixed', inset: '10px', zIndex: 20});
+  document.getElementById('lots-app').append(host);
+  const edits = [];
+  const editor = window.LotsEditor.mount(host, {onChange: note => edits.push(note.body)});
+  const body = host.querySelector('.lon-rich');
+  const list = items => '<ul class="joplin-checklist">' + items + '</ul>';
+  const source = list('<li class="checked">Completed</li><li>Pending</li>');
+  const title = 'Checklist Return regression';
+  let id = 'f'.repeat(32), notebookId = 'd'.repeat(32), version;
+
+  function assert(value, message) {
+    if (!value) throw new Error(message);
+  }
+  function open(html, readOnly = false) {
+    editor.open({id, notebookId, title, body: html, markup_language: 2}, {readOnly});
+    edits.length = 0;
+  }
+  function place(node, offset) {
+    body.focus();
+    const range = document.createRange();
+    range.setStart(node, offset);
+    range.collapse(true);
+    const selection = window.getSelection();
+    selection.removeAllRanges();
+    selection.addRange(range);
+    document.dispatchEvent(new Event('selectionchange'));
+  }
+  function activeElement() {
+    const node = window.getSelection().anchorNode;
+    return node?.nodeType === Node.ELEMENT_NODE ? node : node?.parentElement;
+  }
+  function rows() {
+    return Array.from(body.querySelectorAll('ul.joplin-checklist > li'));
+  }
+  function rowText(row) {
+    return row.textContent.replace(/[\u200B\uFEFF]/g, '').trim();
+  }
+  function verifyRows(expected, label) {
+    const actual = rows();
+    assert(actual.length === expected.length, label + ' (item count ' + actual.length + ')');
+    for (const [i, [text, checked]] of expected.entries()) {
+      const boxes = actual[i].querySelectorAll('input[type="checkbox"]');
+      assert(boxes.length === 1 && boxes[0].checked === checked && (checked || !actual[i].classList.contains('checked')) &&
+        rowText(actual[i]) === text,
+        label + ' (item ' + (i + 1) + ': ' + actual[i].outerHTML + ')');
+    }
+  }
+  function enter(modifiers = {}) {
+    const event = new KeyboardEvent('keydown', {
+      key: 'Enter', code: 'Enter', bubbles: true, cancelable: true, ...modifiers
+    });
+    body.dispatchEvent(event);
+    // Untrusted key events omit the browser's editing default; invoke it only when applicable.
+    if (!event.defaultPrevented && body.isContentEditable) {
+      document.execCommand(modifiers.shiftKey ? 'insertLineBreak' : 'insertParagraph');
+    }
+  }
+  function typed(text) {
+    assert(document.execCommand('insertText', false, text), 'Native typing failed');
+  }
+  function typeAtTaskStart(row, text, label) {
+    const before = getSelection().getRangeAt(0);
+    assert(before.collapsed && row.contains(before.startContainer), label + ': caret is outside the task');
+    const box = row.querySelector('input[type=checkbox]');
+    let caret = before.getBoundingClientRect();
+    // Element-boundary ranges have no rectangle in WebKit. On an empty line
+    // the BR at the insertion point carries the line's position instead.
+    if (!caret.height) {
+      const next = before.startContainer.childNodes[before.startOffset];
+      caret = next?.getBoundingClientRect?.() ?? caret;
+    }
+    const marker = box.getBoundingClientRect();
+    assert(caret.height && caret.left >= marker.right + 2,
+      label + ': caret overlaps the checkbox before typing');
+    typed(text);
+    const walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
+    let node = walker.nextNode();
+    while (node && !node.data.includes(text)) node = walker.nextNode();
+    assert(node && (box.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_FOLLOWING),
+      label + ': typing inserted text before the checkbox');
+    const first = document.createRange(), offset = node.data.indexOf(text);
+    first.setStart(node, offset);
+    first.setEnd(node, offset + 1);
+    const glyph = first.getBoundingClientRect();
+    assert(Math.abs(caret.left - glyph.left) <= 1 && caret.top < glyph.bottom && caret.bottom > glyph.top,
+      label + ': first glyph moved from the initial caret column');
+  }
+  try {
+    if (useDatabase) {
+      const fs = require('node:fs'), path = require('node:path');
+      const home = process.env.LOTSOFNOTES_TEST_HOME;
+      assert(home && fs.existsSync(path.join(home, '.lotsofnotes-test-home')), 'A disposable Joplin profile is required');
+      notebookId = await window.notesAPI.createNotebook('Checklist editing checks');
+      id = await window.notesAPI.createNote(notebookId, title, source, 2);
+      version = (await window.notesAPI.snapshot()).notes.find(note => note.id === id).updatedAt;
+    }
+    open(source);
+    verifyRows([['Completed', true], ['Pending', false]], 'Opening class-only checklist');
+    assert(edits.length === 0 && editor.snapshot().body === source, 'Opening a checklist rewrote its source');
+    place(rows()[0].lastChild, 'Completed'.length);
+    enter();
+    assert(rows()[1]?.contains(activeElement()), 'Return from a checked item misplaced the caret');
+    verifyRows([['Completed', true], ['', false], ['Pending', false]], 'Return from a checked item');
+    typeAtTaskStart(rows()[1], 'Review', 'Empty task created by Return');
+    place(rows()[2].lastChild, 'Pending'.length);
+    enter();
+    typed('Archive');
+    verifyRows([['Completed', true], ['Review', false], ['Pending', false], ['Archive', false]], 'Return from an unchecked item');
+    rows()[1].querySelector('input').click();
+    const editedRows = [['Completed', true], ['Review', true], ['Pending', false], ['Archive', false]];
+    verifyRows(editedRows, 'Toggling a newly inserted checkbox');
+    const saved = editor.snapshot().body;
+    assert(edits.length && edits.at(-1) === saved, 'Checklist changes did not reach autosave');
+    editor.clear();
+    if (useDatabase) {
+      await window.notesAPI.saveNote(id, {body: saved, markupLanguage: 2}, version);
+      editor.open((await window.notesAPI.snapshot()).notes.find(note => note.id === id));
+    } else {
+      open(saved);
+    }
+    verifyRows(editedRows, 'Reloaded checkbox state and item text');
+
+    open(list('<li class="checked"><strong>AlphaBeta</strong></li>'));
+    place(body.querySelector('strong').firstChild, 5);
+    enter();
+    verifyRows([['Alpha', true], ['Beta', false]], 'Return inside formatted text');
+    assert(rows().every(row => row.querySelector('b,strong')), 'A split removed inline formatting');
+    assert(rows()[1].contains(activeElement()), 'Splitting text placed the caret outside the new item');
+    assert(document.execCommand('undo'), 'Undo of a checklist split was unavailable');
+    verifyRows([['AlphaBeta', true]], 'Native undo of a checklist split');
+    assert(document.execCommand('redo'), 'Redo of a checklist split was unavailable');
+    verifyRows([['Alpha', true], ['Beta', false]], 'Native redo of a checklist split');
+
+    open('<p>Before</p>' + list('<li>First</li><li class="checked"><br></li><li class="checked">Last</li>') + '<p>After</p>');
+    const empty = rows()[1];
+    place(empty, 1);
+    enter();
+    const lists = body.querySelectorAll('ul.joplin-checklist');
+    assert(lists.length === 2, 'Exiting an empty middle item failed to separate the later checklist');
+    const writing = activeElement()?.closest('p,div');
+    assert(writing && writing !== body && lists[0].nextElementSibling === writing &&
+      writing.nextElementSibling === lists[1], 'The empty middle item did not yield a writing line between both lists');
+    typed('A paragraph');
+    assert(writing.textContent.trim() === 'A paragraph', 'Typing after an empty item reentered the checklist');
+    verifyRows([['First', false], ['Last', true]], 'Adjacent checklist after exit');
+    assert(body.firstElementChild.textContent === 'Before' && body.lastElementChild.textContent === 'After',
+      'Exiting the checklist changed adjacent prose');
+
+    open(list('<li>First</li><li><br></li>'));
+    place(rows()[1], 1);
+    enter();
+    typed('Outside');
+    verifyRows([['First', false]], 'Exiting the final empty checklist item');
+    assert(!activeElement()?.closest('li') && body.lastElementChild.textContent.trim() === 'Outside',
+      'Return at the end of the list did not resume ordinary writing');
+
+    open(list('<li><br></li>'));
+    place(rows()[0], 1);
+    enter();
+    typed('Start here');
+    assert(!body.querySelector('ul,li,input') && body.textContent.trim() === 'Start here',
+      'Exiting the only empty item left a checklist in the document');
+
+    open(list('<li>Only item</li>'));
+    place(rows()[0].lastChild, 'Only item'.length);
+    const paragraphEvent = new InputEvent('beforeinput', {inputType: 'insertParagraph', bubbles: true, cancelable: true});
+    body.dispatchEvent(paragraphEvent);
+    if (!paragraphEvent.defaultPrevented) document.execCommand('insertParagraph');
+    verifyRows([['Only item', false], ['', false]], 'Return received through beforeinput');
+    enter();
+    typed('Finished');
+    verifyRows([['Only item', false]], 'Two successive Returns');
+    assert(body.lastElementChild.textContent.trim() === 'Finished' && !activeElement()?.closest('li'),
+      'A second Return kept the caret in a checklist');
+
+    open(list('<li><b>OneTwo</b></li>'));
+    place(body.querySelector('b,strong').firstChild, 3);
+    const nativeCommand = document.execCommand.bind(document);
+    const sendParagraph = () => body.dispatchEvent(
+      new InputEvent('beforeinput', {inputType:'insertParagraph', bubbles:true, cancelable:true}));
+    try {
+      document.execCommand = (command, ...args) => command === 'insertParagraph' ? false : nativeCommand(command, ...args);
+      sendParagraph();
+      verifyRows([['One', false], ['Two', false]], 'Software keyboard with nested editing commands unavailable');
+      place(rows()[1].querySelector('strong,b').firstChild, 3);
+      sendParagraph();
+      sendParagraph();
+      typed('After');
+      verifyRows([['One', false], ['Two', false]], 'Software keyboard exiting its empty row');
+      assert(body.lastElementChild.textContent === 'After' && !activeElement()?.closest('li'),
+        'Software keyboard failed to resume ordinary text');
+    } finally { delete document.execCommand; }
+
+    open(list('<li class="checked">OneTwo</li>'));
+    place(rows()[0].lastChild, 3);
+    enter({shiftKey: true});
+    assert(rows()[0].contains(activeElement()) && rows()[0].innerText.includes('\n'),
+      'Shift-Return did not insert a line break inside the current item');
+    typed('Line');
+    verifyRows([['OneLineTwo', true]], 'Shift-Return retained the existing checkbox');
+
+    open('<ul><li>Regular bullet</li></ul>');
+    place(body.querySelector('li').firstChild, 7);
+    enter();
+    assert(body.querySelectorAll('ul > li').length === 2 && !body.querySelector('input,.joplin-checklist'),
+      'Ordinary bullet items acquired checkbox semantics');
+
+    open(source, true);
+    place(rows()[0].lastChild, 3);
+    const before = body.innerHTML;
+    enter();
+    enter({shiftKey: true});
+    body.dispatchEvent(new InputEvent('beforeinput', {inputType: 'insertParagraph', bubbles: true, cancelable: true}));
+    assert(body.innerHTML === before && edits.length === 0 && editor.snapshot().body === source,
+      'Enter modified a read-only checklist');
+    open('');
+    host.querySelector('[data-writer-action=checklist]').click();
+    typeAtTaskStart(rows()[0], 'First task', 'Empty task created by toolbar');
+    enter();
+    verifyRows([['First task', false], ['', false]], 'Typing immediately after toolbar insertion');
+    enter();
+    typed('Normal line');
+    verifyRows([['First task', false]], 'Leaving the toolbar-created checklist');
+    assert(body.lastElementChild.matches('p,div') && body.lastElementChild.textContent === 'Normal line',
+      'Typing after two Returns stayed inside the toolbar-created checklist');
+
+    const savedEmptyTask = list('<li><input type="checkbox"></li>');
+    open(savedEmptyTask);
+    const blank = rows()[0], checkbox = blank.querySelector('input');
+    // Home or a click in the gutter can deliver a collapsed range before
+    // the noneditable checkbox. Check the selection before sending any text.
+    place(checkbox.parentNode, Array.from(checkbox.parentNode.childNodes).indexOf(checkbox));
+    assert(edits.length === 0 && editor.snapshot().body === savedEmptyTask,
+      'Placing the caret in an imported empty task rewrote its content');
+    typeAtTaskStart(blank, 'Left edge', 'Caret at the leading edge of a checkbox');
+    verifyRows([['Left edge', false]], 'Typing from the checkbox gutter');
+
+    for (const html of [
+      '<ul><li data-checked="true">First</li><li data-checked="false">Second</li></ul>',
+      '<ul data-checked="true"><li>First</li></ul><ul data-checked="false"><li>Second</li></ul>',
+      '<ol><li data-list="checked">First</li><li data-list="unchecked">Second</li></ol>',
+      '<ul data-is-checklist="1"><li class="checked">First</li><li>Second</li></ul>',
+      '<p><input type="checkbox" checked>First</p><p><input type="checkbox">Second</p>',
+      '<div><label><input type="checkbox" checked></label>First</div><div><label><input type="checkbox"></label>Second</div>'
+    ]) {
+      open(html);
+      const original = body.querySelectorAll('li');
+      const check = original[0]?.querySelector('input[type=checkbox]');
+      assert(check?.checked && original[1]?.querySelector('input[type=checkbox]')?.checked === false,
+        'A synced checklist lost its checked or unchecked state: ' + html);
+      assert(edits.length === 0 && editor.snapshot().body === html, 'Opening imported tasks changed storage');
+      check.focus();
+      const onBox = new KeyboardEvent('keydown', {key:'Enter', bubbles:true, cancelable:true});
+      check.dispatchEvent(onBox);
+      assert(onBox.defaultPrevented && activeElement()?.closest('li')?.querySelector('input[type=checkbox]')?.checked === false,
+        'Return on a focused checkbox failed to continue that row');
+      typed('Next');
+      assert([...body.querySelectorAll('li')].map(rowText).join('|') === 'First|Next|Second',
+        'Continuing a synced checklist misplaced the new text: ' + html);
+    }
+
+    if (useDatabase) {
+      const markdown = '* [x] Done\n* Ordinary bullet\n* [ ] **Open**\n\n+ [X] Another\n+ [ ] Last';
+      editor.open({id, notebookId, title, body:markdown, markup_language:1});
+      for (let i = 0; i < 50 && !body.isContentEditable; i++) await new Promise(r => setTimeout(r, 10));
+      const items = body.querySelectorAll('li');
+      assert(items.length === 5 && !items[1].querySelector('input') && items[0].querySelector('input')?.checked &&
+        items[2].querySelector('input')?.checked === false && items[3].querySelector('input')?.checked,
+        'The desktop Markdown renderer lost per-item task markers');
+      place(items[2].querySelector('strong').firstChild, 4);
+      enter();
+      typed('Continue Markdown');
+      assert(body.querySelectorAll('li')[3].querySelector('input')?.checked === false &&
+        rowText(body.querySelectorAll('li')[3]) === 'Continue Markdown', 'Return in a synced Markdown task failed');
+    }
+
+    const softDelete = () => {
+      const event = new InputEvent('beforeinput', {inputType:'deleteContentBackward',bubbles:true,cancelable:true});
+      body.dispatchEvent(event);
+      if (!event.defaultPrevented && body.isContentEditable) document.execCommand('delete');
+    };
+    open(list('<li>Keep</li><li class="checked"><br></li><li>Later</li>'));
+    place(rows()[1], 1);
+    softDelete();
+    verifyRows([['Keep',false],['Later',false]], 'Backspace on a blank middle task');
+    assert(edits.length === 1 && !activeElement().closest('li'), 'Blank task deletion lost the caret or made duplicate writes');
+    typed('Ordinary');
+    const afterDelete = editor.snapshot().body;
+    open(afterDelete);
+    verifyRows([['Keep',false],['Later',false]], 'Reload after removing a blank item');
+    assert(body.querySelector('p,div')?.textContent === 'Ordinary', 'Deleted marker came back after save');
+
+    open(list('<li class="checked"><strong>XY</strong></li>'));
+    place(body.querySelector('strong').firstChild, 2);
+    softDelete();
+    verifyRows([['X',true]], 'Partial deletion removed the checked marker');
+    // End the typing group before verifying the last deletion.
+    open(editor.snapshot().body);
+    await new Promise(done=>setTimeout(done,20));
+    place(body.querySelector('strong,b').firstChild,1);
+    softDelete();
+    assert(!body.querySelector('input,li,ul') && !body.textContent.trim(), 'Backspacing the last letter left a ghost task');
+    assert(document.execCommand('undo'), 'Unable to undo the final deletion');
+    verifyRows([['X',true]], 'Undo restored the wrong content '+body.innerHTML);
+    assert(document.execCommand('redo') && !body.querySelector('input,li,ul'), 'Redo failed to remove the task '+body.innerHTML);
+
+    open(list('<li>🌸</li>'));
+    place(rows()[0].lastChild,0);
+    body.dispatchEvent(new KeyboardEvent('keydown',{key:'Delete',bubbles:true,cancelable:true}));
+    assert(!body.querySelector('li,input'), 'Forward deletion left a marker');
+    assert(document.execCommand('undo'), 'Unable to undo a forward delete');
+    verifyRows([['🌸',false]], 'Undo of single-grapheme forward deletion');
+    open('<p><input type="checkbox">\u200b<br></p>');
+    place(rows()[0],1);
+    body.dispatchEvent(new KeyboardEvent('keydown',{key:'Backspace',bubbles:true,cancelable:true}));
+    assert(!body.querySelector('li,input') && edits.length === 1, 'Hardware Backspace on an imported task');
+    open(list('<li>Selected</li>'));
+    place(rows()[0].lastChild,0);
+    getSelection().extend(rows()[0].lastChild,8);
+    softDelete();
+    assert(!body.querySelector('li,input'), 'Removing a selected label left the task behind');
+
+    open(list('<li>Text</li>'));
+    place(rows()[0].lastChild,4);
+    rows()[0].lastChild.replaceWith(document.createElement('br'));
+    place(rows()[0],1);
+    body.dispatchEvent(new InputEvent('input',{inputType:'deleteContentBackward',bubbles:true}));
+    assert(!body.querySelector('li,input'), 'Input-only delete left an empty task');
+
+    open(list('<li>Parent<ul><li>Child</li></ul></li>'));
+    const first = rows()[0].childNodes[1];
+    place(first,0);
+    getSelection().extend(first,first.length);
+    softDelete();
+    assert(body.textContent.includes('Child'), 'Removed a child when deleting its parent label');
+    open(list('<li><br></li>'),true);
+    place(rows()[0],1);
+    softDelete();
+    assert(!edits.length && rows().length===1, 'Delete changed a read-only task');
+
+    open('<p>Inline option <input type="checkbox"> inside ordinary prose.</p>');
+    assert(!body.querySelector('li'), 'An inline checkbox in ordinary prose became a checklist');
+
+    return 'Checked and unchecked items, rich splits, native undo/redo, empty-list exits, task deletion and reopen, Shift-Return, rich reload and read-only guards passed.';
+  } finally {
+    editor.clear();
+    host.remove();
+  }
+}

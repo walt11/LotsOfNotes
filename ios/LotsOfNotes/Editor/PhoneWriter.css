@@ -1,0 +1,34 @@
+:root {color-scheme:light dark; --paper:#fff; --ink:#20272f; --dim:#546374; --muted:#546374; --header:#f4f6f9; --rule:#dce3e7; --active:#e8f2fb; --hover:#f0f3f5; --accent:#1462ae; font-family:-apple-system,sans-serif;}
+@media (prefers-color-scheme:dark) {:root {--paper:#191b1f; --ink:#edf1f5; --dim:#abbbcb; --muted:#abbbcb; --header:#202832; --rule:#383e44; --active:#253f50; --hover:#282c30; --accent:#88c8ee;}}
+* {box-sizing:border-box;}
+html,body,#lots-app {height:100%;width:100%;margin:0;}
+body {background:var(--paper);overflow:hidden;}
+.lon-editor .lon-page {padding:16px clamp(16px,5vw,26px) 40px;} 
+.lon-editor .lon-title {font-size:calc(var(--writing-size,16px) * 1.65);line-height:1.24;}
+.lon-editor .lon-rich {min-height:48vh; font-size:var(--writing-size,16px); line-height:var(--writing-leading,1.55); --lon-task-box:22px;}
+.lon-editor .lon-rich input[type=checkbox] {vertical-align:-5px;touch-action:manipulation;}
+.lon-editor .lon-foot {min-height:32px;font-size:12px;padding-inline:10px;}
+.lon-editor .lon-foot:not(:has(.lon-leave-code:not([hidden]),.lon-status:not(:empty))),.lon-editor .lon-code-key {display:none;}
+.lon-editor .lon-foot {flex-wrap:wrap;}
+.lon-editor .lon-foot .lon-status:empty {display:none;}
+.lon-editor .lon-foot .lon-status {white-space:normal;overflow-wrap:anywhere;min-width:0;max-width:100%;margin-inline-start:0;font-size:13px;}
+.lon-editor .lon-format-menu button {min-height:44px;font-size:15px;}
+.lon-editor .lon-foot .lon-leave-code {min-height:32px;color:var(--accent);}
+.lon-editor .lon-file {max-width:100%;}
+.lon-editor .lon-page-scroll {scroll-padding-block:14px;}
+.lon-editor .lon-rich table {max-width:100%; overflow-wrap:anywhere;}
+.lon-editor .lon-tools input,.lon-editor .lon-link-dialog input,.lon-editor .lon-formula-dialog textarea {font-size:16px;}
+
+.lon-editor .lon-notice {flex-wrap:wrap;font-size:14px;line-height:1.4;}
+.lon-editor .lon-notice button {min-height:44px;font-size:14px;}
+
+#lots-app .lon-editor .lon-file {font-size:14px;}
+#lots-app .lon-editor .lon-file :is(.lon-file-open,.lon-file-mode,.lon-file-retry,.lon-file-download,.lon-file-disclosure) {font-size:14px;min-height:44px;}
+#lots-app .lon-editor .lon-file .lon-file-mode {min-width:0;max-width:100%;width:max-content;padding-inline:3px;font-size:13px;}
+#lots-app .lon-editor .lon-file :is(.lon-file-meta,.lon-file-count,.lon-file-message,.lon-file-text,.lon-file-transfer) {font-size:13px;overflow-wrap:anywhere;}
+#lots-app .lon-editor .lon-file-nav {gap:1px;padding-inline:1px;flex-wrap:wrap;}
+#lots-app .lon-editor .lon-file-nav button {width:44px;height:44px;flex:none;font-size:24px;}
+#lots-app .lon-editor .lon-file-count {min-width:0;flex:1;}
+#lots-app .lon-editor .lon-file[data-presentation=thumbnail] .lon-file-nav {display:grid;grid-template-columns:1fr 1fr;justify-items:center;}
+#lots-app .lon-editor .lon-file[data-presentation=thumbnail] .lon-file-count {grid-column:1/-1;grid-row:1;}
+.lon-editor .lon-link-dialog button,.lon-editor .lon-formula-buttons button {min-height:44px;font-size:15px;}

@@ -1,0 +1,63 @@
+#lots-app .org-dialog {width:min(375px,90%);}
+#lots-app .org-dialog h2 {margin-bottom:10px;}
+#lots-app .org-dialog .org-hint:empty,#lots-app .org-status:empty {display:none;}
+#lots-app .org-content {max-height:min(50vh,440px);overflow-y:auto;}
+#lots-app .org-dialog .org-search {margin-bottom:7px;}
+#lots-app .org-name-path {min-width:0;font-weight:550;}
+#lots-app .org-name-path small {display:block;color:var(--dim);font-size:11.5px;font-weight:400;line-height:1.4;}
+#lots-app .org-results .org-choice {padding-block:7px;}
+#lots-app .org-row {display:flex;align-items:center;}
+#lots-app .org-choice {display:flex;align-items:center;gap:12px;justify-content:space-between;min-height:31px;min-width:0;width:100%;padding:5px 8px;border:0;border-radius:4px;background:transparent;color:var(--ink);text-align:left;font:inherit;overflow-wrap:anywhere;cursor:pointer;}
+#lots-app .org-choice:hover,#lots-app .org-inline:hover {background:var(--hover);}
+#lots-app .org-choice[aria-pressed=true] {color:var(--accent);background:var(--active);}
+#lots-app .org-choice:disabled {cursor:default;}
+#lots-app .org-mark,#lots-app .org-inline {font-size:11px;white-space:nowrap;color:var(--muted);}
+#lots-app .org-inline {border:0;background:transparent;padding:5px 7px;border-radius:4px;margin-left:4px;}
+#lots-app .org-done,#lots-app .org-primary {background:var(--hover);border:1px solid var(--rule);color:var(--ink);border-radius:5px;font:inherit;padding:4px 10px;cursor:pointer;}
+#lots-app .org-primary {background:var(--accent);border-color:var(--accent);color:var(--action-ink,#fff);}
+#lots-app .org-dialog .org-status {color:var(--dim);font-size:12px;}
+
+/* One panel for root commands and their submenus keeps keyboard focus anchored. */
+#lots-app .ln-menu {border-radius:11px; padding:5px; min-width:min(218px,var(--lots-popover-width,100vw));}
+#lots-app .ln-menu button {min-height:32px; padding:6px 11px; border-radius:6px; gap:10px; line-height:1.35;}
+#lots-app .ln-menu button .ln-i {width:15px; height:15px; color:var(--dim);}
+#lots-app .ln-menu button .ln-i-chevron {width:12px; height:12px; margin-left:auto;}
+#lots-app .ln-menu button:is([data-action="trash-note"],[data-action="trash-book"],[data-action="publish"]) {
+  position:relative; border:none; margin-top:9px;
+}
+#lots-app .ln-menu button:is([data-action="trash-note"],[data-action="trash-book"],[data-action="publish"])::before {
+  content:""; position:absolute; inset:-5px 6px auto; height:1px; background:var(--rule);
+}
+#lots-app .ln-menu button:is([data-action="trash-note"],[data-action="trash-book"]),
+#lots-app .ln-menu button .ln-i-trash {color:light-dark(#ad3125,#ff998e);}
+#lots-app .ln-menu button[data-action="menu-back"] {color:var(--accent); font-weight:600; margin-bottom:4px;}
+#lots-app .ln-menu button[data-action="menu-back"] .ln-i {color:inherit; width:12px;}
+#lots-app .ln-dialog.ln-deletion-help {display:flex; flex-direction:column; width:min(530px,94%); overflow:hidden;}
+#lots-app .ln-deletion-help > :is(h2,footer) {flex:none;}
+#lots-app .ln-restrictions {overflow:auto; min-height:0; margin-inline:-5px; padding-inline:5px; overflow-wrap:anywhere;}
+#lots-app .ln-reason {padding:10px 0; border-top:1px solid var(--rule);}
+#lots-app .ln-reason summary {font-weight:600; cursor:pointer;}
+#lots-app .ln-reason ul {padding:0; margin:0 0 6px; max-height:180px; overflow:auto;}
+#lots-app .ln-reason li {display:flex; align-items:center; gap:8px; justify-content:space-between; padding:4px; overflow-wrap:anywhere;}
+#lots-app .ln-reason .ln-button {font-size:13px; flex-shrink:0; padding:4px 10px;}
+#lots-app .ln-deletion-help [role="alert"] {color:light-dark(#ac382d,#ffa49c);}
+#lots-app .ln-dialog.ln-upnote-preview {display:flex; flex-direction:column; width:min(740px,94%); max-height:min(88%,860px); overflow:hidden; padding:20px 0 14px;}
+#lots-app .ln-upnote-preview > :is(h2,.ln-import-filters,[data-progress],footer) {margin-inline:21px; flex:none;}
+#lots-app .ln-upnote-preview > h2 {margin-bottom:11px;}
+#lots-app .ln-upnote-preview .ln-import-filters {display:grid; grid-template-columns:repeat(3,1fr); gap:8px; margin-bottom:12px;}
+#lots-app .ln-upnote-preview .ln-import-filters button {border:1px solid var(--rule); border-radius:7px; padding:6px 12px; font-size:13px; display:flex; justify-content:space-between; gap:6px; text-align:left;}
+#lots-app .ln-import-filters button:hover:enabled {background:var(--hover);}
+#lots-app .ln-upnote-preview .ln-import-filters button[aria-pressed="true"] {background:var(--active); color:var(--accent); border-color:var(--accent);}
+#lots-app .ln-upnote-preview .ln-import-filters button:disabled {opacity:1; color:var(--dim); cursor:default;}
+#lots-app .ln-import-scroll {padding:4px 21px 9px; min-height:0; overflow:auto; border-block:1px solid var(--rule);}
+#lots-app .ln-import-scroll #ln-import-issues {margin:8px 0; border-radius:7px; padding:10px 14px; background:var(--header); line-height:1.5; font-size:13px;}
+#lots-app .ln-import-scroll #ln-import-issues:focus-visible {outline:2px solid var(--accent);}
+#lots-app .ln-upnote-preview .ln-upnote-recover {background:var(--header); margin-block:10px;}
+#lots-app .ln-import-scroll .ln-placement {display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); column-gap:18px; margin-top:13px;}
+#lots-app .ln-placement section {border:1px solid var(--rule); border-radius:8px; background:var(--header); padding:11px 14px;}
+#lots-app .ln-placement section:last-child {background:var(--active);}
+#lots-app .ln-placement strong {font-size:12px; display:block; color:var(--dim); margin-bottom:5px;}
+#lots-app .ln-placement div {display:flex; align-items:flex-start; gap:6px; padding-left:calc(var(--depth)*14px); font-size:13px; line-height:1.7;}
+#lots-app .ln-placement div .ln-i {width:14px; height:14px; margin-top:4px; color:var(--dim);}
+#lots-app .ln-upnote-preview [data-progress] {margin-block:11px 2px; font-size:13px; color:var(--ink); font-weight:560;}
+#lots-app .ln-upnote-preview footer {padding-top:9px;}

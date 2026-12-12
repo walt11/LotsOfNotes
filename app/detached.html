@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src data:; form-action 'none'; base-uri 'none'">
+<title>Lots of Notes</title>
+<link rel="stylesheet" href="editor.css">
+<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="writing-settings.css">
+<link rel="stylesheet" href="table-editor.css">
+<link rel="stylesheet" href="find-replace.css">
+<style>
+html,body{height:100%;margin:0}
+body#lots-app.detached {display:flex;flex-direction:column;inset:0;min-width:0}
+main{flex:1;min-height:0;min-width:0}
+</style>
+</head>
+<body id="lots-app" class="detached">
+<section class="ln-find" role="search" aria-label="Find in note" hidden></section>
+<main aria-label="Note editor"></main>
+<script src="popovers.js"></script>
+<script src="table-editor.js"></script>
+<script src="editor.js"></script>
+<script src="inspector.js"></script>
+<script src="writing-settings.js"></script>
+<script src="find-replace.js"></script>
+<script src="detached.js"></script>
+</body></html>

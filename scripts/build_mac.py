@@ -1,0 +1,342 @@
+#!/usr/bin/env python3
+"""Build the local macOS app from an installed, known Joplin Desktop release."""
+import argparse
+import hashlib
+import html
+import importlib.util
+import json
+import os
+import plistlib
+import re
+import shutil
+import struct
+import subprocess
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+MAC_NAME = "LotsOfNotes"
+PRODUCT_NAME = "Lots of Notes"
+BUNDLE_ID = "net.lotsofnotes.mac-desktop"
+VERSION = "3.7.24"
+APP_VERSION = "1.1.0"
+APP_BUILD = "22"
+EXPECTED_HEADER = "d85f871a957954e20d13b017ed8e845097d1a6396a404b72a7afd8bfeb674343"
+BLOCK_SIZE = 4 * 1024 * 1024
+
+
+def run(*args):
+    return subprocess.run([str(arg) for arg in args], check=True)
+
+
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def js_replace(text, before, after):
+    if text.count(before) != 1:
+        raise ValueError(f"Unexpected Joplin runtime layout at {before[:70]!r}")
+    return text.replace(before, after)
+
+
+def patch_main(data):
+    text = data.decode()
+    changes = [
+        ('Jye.app.setName(dwi.name);', f'Jye.app.setName({json.dumps(PRODUCT_NAME)});'),
+        ('minWidth:100,minHeight:100,backgroundColor:by.nativeTheme',
+         'minWidth:720,minHeight:440,title:"Lots of Notes",titleBarStyle:"hiddenInset",'
+         'trafficLightPosition:{x:16,y:12},backgroundColor:by.nativeTheme'),
+        ('net.cozic.joplin${OXe==="dev"?"dev":""}-desktop', BUNDLE_ID),
+        ('LXe=OXe==="dev"?"joplindev":"joplin"', 'LXe="lotsofnotes"'),
+        ('Jye.app.setAsDefaultProtocolClient("joplin");', ''),
+        ('this.electronApp_.on("open-url",(n,o)=>{n.preventDefault(),this.openCallbackUrl(o)})',
+         'this.electronApp_.on("open-url",()=>{})'),
+        ('${(0,Q0i.default)("",(0,ewi.default)(!0,this.env()==="dev"),"").rootProfileDir}/ipc_secret_key.txt',
+         '${this.profilePath_}/ipc_secret_key.txt'),
+        ('this.ipcStartPort_=2658', 'this.ipcStartPort_=32851'),
+        ('initializeAutoUpdaterService(t,n,o){', 'initializeAutoUpdaterService(t,n,o){return;'),
+        ('this.updaterService_.updateApp()', 'this.updaterService_?.updateApp()'),
+        ('this.updaterService_.checkForUpdates(!0)', 'this.updaterService_?.checkForUpdates(!0)'),
+    ]
+    for before, after in changes:
+        text = js_replace(text, before, after)
+    return text.encode()
+
+
+class Archive:
+    """Keep the original ASAR payload verbatim, append only changed/new entries."""
+    def __init__(self, stream):
+        self.stream = stream
+        tag, header_len, _, json_len = struct.unpack('<4I', stream.read(16))
+        header = stream.read(json_len)
+        if tag != 4 or sha(header) != EXPECTED_HEADER:
+            raise ValueError(f"This build requires the stock Apple Silicon Joplin {VERSION} archive.")
+        self.header = json.loads(header)
+        self.base = 8 + header_len
+        self.end = stream.seek(0, os.SEEK_END) - self.base
+        self.additions = []
+
+    def read(self, name):
+        entry = self.header['files'][name]
+        self.stream.seek(self.base + int(entry['offset']))
+        return self.stream.read(entry['size'])
+
+    def put(self, name, data):
+        parts = name.split('/')
+        directory = self.header['files']
+        for part in parts[:-1]:
+            directory = directory.setdefault(part, {'files': {}})['files']
+        blocks = [sha(data[i:i + BLOCK_SIZE]) for i in range(0, len(data), BLOCK_SIZE)]
+        directory[parts[-1]] = {
+            'offset': str(self.end), 'size': len(data),
+            'integrity': {'algorithm': 'SHA256', 'hash': sha(data),
+                          'blockSize': BLOCK_SIZE, 'blocks': blocks or [sha(b'')]},
+        }
+        self.end += len(data)
+        self.additions.append(data)
+
+    def write(self, dest):
+        header = json.dumps(self.header, ensure_ascii=False, separators=(',', ':')).encode()
+        pad = (-len(header)) % 4
+        header_len = len(header) + pad + 8
+        with dest.open('wb') as out:
+            out.write(struct.pack('<4I', 4, header_len, header_len - 4, len(header)))
+            out.write(header)
+            out.write(b'\0' * pad)
+            self.stream.seek(self.base)
+            shutil.copyfileobj(self.stream, out, 2 * 1024 * 1024)
+            for data in self.additions:
+                out.write(data)
+        return sha(header)
+
+
+def add_app_files(archive, runtime_only):
+    folder = ROOT / 'app'
+    for entry in sorted(folder.rglob('*')):
+        if entry.is_file() and not entry.name.startswith('.'):
+            archive.put(f"lots/{entry.relative_to(folder).as_posix()}", entry.read_bytes())
+    for name in ['main-entry.js', 'menu-keys.js', 'privacy-main.js', 'export-main.js', 'clipper-main.js', 'sync-policy.js', 'attachment-cache.js', 'upnote-index.js']:
+        archive.put('lots/' + name, (ROOT / 'scripts/runtime' / name).read_bytes())
+    markup = archive.read('index.html').decode()
+    if not runtime_only:
+        # Install the visibility rule in the HTML head, before Chromium can draw
+        # the backing React tree or its stock portal dialogs on first launch.
+        markup = js_replace(markup, '<html>', '<html data-lots-window>')
+        markup = js_replace(markup, '<div id="react-root"></div>', '<div id="react-root" inert aria-hidden="true"></div>')
+        markup = js_replace(markup, '</head>', '''<style>
+html[data-lots-window] body > :not(#lots-app) { display:none !important }
+</style>
+</head>''')
+    for name in ['editor.css', 'style.css', 'account.css', 'writing-settings.css', 'inspector.css',
+                 'note-tools.css', 'organization.css', 'privacy.css', 'history.css', 'templates.css',
+                 'export.css', 'find-replace.css', 'attachments.css', 'table-editor.css']:
+        if (folder / name).exists():
+            markup = markup.replace('</head>', f'<link rel="stylesheet" href="lots/{name}">\n</head>')
+    tags = []
+    if (folder / 'view.html').exists():
+        tags.append((folder / 'view.html').read_text())
+    for name in ['menu-keys.js', 'privacy.js', 'publish.js', 'account.js', 'templates.js', 'history.js',
+                 'organization.js', 'import-upnote.js', 'markdown.js', 'portable-format.js', 'portable.js', 'export.js', 'adapter.js', 'formula.js', 'popovers.js',
+                 'attachments.js', 'table-editor.js', 'editor.js',
+                 'library-state.js', 'note-tools.js', 'inspector.js', 'writing-settings.js', 'tutorial.js',
+                 'saved-searches.js', 'conflict-compare.js', 'find-replace.js', 'clipper.js', 'notebook-covers.js', 'app.js']:
+        if name == 'menu-keys.js' or (folder / name).exists():
+            tags.append(f'<script src="lots/{html.escape(name)}"></script>')
+    markup = markup.replace('</body>', '\n'.join(tags) + '\n</body>')
+    markup = markup.replace('<title>Joplin</title>', '<title>Lots of Notes</title>')
+    archive.put('index.html', markup.encode())
+
+
+def add_changes(archive, runtime_only):
+    package = json.loads(archive.read('package.json'))
+    package.update(name='lotsofnotes', productName=PRODUCT_NAME, main='lots/main-entry.js')
+    archive.put('package.json', json.dumps(package, indent=2).encode())
+    archive.put('main.bundle.js', patch_main(archive.read('main.bundle.js')))
+    code = archive.read('main-html.bundle.js')
+    if not runtime_only:
+        for p in ['app/app.js', 'app/style.css', 'app/adapter.js', 'app/editor.js',
+                  'app/editor.css', 'app/library-state.js', 'app/account.js', 'app/account.css',
+                  'app/organization.js', 'app/privacy.js', 'app/writing-settings.js', 'app/tutorial.js',
+                  'app/templates.js', 'app/import-upnote.js', 'app/history.js',
+                  'app/note-tools.js', 'app/inspector.js', 'app/export.js',
+                  'scripts/joplin-hook.py', 'scripts/account-hook.py', 'scripts/history-hook.py',
+                  'scripts/runtime/privacy-auth.swift', 'scripts/runtime/preview-attachment.swift',
+                  'app/popovers.js', 'app/attachments.js', 'app/attachments.css', 'app/table-editor.js', 'app/table-editor.css', 'assets/Logo.png']:
+            if not (ROOT / p).is_file():
+                raise ValueError(f"Required source is missing: {p}")
+        for script in ['joplin-hook', 'account-hook', 'history-hook']:
+            spec = importlib.util.spec_from_file_location(script, ROOT / f'scripts/{script}.py')
+            hook = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(hook)
+            code = hook.patch_renderer(code)
+    text = code.decode()
+    text = js_replace(text, '.windowById(n)?.setTitle(t)', '.windowById(n)?.setTitle("Lots of Notes")')
+    # This invocation is already guarded by upstream's welcome.wasBuilt flag.
+    # Existing notes and folders never need to be renamed or removed.
+    text = js_replace(text, 'let r=await e.createWelcomeItems(t,this.detectPlatform_());',
+                      'const first=(await pVo.default.all({includeDeleted:false}))[0]||'
+                      'await pVo.default.save({title:"My Notebook"});let r={defaultFolderId:first.id};')
+    text = js_replace(text, 'Co.default.value("autoUpdateEnabled")&&', 'false&&')
+    text = js_replace(text, 'function te(){Dd.default.value("featureFlag.autoUpdaterServiceEnabled")',
+                      'function te(){return;Dd.default.value("featureFlag.autoUpdaterServiceEnabled")')
+    text = js_replace(text, 'settings:{path:`${WRl.default.value("homeDir")}`,createSubfolderPerProfile',
+                      'settings:{path:`${WRl.default.value("profileDir")}/../Backups`,createSubfolderPerProfile')
+    text = js_replace(text, 'build:{appId:"net.cozic.joplin-desktop"}',
+                      f'build:{{appId:"{BUNDLE_ID}"}}')
+    archive.put('main-html.bundle.js', text.encode())
+    add_app_files(archive, runtime_only)
+
+
+def make_icon(output, temporary):
+    source = ROOT / 'assets/Logo.png'
+    if not source.exists():
+        return
+    # Modern ICNS stores PNG rasters under size-specific four-byte tags.
+    payload = bytearray()
+    for tag, size in [('icp4', 16), ('icp5', 32), ('icp6', 64), ('ic07', 128),
+                      ('ic08', 256), ('ic09', 512), ('ic10', 1024)]:
+        destination = temporary / f'{size}.png'
+        if size == 1024:
+            data = source.read_bytes()
+        else:
+            subprocess.run(['/usr/bin/sips', '-s', 'format', 'png', '-z', str(size), str(size),
+                            str(source), '--out', str(destination)], check=True,
+                           stdout=subprocess.DEVNULL)
+            data = destination.read_bytes()
+        payload.extend(tag.encode() + struct.pack('>I', len(data) + 8) + data)
+    output.write_bytes(b'icns' + struct.pack('>I', len(payload) + 8) + payload)
+
+
+def signing_identity(destination, temporary):
+    # The designated requirement of an ad hoc signature changes on every build.
+    # Keep the same certificate for Keychain access across local updates.
+    requested = os.environ.get("LOTSOFNOTES_SIGN_IDENTITY", "").strip().upper()
+    if requested == "-":
+        return "-"
+    if not requested and destination.exists():
+        # codesign exports the public certificate chain only.
+        subprocess.run(['/usr/bin/codesign', '-d', '--extract-certificates', destination.resolve()],
+                       cwd=temporary, capture_output=True, check=True)
+        leaf = temporary / 'codesign0'
+        if leaf.exists():
+            requested = hashlib.sha1(leaf.read_bytes()).hexdigest().upper()
+    # Cleaning dist should not cause a new app identity. The project-local
+    # cache contains only the public certificate fingerprint.
+    saved = ROOT / '.build' / 'mac-signing-identity'
+    if not requested and saved.is_file():
+        requested = saved.read_text().strip().upper()
+    if requested and not re.fullmatch(r"[0-9A-F]{40}", requested):
+        raise ValueError("Expected a SHA-1 certificate fingerprint for the Mac signing identity.")
+    identities = subprocess.check_output(
+        ['/usr/bin/security', 'find-identity', '-v', '-p', 'codesigning'], text=True)
+    valid = re.findall(r'^\s*\d+\) ([0-9A-F]{40}) "([^"]+)"', identities, re.MULTILINE)
+    if requested:
+        if requested not in {fingerprint for fingerprint, _ in valid}:
+            raise ValueError("The previous or requested signing identity is unavailable. "
+                             "Select a valid certificate with LOTSOFNOTES_SIGN_IDENTITY.")
+        return requested
+    developers = [fingerprint for fingerprint, name in valid if name.startswith('Apple Development:')]
+    if len(developers) == 1:
+        return developers[0]
+    if developers:
+        print("Several development identities found. Set LOTSOFNOTES_SIGN_IDENTITY to select one "
+              "for the first signed build.")
+    raise ValueError("Select a valid certificate with LOTSOFNOTES_SIGN_IDENTITY. For a disposable ad hoc build only, choose LOTSOFNOTES_SIGN_IDENTITY=- explicitly.")
+
+
+def customize_bundle(app, temporary, archive_hash, identity):
+    contents = app / 'Contents'
+    plist = contents / 'Info.plist'
+    info = plistlib.loads(plist.read_bytes())
+    info.update(CFBundleName=PRODUCT_NAME, CFBundleDisplayName=PRODUCT_NAME,
+                CFBundleIdentifier=BUNDLE_ID, CFBundleExecutable=PRODUCT_NAME,
+                CFBundleShortVersionString=APP_VERSION, CFBundleVersion=APP_BUILD,
+                LSApplicationCategoryType='public.app-category.productivity')
+    info.pop('CFBundleURLTypes', None)
+    if BUNDLE_ID == 'net.lotsofnotes.mac-desktop':
+        info['CFBundleURLTypes'] = [dict(CFBundleURLName=BUNDLE_ID + '.clip',
+                                         CFBundleTypeRole='Viewer', CFBundleURLSchemes=['lotsofnotes'])]
+    info['ElectronAsarIntegrity']['Resources/app.asar']['hash'] = archive_hash
+    plist.write_bytes(plistlib.dumps(info))
+    (contents / 'MacOS/Joplin').rename(contents / 'MacOS' / PRODUCT_NAME)
+    for helper in sorted((contents / 'Frameworks').glob('Joplin Helper*.app')):
+        new_helper = helper.with_name(helper.name.replace('Joplin', PRODUCT_NAME, 1))
+        helper.rename(new_helper)
+        meta = new_helper / 'Contents/Info.plist'
+        values = plistlib.loads(meta.read_bytes())
+        exe = values['CFBundleExecutable']
+        values['CFBundleExecutable'] = exe.replace('Joplin', PRODUCT_NAME, 1)
+        (new_helper / 'Contents/MacOS' / exe).rename(new_helper / 'Contents/MacOS' / values['CFBundleExecutable'])
+        values['CFBundleIdentifier'] = values['CFBundleIdentifier'].replace('net.cozic.joplin-desktop', BUNDLE_ID)
+        values['CFBundleDisplayName'] = values['CFBundleExecutable']
+        meta.write_bytes(plistlib.dumps(values))
+        run('/usr/bin/codesign', '--force', '--sign', identity, '--timestamp=none',
+            '--preserve-metadata=entitlements,flags', new_helper)
+    for filename, executable in [('privacy-auth.swift', 'LotsPrivacyAuth'),
+                                 ('preview-attachment.swift', 'LotsAttachmentPreview')]:
+        helper = contents / 'MacOS' / executable
+        run('/usr/bin/xcrun', 'swiftc', '-O', '-target', 'arm64-apple-macos12.0',
+            '-module-cache-path', temporary / 'swift-module-cache',
+            ROOT / 'scripts/runtime' / filename, '-o', helper)
+        run('/usr/bin/codesign', '--force', '--sign', identity, '--timestamp=none', helper)
+    make_icon(contents / 'Resources/icon.icns', temporary)
+    (contents / 'Resources/app-update.yml').unlink(missing_ok=True)
+    # The notarization ticket covers the unmodified upstream binary only.
+    (contents / 'CodeResources').unlink(missing_ok=True)
+    run('/usr/bin/codesign', '--force', '--deep', '--sign', identity, '--timestamp=none',
+        '--preserve-metadata=entitlements,flags', app)
+    run('/usr/bin/codesign', '--verify', '--deep', '--strict', app)
+
+
+def build(source, runtime_only):
+    dist = ROOT / 'dist'
+    dist.mkdir(exist_ok=True)
+    destination = dist / ('RuntimeTest.app' if runtime_only else MAC_NAME + '.app')
+    if destination.exists():
+        plist = destination / 'Contents/Info.plist'
+        if not plist.is_file() or plistlib.loads(plist.read_bytes()).get('CFBundleIdentifier') != BUNDLE_ID:
+            raise ValueError(f"Refusing to replace an unrelated app at {destination}.")
+    with tempfile.TemporaryDirectory(prefix='.mac-build-', dir=dist) as temporary_name:
+        temporary = Path(temporary_name)
+        identity = signing_identity(destination, temporary)
+        app = temporary / (MAC_NAME + '.app')
+        source_asar = source / 'Contents/Resources/app.asar'
+        with source_asar.open('rb') as upstream:
+            archive = Archive(upstream)
+            add_changes(archive, runtime_only)
+            # ditto preserves framework symlinks and code signature metadata.
+            run('/usr/bin/ditto', source, app)
+            asar = app / 'Contents/Resources/app.asar'
+            archive_hash = archive.write(asar)
+        customize_bundle(app, temporary, archive_hash, identity)
+        if not runtime_only:
+            environment = dict(os.environ, ELECTRON_RUN_AS_NODE='1')
+            executable = app / 'Contents/MacOS' / PRODUCT_NAME
+            for source_js in sorted((ROOT / 'app').glob('*.js')) + sorted((ROOT / 'scripts/runtime').glob('*.js')):
+                result = subprocess.run([executable, '--check', source_js], env=environment, capture_output=True)
+                if result.returncode != 0:
+                    raise ValueError(f"JavaScript syntax check failed for {source_js.name}:\n{result.stderr.decode()}")
+        if not runtime_only and identity != '-':
+            saved = ROOT / '.build' / 'mac-signing-identity'
+            saved.parent.mkdir(exist_ok=True)
+            pending = temporary / 'identity'
+            pending.write_text(identity + '\n')
+            pending.replace(saved)
+        backup = temporary / 'previous.app'
+        if destination.exists():
+            destination.rename(backup)
+        try:
+            app.rename(destination)
+        except OSError:
+            if backup.exists():
+                backup.rename(destination)
+            raise
+    print(destination)
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--joplin', type=Path, default=Path('/Applications/Joplin.app'))
+    parser.add_argument('--runtime-only', action='store_true', help=argparse.SUPPRESS)
+    args = parser.parse_args()
+    build(args.joplin, args.runtime_only)

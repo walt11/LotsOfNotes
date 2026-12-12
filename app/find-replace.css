@@ -1,0 +1,15 @@
+#lots-app .ln-find {display:flex;flex-direction:column;align-items:stretch;gap:4px;padding:5px 9px 6px;background:var(--header);border-bottom:1px solid var(--rule);}
+#lots-app .ln-find .lf-row {display:flex;align-items:center;flex-wrap:wrap;gap:5px;min-width:0;}
+#lots-app .ln-find .lf-row input {flex:1 1 8em;min-width:4em;max-width:none;height:25px;padding:3px 7px;font-size:12px;}
+#lots-app .ln-find .lf-row button {flex:none;min-width:23px;height:24px;padding:2px 5px;border-radius:4px;color:var(--dim);font-size:14px;line-height:1;}
+#lots-app .ln-find .lf-row button:not(:disabled):hover {background:var(--hover);color:var(--ink);}
+#lots-app .ln-find .lf-row [data-find=toggle] {min-width:15px;padding:0;font-size:19px;}
+#lots-app .ln-find .lf-row [data-find=toggle][aria-expanded=true] {transform:rotate(90deg);}
+#lots-app .ln-find .lf-row button[aria-pressed] {font-size:12px;font-weight:550;}
+#lots-app .ln-find .lf-row button[aria-pressed=true] {color:var(--accent);background:var(--hover);box-shadow:inset 0 0 0 1px currentColor;}
+#lots-app .ln-find [data-find=word] u {text-underline-offset:2px;text-decoration-thickness:1.5px;}
+#lots-app .ln-find .lf-count {flex:none;min-width:0;color:var(--muted);font-size:11px;font-variant-numeric:tabular-nums;}
+#lots-app .ln-find .lf-replace {padding-left:20px;}
+#lots-app .ln-find .lf-replace button {font-size:12px;border:1px solid var(--rule);background:var(--paper);color:var(--ink);padding-inline:7px;}
+::highlight(lots-find-matches) {background-color:#fae5a0;color:#232321;}
+::highlight(lots-find-active) {background-color:#f4bc67;color:#201d17;}

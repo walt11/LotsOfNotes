@@ -1,0 +1,11 @@
+#lots-app > .ln-print-document {display:none !important;}
+@media print {
+  @page {margin:17mm;}
+  html[data-lots-window], html[data-lots-window] body, html[data-lots-window] #lots-app {
+    display:block !important; position:static !important; overflow:visible !important;
+    width:auto !important; height:auto !important; min-height:0 !important;
+    padding:0 !important; margin:0 !important; background:#fff !important; color:#111 !important;
+  }
+  html[data-lots-window] #lots-app > :not(.ln-print-document) {display:none !important;}
+  html[data-lots-window] #lots-app > .ln-print-document {display:block !important;}
+}

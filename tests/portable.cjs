@@ -1,0 +1,81 @@
+'use strict';
+const assert=require('node:assert/strict');
+const fs=require('node:fs/promises');
+const path=require('node:path');
+require('../app/portable-format.js');
+module.exports=async (core,api)=>{
+  require('../app/portable.js');
+  const old=window.LotsPrivacy, bridge=core.testBridge, previous=bridge.showOpenDialog;
+  const dir=await fs.mkdtemp(path.join(core.Setting.value('tempDir'),'portable-check-'));
+  const allow=()=>true,blocked=()=>false;
+  window.LotsPrivacy={status:()=>({appLocked:false}),canAccessNote:allow,canAccessFolder:allow,isProtected:blocked,isNoteProtected:blocked};
+  window.confirm=allow;
+  try {
+    const outside='e'.repeat(32);
+    const movie='1'.repeat(32),still='2'.repeat(32);
+    const alternate='<video><source src=":/'+movie+'"><img src=":/'+outside+'"></video>';
+    const html=alternate+'<pre>'+alternate.replace(movie,outside)+'</pre><source src=":/'+outside+'">'+
+      '<a data-lon-image=":/'+still+'" href=":/'+outside+'">Image</a>';
+    assert.deepEqual(api.referenceIds({id:'3'.repeat(32),markup_language:2,body:html}),[movie,still]);
+    const apostrophe=globalThis.LotsPortableFormat.render("<a href=':/"+movie+"'>Movie</a>",'Notes/1.md',{[movie]:"Assets/Bob's.mp4"});
+    assert.equal(apostrophe.body,"<a href='../Assets/Bob%27s.mp4'>Movie</a>");
+    assert.equal(globalThis.LotsPortableFormat.restore('[elsewhere](:/'+outside+')',1,{}),'[elsewhere](#outside-'+outside+')');
+    const root=await api.createNotebook('Trip 🚆'), sub=await api.createNotebook('Plans',root);
+    const target=await api.createNote(root,'First (copy)','## Example',1);
+    const asset=path.join(dir,'test.txt');await fs.writeFile(asset,'Full resolution');
+    const resource=await core.Shim.createResourceFromPath(asset,{title:'test.txt'},{resizeLargeImages:'never',userSideValidation:true});
+    const body='[label](:/'+target+'#Example) [asset](:/'+resource.id+')'+'\n\n'+String.fromCharCode(96)+'[literal](:/'+target+')'+String.fromCharCode(96);
+    const n=await api.createNote(sub,'First (copy)',body,1);
+    await api.organization.setMembership(n,root,true);
+    await api.changeTag(n,{title:'travel'},true);
+    await core.Note.save({id:n,is_todo:1,todo_due:1700100000000,todo_completed:0,
+      user_created_time:1700000000000,user_updated_time:1700010000000},{autoTimestamp:false});
+    await core.Note.save({id:target,is_todo:1,todo_completed:1700200000000});
+    bridge.showOpenDialog=async()=>[dir];
+    const location=path.join(dir,await window.LotsExport.portable({notebookId:root}));
+    const json=JSON.parse(await fs.readFile(path.join(location,'LotsOfNotes.json'),'utf8'));
+    const legacy=structuredClone(json);
+    for(const page of legacy.notes){delete page.task;delete page.createdAt;delete page.editedAt;}
+    assert.ok(globalThis.LotsPortableFormat.validate(legacy));
+    legacy.notes[0].task={due:-1,completed:0};
+    assert.throws(()=>globalThis.LotsPortableFormat.validate(legacy),/invalid/);
+    const md=await fs.readFile(path.join(location,json.notes.find(a=>a.id===n).path),'utf8');
+    assert.match(md,/\.\.\/First.*\.md#Example/);
+    assert.match(md,/\.\.\/.*Assets\/.*test.txt/);
+    assert.ok(md.includes('[literal](:/'+target+')'));
+    if(process.env.LOTS_PORTABLE_FIXTURE)await fs.cp(location,process.env.LOTS_PORTABLE_FIXTURE,{recursive:true,force:false,errorOnExist:true});
+    bridge.showOpenDialog=async()=>[process.env.LOTS_PORTABLE_INPUT||location];
+    const importPlan=await window.LotsExport.choosePortable();
+    assert.equal(importPlan.count,2);
+    const imported=await importPlan.restore();
+    const snap=await api.snapshot(),org=window.LotsOrganization.index(snap);
+    const parent=snap.notebooks.find(b=>b.parentId===imported), child=snap.notebooks.find(b=>b.parentId===parent.id);
+    const copy=snap.notes.find(b=>b.notebookId===child.id),dest=snap.notes.find(b=>b.notebookId===parent.id);
+    assert.ok(copy.body.includes(':/'+dest.id+'#Example'));
+    assert.deepEqual(copy.tags,['travel']);
+    const saved=await core.Note.load(copy.id),done=await core.Note.load(dest.id);
+    assert.ok(copy.nativeTask && !dest.nativeTask && done.is_todo);
+    assert.equal(saved.todo_due,1700100000000);
+    assert.equal(done.todo_completed,1700200000000);
+    assert.equal(saved.user_created_time,1700000000000);
+    assert.equal(saved.user_updated_time,1700010000000);
+    assert.ok(saved.updated_time>saved.user_updated_time);
+    assert.equal(org.notebookIds(copy).length,2);
+    const fileID=copy.body.match(/\[asset\]\(:\/([a-f0-9]{32})/)[1];
+    assert.notEqual(fileID,resource.id);
+    assert.equal(await fs.readFile(core.Resource.fullPath(await core.Resource.load(fileID)),'utf8'),'Full resolution');
+    bridge.showOpenDialog=async()=>[location];
+    await fs.writeFile(path.join(location,json.files[0].path),'Different');
+    await assert.rejects((await window.LotsExport.choosePortable()).restore(),/checksum/);
+    assert.equal((await api.snapshot()).notes.length,snap.notes.length);
+    const original=json.notes[0].path;json.notes[0].path='../outside';
+    await fs.writeFile(path.join(location,'LotsOfNotes.json'),JSON.stringify(json));
+    await assert.rejects(window.LotsExport.choosePortable(),/invalid/);
+    json.notes[0].path=original;
+    console.log('PASS: portable Markdown nested files, titles, literal text, memberships, tags, internal links, original binary, hashes, unsafe path.');
+  } finally {
+    window.LotsPrivacy=old;
+    bridge.showOpenDialog=previous;delete window.confirm;
+    await fs.rm(dir,{recursive:true,force:true});
+  }
+};

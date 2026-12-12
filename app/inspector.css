@@ -1,0 +1,88 @@
+#lots-app .ln-editorpane { --li-width: 242px; }
+#lots-app .ln-editorpane.li-open:not(.li-compact) { padding-right: var(--li-width); }
+#lots-app .li-panel {
+  position: absolute;
+  inset: 0 0 0 auto;
+  z-index: 12;
+  display: flex;
+  flex-direction: column;
+  width: min(var(--li-width),100%);
+  border-left: 1px solid var(--rule);
+  background: var(--list);
+  color: var(--ink);
+}
+#lots-app .li-panel header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex: none;
+  height: var(--toolbar-height);
+  padding: 0 12px 0 17px;
+  -webkit-app-region: drag;
+}
+#lots-app .li-panel h2 {
+  margin: 0;
+  color: var(--ink);
+  font: 600 14px/1.3 -apple-system,BlinkMacSystemFont,sans-serif;
+  letter-spacing: -.2px;
+}
+#lots-app .li-close {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 6px;
+  color: var(--muted);
+}
+#lots-app .li-close .ln-i { width: 13px; height: 13px; }
+#lots-app .li-close:hover, #lots-app .li-panel li button:hover { background: var(--hover); }
+#lots-app .li-scroll { overflow-y: auto; scrollbar-width: thin; flex: 1; padding: 1px 14px 20px; }
+#lots-app .li-panel details { border-top: 1px solid var(--rule); }
+#lots-app .li-panel summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 13px 2px;
+  cursor: pointer;
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 600;
+  list-style: none;
+}
+#lots-app .li-panel summary::-webkit-details-marker { display: none; }
+#lots-app .li-panel summary::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-right: 1.4px solid var(--muted);
+  border-bottom: 1.4px solid var(--muted);
+  transform: rotate(-45deg);
+}
+#lots-app .li-panel details[open] > summary::before { transform: translateY(-1px) rotate(45deg); }
+#lots-app .li-panel summary:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+#lots-app .li-panel dl {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  column-gap: 9px;
+  row-gap: 5px;
+  margin: 0 1px 14px 2px;
+  font-size: 12px;
+}
+#lots-app .li-panel dt { color: var(--dim); }
+#lots-app .li-panel dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; user-select: text; }
+#lots-app .li-panel ul { list-style: none; margin: -3px 0 12px; padding: 0; }
+#lots-app .li-panel li { padding: 0; margin: 0; }
+#lots-app .li-panel li button {
+  display: block;
+  width: 100%;
+  padding: 5px 4px 5px calc(5px + var(--li-depth,0)*9px);
+  border-radius: 5px;
+  color: var(--accent);
+  text-align: start;
+  font-size: 12px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+#lots-app .li-scrim { position: absolute; inset: 0; z-index: 11; background: var(--veil); }
+#lots-app .li-compact .li-panel { box-shadow: -5px 0 20px #16293919; }
+#lots-app .ln-actions [data-action="info"][aria-expanded="true"] { color: var(--accent); background: var(--active); }

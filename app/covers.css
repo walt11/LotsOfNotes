@@ -1,0 +1,192 @@
+/* Notebook artwork is drawn in the cover's coordinate space. The same cover is
+   legible as a sidebar miniature and as a bound volume on the notebook shelf. */
+.ln-cover {
+  --ln-cover-width: 18px;
+  --cover-a: #497ba1;
+  --cover-b: #335775;
+  --cover-paper: #fff1cc;
+  --cover-picture:
+    radial-gradient(circle at 69% 28%, #fde0a6 0 8%, transparent 8.8%),
+    linear-gradient(150deg, transparent 0 53%, #406783 53.5% 66%, transparent 66.5%),
+    linear-gradient(28deg, #304d69 0 30%, transparent 30.5%),
+    linear-gradient(157deg, transparent 0 65%, #6fa4b5 65.5% 72%, #a4ccd0 72.5% 75%, #446c85 75.5%);
+  position: relative;
+  isolation: isolate;
+  display: inline-block;
+  flex: none;
+  width: var(--ln-cover-width);
+  height: calc(var(--ln-cover-width) * 1.31);
+  box-sizing: border-box;
+  border-radius: 6% 12% 12% 6% / 4% 8% 8% 4%;
+  background: var(--cover-picture), linear-gradient(155deg,var(--cover-a),var(--cover-b));
+  box-shadow: inset 0 0 0 .65px rgb(12 23 29 / 28%), inset 0 -1.5px 0 #ede8dc,
+              0 .8px 1.3px rgb(14 32 46 / 30%);
+}
+.ln-cover::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  background: linear-gradient(90deg, rgb(14 27 37 / 40%), transparent 5.5%,
+                  rgb(255 255 255 / 21%) 7%, transparent 8%, rgb(12 25 35 / 27%) 9%, transparent 10.5%);
+}
+.ln-cover::after {
+  content: "";
+  position: absolute;
+  left: 21%;
+  top: 13%;
+  width: 26%;
+  height: 5%;
+  border-block: max(.6px, calc(var(--ln-cover-width) * .008)) solid var(--cover-paper);
+  opacity: .85;
+}
+.ln-cover[data-color="teal"] {
+  --cover-a: #85c3bd; --cover-b: #447f87;
+  --cover-picture:
+    radial-gradient(circle at 70% 27%, #f9dfae 0 7%, transparent 7.8%),
+    radial-gradient(115% 46% at 10% 94%, #365e70 0 65%, transparent 66%),
+    radial-gradient(105% 45% at 99% 85%, #438e92 0 68%, #a9d2bc 69% 70%, transparent 71%),
+    radial-gradient(100% 51% at 9% 78%, #68a8a6 0 70%, transparent 71%);
+}
+.ln-cover[data-color="amber"] {
+  --cover-a: #d6a46e; --cover-b: #bb7853;
+  --cover-picture:
+    radial-gradient(circle at 68% 32%, #ffe6ae 0 14%, transparent 14.8%),
+    radial-gradient(108% 47% at 55% 101%, #996046 0 69%, transparent 70%),
+    radial-gradient(101% 54% at 99% 91%, #ce8861 0 70%, transparent 71%),
+    radial-gradient(109% 51% at 8% 76%, #e6b982 0 67%, transparent 68%);
+}
+.ln-cover[data-color="violet"] {
+  --cover-a: #7b7bba; --cover-b: #514c81;
+  --cover-picture:
+    radial-gradient(circle at 62% 28%, #e8daed 0 8%, transparent 8.6%),
+    radial-gradient(circle at 84% 20%, #ebe5e4 0 1%, transparent 1.6%),
+    radial-gradient(circle at 40% 37%, #e8e0ce 0 .9%, transparent 1.5%),
+    radial-gradient(circle at 79% 45%, #eee0c5 0 .8%, transparent 1.5%),
+    linear-gradient(37deg, #555780 0 31%, transparent 31.6%),
+    linear-gradient(145deg, transparent 0 63%, #8b86ac 63.5% 73%, #67668e 73.5%);
+}
+.ln-cover[data-color="green"] {
+  --cover-a: #91b69c; --cover-b: #496e69;
+  --cover-picture:
+    radial-gradient(circle at 69% 24%, #e9e2b7 0 7%, transparent 7.8%),
+    conic-gradient(from 143deg at 37% 41%, #3e685e 0 74deg, transparent 75deg),
+    conic-gradient(from 148deg at 75% 34%, #568477 0 64deg, transparent 65deg),
+    conic-gradient(from 142deg at 11% 55%, #689588 0 76deg, transparent 77deg),
+    linear-gradient(18deg, #547566 0 20%, transparent 21%);
+}
+.ln-cover[data-color="coral"] {
+  --cover-a: #e88f78; --cover-b: #c97468;
+  --cover-picture:
+    radial-gradient(ellipse at 51% 100%, #ba7061 0 22%, #f6c9a3 22.7% 27%, #d99478 28% 39%, #f2b793 40% 44%, transparent 44.8%),
+    radial-gradient(circle at 72% 28%, #f8d9a4 0 10%, transparent 10.7%),
+    linear-gradient(90deg, transparent 0 15%, #edaa90 15.5% 24%, transparent 24.5%);
+}
+.ln-cover[data-color="slate"] {
+  --cover-a: #a1bcc9; --cover-b: #688296;
+  --cover-picture:
+    radial-gradient(circle at 72% 24%, #f1dbbb 0 8%, transparent 8.8%),
+    conic-gradient(from 144deg at 68% 40%, #d5d8cd 0 30deg, #6b8093 31deg 72deg, transparent 73deg),
+    conic-gradient(from 146deg at 31% 50%, #7496a7 0 68deg, transparent 69deg),
+    linear-gradient(175deg, transparent 0 82%, #456576 82.5%);
+}
+.ln-cover[data-color="rose"] {
+  --cover-a: #dba3a8; --cover-b: #b58296;
+  --cover-picture:
+    radial-gradient(circle at 70% 27%, #f9d9b9 0 9%, transparent 9.8%),
+    radial-gradient(97% 35% at 74% 105%, #915e7a 0 73%, transparent 74%),
+    radial-gradient(100% 40% at 0% 92%, #c17e8b 0 73%, transparent 74%),
+    radial-gradient(112% 48% at 100% 88%, #e4b2b0 0 73%, transparent 74%);
+}
+.ln-cover:has(.ln-cover-photo)::after { display:none; }
+.ln-cover .ln-cover-photo { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; border-radius:inherit; }
+.ln-cover:has(.ln-cover-photo)::before { z-index:1; }
+
+/* Folder silhouettes and cutouts need the surrounding row to show through. */
+#lots-app .ln-book-card .ln-cover:has(.ln-cover-design, .ln-cover-art),
+#lots-app .ln-cover:has(.ln-cover-design, .ln-cover-art) {
+  background: none;
+  box-shadow: none;
+  border-radius: 0;
+}
+#lots-app .ln-cover:has(.ln-cover-design, .ln-cover-art)::before,
+#lots-app .ln-cover:has(.ln-cover-design, .ln-cover-art)::after { display:none; }
+#lots-app .ln-cover :is(.ln-cover-design, .ln-cover-art) {
+  position:absolute;
+  inset:0 auto auto 50%;
+  transform:translateX(-50%);
+  width:125%;
+  max-width:none;
+  height:100%;
+  border-radius:0;
+  object-fit:contain;
+  pointer-events:none;
+}
+#lots-app .ln-cover .ln-cover-design { filter:drop-shadow(0 1.5px 1.5px rgb(15 25 40 / 16%)); }
+#lots-app .ln-bookrow .ln-cover .ln-cover-design { filter:none; }
+#lots-app .ln-bookrow .ln-nav .ln-cover:has(.ln-cover-design, .ln-cover-art) { margin-inline:1.5px; }
+#lots-app .ln-dialog:has(.ln-cover-picker) {
+  display:flex;
+  flex-direction:column;
+  width:min(782px,95%);
+  max-height:94%;
+  overflow:hidden;
+  padding:18px 20px 14px;
+}
+#lots-app .ln-dialog:has(.ln-cover-picker) h2 {margin-bottom:10px;}
+#lots-app .ln-dialog:has(.ln-cover-picker) footer {padding-top:12px;}
+#lots-app .ln-cover-picker {overflow:auto; padding:2px; overscroll-behavior:contain;}
+#lots-app .ln-cover-picker section + section { margin-top:12px; }
+#lots-app .ln-cover-picker h3 { color:var(--dim); font:600 12px/1.4 -apple-system,sans-serif; margin:0 0 4px 4px; }
+#lots-app .ln-cover-grid {display:grid; grid-template-columns:repeat(8,minmax(0,1fr)); gap:4px;}
+#lots-app .ln-dialog label.ln-cover-option {
+  display:flex;
+  position:relative;
+  flex-direction:column;
+  justify-content:center;
+  align-items:center;
+  gap:6px;
+  margin:0;
+  padding:7px 1px;
+  background:transparent;
+  border:1.5px solid transparent;
+  border-radius:9px;
+  cursor:pointer;
+  color:var(--dim);
+  font-size:11px;
+  font-weight:500;
+  line-height:1.2;
+  white-space:nowrap;
+}
+#lots-app .ln-dialog .ln-cover-option .ln-cover {--ln-cover-width:43px; vertical-align:middle;}
+#lots-app .ln-dialog .ln-cover-option input[type=radio] {
+  position:absolute;
+  inset:0;
+  margin:0;
+  padding:0;
+  opacity:0;
+  width:100%;
+  height:100%;
+  cursor:pointer;
+}
+#lots-app .ln-dialog .ln-cover-option:hover {background:var(--hover);}
+#lots-app .ln-dialog .ln-cover-option:has(:checked) {border-color:var(--accent); background:var(--active);color:var(--ink);}
+#lots-app .ln-dialog .ln-cover-option:has(:checked)::after {
+  content:"✓"; position:absolute; right:3px; top:3px; width:15px; height:15px; border-radius:50%;
+  background:var(--accent); color:var(--action-ink); font:700 11px/15px -apple-system,sans-serif; text-align:center;
+}
+#lots-app .ln-dialog .ln-cover-option:has(:focus-visible) {outline:2px solid var(--accent); outline-offset:1px;}
+#lots-app .ln-cover-upload {
+  display:flex; align-items:center; gap:14px; margin-top:14px; padding-top:12px; border-top:1px solid var(--rule);
+}
+#lots-app .ln-dialog .ln-cover-custom {width:94px; flex:none;}
+#lots-app .ln-dialog .ln-cover-custom .ln-cover {--ln-cover-width:48px;}
+#lots-app .ln-dialog label.ln-cover-clean {display:flex; gap:7px; align-items:center; cursor:pointer; font-weight:450;}
+#lots-app .ln-dialog .ln-cover-clean input {width:auto; margin:0; accent-color:var(--accent);}
+#lots-app .ln-cover-upload [data-status]:not(:empty) {margin-top:6px; font-size:12px; color:var(--dim);}
+@media(max-height:590px) {
+  #lots-app .ln-dialog .ln-cover-option .ln-cover {--ln-cover-width:32px;}
+  #lots-app .ln-dialog label.ln-cover-option {padding-block:4px;}
+  #lots-app .ln-cover-picker section + section {margin-top:6px;}
+}

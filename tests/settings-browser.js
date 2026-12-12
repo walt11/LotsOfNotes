@@ -1,0 +1,92 @@
+// Run from the project root using osascript -l JavaScript tests/settings-browser.js.
+// These WebKit views are local test documents. No preferences or accounts are opened.
+ObjC.import('AppKit');
+ObjC.import('WebKit');
+ObjC.import('Foundation');
+function run() {
+  const app=$.NSApplication.sharedApplication;
+  const read = name => ObjC.unwrap($.NSString.stringWithContentsOfFileEncodingError('app/'+name,$.NSUTF8StringEncoding,null));
+  function check(html,files,tests) {
+    const rect=$.NSMakeRect(0,0,720,480);
+    const view=$.WebView.alloc.initWithFrame(rect), win=$.NSWindow.alloc.initWithContentRectStyleMaskBackingDefer(rect,1,2,false);
+    win.setContentView(view);
+    const run=code=>ObjC.unwrap(view.stringByEvaluatingJavaScriptFromString(code));
+    const tick=()=>$.NSRunLoop.currentRunLoop.runUntilDate($.NSDate.dateWithTimeIntervalSinceNow(.04));
+    view.mainFrame.loadHTMLStringBaseURL(html,$());
+    const start=Date.now();
+    while (run('!!document.getElementById("lots-app")')!=='true' && Date.now()-start<2000) tick();
+    run(`window.errors=[];window.onerror=m=>errors.push(m);
+      window.writerBridge={receive:handler=>window.receiveNote=handler,send:()=>{throw Error('Unexpected note edit')}};
+      window.lotsAccountRuntime={settings:{value:key=>key==='sync.interval'?300:''},
+           syncInfo:{getEncryptionEnabled:()=>false},share:{enabled:false}};
+      window.notesAPI={ready:Promise.resolve()};`);
+    for(const file of files) {
+      const status=run('try{(0,eval)('+JSON.stringify(read(file))+');"ok"}catch(e){String(e)}');
+      if(status!=='ok')throw Error(file+': '+status);
+    }
+    run(`window.output=[];window.q=s=>document.querySelector(s);
+      window.assert=(ok,msg)=>{if(!ok)throw Error(msg);output.push(msg)};
+      (`+tests.toString()+`)().catch(e=>errors.push(String(e))).finally(()=>window.done=true)`);
+    while (run('window.done')!=='true' && Date.now()-start<4500) tick();
+    if (run('window.done')!=='true' || run('errors.length')!=='0') throw Error(run('JSON.stringify({errors,output})'));
+    return run('output.join(", ")');
+  }
+  const styles = names=>names.map(n=>'<style>'+read(n+'.css').replace(/@import[^;]+;/g,'')+'</style>').join('');
+  const settings=check('<!doctype html>'+styles(['style','account','writing-settings'])+
+      '<main id="lots-app"><button id="invoker">Settings</button></main>',
+      ['account.js','writing-settings.js'],async function(){
+    const root=q('#lots-app'), trigger=q('#invoker');trigger.focus();
+    let prefs, updates=0;
+    const values={get:()=>prefs,save:v=>prefs=v,hasDraft:()=>false,onAccountChange:()=>updates++};
+    const settings=LotsWritingSettings.mount(root,values);
+    settings.open();
+    const panel=q('.ln-settings-panel'), page=name=>q('[data-page="'+name+'"]').click();
+    const change=(key,value)=>{
+      const input=q('[data-pref="'+key+'"]');input.value=value;
+      input.dispatchEvent(new Event('input',{bubbles:true}));
+    };
+    const settle=()=>new Promise(r=>setTimeout(r,30));
+    assert(trigger.inert && root.dataset.measure==='automatic','default Focus measure');
+    change('lineLength','3');
+    assert(root.style.getPropertyValue('--writing-max')==='600px','custom width');
+    change('lineLength','17');change('font','serif');page('appearance');change('appearance','dark');change('theme','sage');
+    assert(root.dataset.measure==='custom'&&root.dataset.appearance==='dark'&&root.dataset.theme==='sage','explicit full width and theme');
+    page('sync');await settle();
+    const password=q('input[type=password]');
+    assert(password && panel===q('.ln-settings-panel') && q('[data-section=sync]')===null,'inline sync form');
+    password.value='temporary input';page('sharing');await settle();
+    assert(!password.value&&!password.isConnected&&updates===1,'clear password on category change');
+    assert(q('.la-body .la-primary') && q('.la-body .la-primary').offsetHeight,'disconnected account route');
+    q('.la-body .la-primary').click();await settle();
+    assert(q('[aria-current=page]').dataset.page==='sync','return from Sharing to Sync');
+    page('import');q('[data-close]').click();
+    assert(!trigger.inert&&!panel.isConnected,'settings dismissed');
+    settings.open();
+    assert(q('[aria-current=page]').dataset.page==='import','last category retained');
+    page('writing');q('[data-reset]').click();
+    assert(prefs.autoWidth&&prefs.font==='system'&&prefs.theme==='sage','reset leaves appearance alone');
+    page('sync');await settle();
+    window.dispatchEvent(new Event('lots-privacy-change'));
+    assert(!q('.ln-settings-panel')&&!q('input[type=password]'),'privacy cleanup');
+  });
+  const detached=read('detached.html');
+  const files=Array.from(detached.matchAll(/<script src="([^"]+)"/g),match=>match[1]);
+  const markup=detached.replace(/<script[^>]*><\/script>/g,'').replace(/<meta http-equiv[^>]*>/g,'')
+    .replace(/<link rel="stylesheet" href="([^"]+)\.css">/g,(_,file)=>styles([file]));
+  const secondary=check(markup,files,async function(){
+    const writing={font:'serif',lineLength:3,size:18,theme:'plum',appearance:'dark'};
+    receiveNote({id:'a'.repeat(32),title:'Travel journal',body:'<p>Plan 🎯 • Budget</p>',markupLanguage:2,writing});
+    const rich=q('.lon-rich');
+    assert(q('.lon-title').value==='Travel journal' && rich.textContent.includes('Budget'),'detached note');
+    assert(getComputedStyle(rich).fontFamily.includes('Georgia') && rich.offsetWidth===576,'detached type and measure');
+    assert(document.body.dataset.appearance==='dark'&&document.body.dataset.theme==='plum','detached colors');
+    assert(q('.lon-words').textContent==='2 words','shared word segmentation');
+    const more=q('[data-writer-action=more]');
+    more.click();
+    assert(q('.lon-format-menu')&&!q('[data-writer-action=internal-link]')?.offsetWidth &&
+        !q('[data-writer-action=attach]')?.offsetWidth&&!q('[data-writer-action=formula]')?.offsetWidth,'unsupported actions omitted');
+    receiveNote({action:'writing-settings',writing:{...writing,font:'mono',appearance:'light'}});
+    assert(getComputedStyle(rich).fontFamily.includes('mono')&&document.body.dataset.appearance==='light'&&rich.textContent.includes('Budget'),'live preference changes');
+  });
+  return 'PASS '+settings+', '+secondary;
+}

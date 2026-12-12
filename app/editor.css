@@ -1,0 +1,290 @@
+.lon-editor {
+  --le-ink: var(--ink, #27313c);
+  --le-muted: var(--dim, #667583);
+  --le-line: var(--rule, #e4e8ec);
+  --le-accent: var(--accent, #2477b4);
+  --le-paper: var(--paper, white);
+  color: var(--le-ink);
+  background: var(--le-paper);
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  font: 15px/1.6 -apple-system, BlinkMacSystemFont, sans-serif;
+  user-select: text;
+}
+.lon-editor [hidden], .lon-editor[hidden] {display:none !important;}
+.lon-editor .lon-page-scroll {min-height:0; flex:1; overflow:auto; overscroll-behavior:contain;}
+.lon-editor .lon-page {
+  box-sizing:border-box;
+  width:100%;
+  max-width:var(--writing-max,none);
+  margin-inline:auto;
+  padding:22px var(--writing-margin,12px) 36px;
+}
+.lon-editor .lon-heading {display:flex;align-items:flex-start;gap:9px;margin-bottom:14px;}
+.lon-editor .lon-readonly {display:inline-block;flex:none;max-width:35%;padding:4px 8px;margin-top:5px;font-size:13px;color:var(--le-muted);background:var(--hover,#f3f5f7);border-radius:7px;overflow-wrap:anywhere;}
+.lon-editor .lon-title {
+  field-sizing:content;display:block;resize:none;overflow:hidden;min-width:0;min-height:1lh;
+  overflow-wrap:anywhere;white-space:pre-wrap;word-break:normal;
+  width:100%; box-sizing:border-box; border:0; background:transparent; color:inherit;
+  margin:0; padding:0; outline:0; font:685 1.55em/1.22 var(--writing-font,-apple-system,BlinkMacSystemFont,sans-serif);
+  font-size:calc(var(--writing-size,16px) * 1.72);
+  letter-spacing:-.038em; border-radius:0;
+}
+#lots-app .lon-editor .lon-title:focus-visible {outline:0;}
+.lon-editor .lon-title::placeholder {color:var(--le-muted);opacity:.75;}
+.lon-editor .lon-rich {font:400 var(--writing-size,16px)/var(--writing-leading,1.5) var(--writing-font,-apple-system,BlinkMacSystemFont,sans-serif); min-height:210px; cursor:text; outline:0; white-space:normal; overflow-wrap:anywhere;}
+.lon-editor .lon-rich:empty::before {content:'Start writing…';color:var(--le-muted);opacity:.77;pointer-events:none;}
+.lon-editor .lon-rich p {margin:0 0 var(--writing-paragraph,.55em);}
+.lon-editor .lon-rich h1,.lon-editor .lon-rich h2,.lon-editor .lon-rich h3,.lon-editor .lon-rich h4 {font-family:inherit;color:inherit;letter-spacing:-.027em;line-height:1.3;margin:.7em 0 .36em;font-weight:650;}
+.lon-editor .lon-rich h1 {font-size:1.63em;}
+.lon-editor .lon-rich h2 {font-size:1.35em;}
+.lon-editor .lon-rich h3 {font-size:1.15em;}
+.lon-editor .lon-rich blockquote {margin:12px 0;padding:2px 0 2px 17px;border:0;border-left:3px solid #78a9cb;color:var(--le-muted);}
+.lon-editor .lon-rich :is(ul,ol) {margin:.35em 0 .65em;padding-inline-start:1.65em;}
+.lon-editor .lon-rich ul {list-style:disc;}
+.lon-editor .lon-rich ol {list-style:decimal;}
+.lon-editor .lon-rich li {margin:.08em 0;}
+.lon-editor .lon-rich ul.joplin-checklist,.lon-editor .lon-rich :is(ul,ol):has(> li.lon-task-row):not(:has(> li:not(.lon-task-row))) {padding-inline-start:.15em;}
+.lon-editor .lon-rich {--lon-task-box:15px;}
+.lon-editor .lon-rich li.lon-task-row {
+  list-style:none; position:relative; padding-inline-start:calc(var(--lon-task-box) + .5em);
+}
+.lon-editor .lon-rich li.lon-task-row[dir] {text-align:start;}
+.lon-editor .lon-rich input[type=checkbox] {width:var(--lon-task-box);height:var(--lon-task-box);vertical-align:-2px;margin:0 .55em 0 0;accent-color:var(--le-accent);}
+/* The marker has its own gutter. An empty task and its first typed character
+   share the same native line box, including when the text wraps. */
+.lon-editor .lon-rich input.lon-task-marker {
+  position:absolute; inset-inline-start:0; inset-block-start:calc((1lh - var(--lon-task-box)) / 2);
+  margin:0; font:inherit;
+}
+.lon-editor .lon-rich li:has(> input:checked) {color:var(--le-muted);text-decoration:line-through;}
+.lon-editor .lon-rich [data-lon-href] {text-decoration:underline;color:var(--le-accent);text-underline-offset:2px;cursor:pointer;}
+.lon-editor .lon-rich .lon-media {display:inline-flex;max-width:100%;align-items:center;border-radius:5px;color:var(--le-muted);font-size:.91em;line-height:1.65;background:var(--hover,#f4f6f8);vertical-align:middle;cursor:pointer;}
+.lon-editor .lon-rich .lon-media:not(:has(img)) {padding:1px 9px;}
+.lon-editor .lon-media img {max-width:100%;height:auto;max-height:60vh;object-fit:contain;border-radius:5px;}
+.lon-editor .lon-rich table {border-collapse:collapse; max-width:100%; width:fit-content; margin:1em 0;
+  display:block; overflow-x:auto; overscroll-behavior-inline:contain; scrollbar-width:thin;
+  /* The covers scroll with the cells and expose an edge shadow only where
+     there is more content. Leave the table, row and cell DOM intact. */
+  background:
+    linear-gradient(to right,var(--le-paper) 40%,transparent) left center / 26px 100% local,
+    linear-gradient(to left,var(--le-paper) 40%,transparent) right center / 26px 100% local,
+    linear-gradient(to right,#29486844,transparent) left center / 11px 100% scroll,
+    linear-gradient(to left,#29486844,transparent) right center / 11px 100% scroll;
+  background-repeat:no-repeat;}
+.lon-editor .lon-rich td,.lon-editor .lon-rich th {border:1px solid var(--le-line);padding:5px 10px; min-width:54px;text-align:start;vertical-align:top;}
+.lon-editor .lon-rich th {background:var(--hover,#f4f6f8);}
+.lon-editor .lon-rich code {font:.89em/1.5 ui-monospace,Menlo,monospace;background:var(--hover,#f4f6f8);padding:.06em .26em;border-radius:4px;}
+.lon-editor .lon-rich pre {white-space:pre-wrap;overflow-wrap:anywhere;background:var(--hover,#f4f6f8);padding:12px 16px;border-radius:7px;font:.9em/1.6 ui-monospace,Menlo,monospace;}
+.lon-editor .lon-rich pre code {font:inherit;background:transparent;padding:0;}
+.lon-editor .lon-rich [data-lon-contrast] {-webkit-text-fill-color:var(--lon-fill,currentColor);caret-color:var(--lon-fill,currentColor);}
+.lon-editor .lon-rich [data-lon-contrast]::selection {-webkit-text-fill-color:HighlightText;color:HighlightText;background-color:Highlight;}
+.lon-editor .lon-rich mark {color:#302716;background:#ffdf84;}
+.lon-editor .lon-rich hr {height:1px;border:0;background:var(--le-line);margin:1.5em 0;}
+.lon-editor .lon-notice {display:flex;align-items:center;gap:10px;margin:-3px 0 16px;font-size:12px;color:var(--le-muted);}
+.lon-editor .lon-notice button {font:550 12px/1.4 -apple-system,sans-serif;color:var(--le-accent);background:var(--active,#edf4fa);border:0;border-radius:6px;padding:5px 10px;cursor:pointer;}
+.lon-editor .lon-format-bar {position:relative;background:var(--le-paper);flex:none;border-top:1px solid var(--le-line);user-select:none;}
+.lon-editor .lon-tools {
+  display:flex;align-items:center;justify-content:flex-start;
+  container:formatting / inline-size;min-height:40px;padding:3px 7px;
+}
+.lon-editor .lon-tools button,.lon-editor .lon-tools select {
+  color:var(--le-muted);border:0;border-radius:6px;background:transparent;
+  height:32px;cursor:pointer;flex:none;font:550 16px/1 -apple-system,BlinkMacSystemFont,sans-serif;
+}
+.lon-editor .lon-tools button {width:30px;padding:0;display:inline-grid;place-items:center;}
+.lon-editor .lon-tools svg {width:18px;height:18px;pointer-events:none;display:block;}
+.lon-editor .lon-style-field {flex:none;position:relative;display:flex;align-items:center;}
+.lon-editor .lon-tools .lon-style {
+  appearance:auto; width:110px;padding-inline:6px;margin-inline-end:4px;font-size:13px;
+}
+.lon-editor .lon-tools :is(button:enabled,select:enabled):hover,.lon-editor .lon-tools button[aria-pressed=true] {background:var(--active,#eaf3fa);color:var(--le-accent);}
+.lon-editor .lon-tools :disabled {opacity:.4;cursor:default;}
+.lon-editor .lon-tools .lon-redo svg {transform:scaleX(-1);}
+.lon-editor .lon-tools .lon-bold {font-weight:730;}
+.lon-editor .lon-tools .lon-italic {font-family:Georgia,serif;font-style:italic;}
+.lon-editor .lon-tools .lon-underline {text-decoration:underline;text-underline-offset:2px;}
+.lon-editor .lon-tools :is(.lon-ink,.lon-highlight) {font-weight:610;position:relative;padding-bottom:4px;}
+.lon-editor .lon-tools :is(.lon-ink,.lon-highlight)::after {
+  content:'';position:absolute;bottom:5px;left:calc(50% - 7px);width:14px;height:3px;
+  border-radius:2px;background:var(--lon-sample,currentColor);box-shadow:inset 0 0 0 .5px #0003;
+}
+.lon-editor .lon-tools .lon-more svg {stroke-width:2.9;}
+.lon-editor .lon-divider {width:1px;flex:none;height:17px;margin-inline:5px;background:var(--le-line);}
+/* Collapse complete commands by writing pane size. The More menu reads
+   which actions are hidden, so its choices always match this layout. */
+@container formatting (min-width:570px) {
+  .lon-desktop .lon-tools button {width:clamp(30px,5.2cqw,40px);}
+}
+@container formatting (width < 558px) {
+  .lon-desktop .lon-tools :is(.lon-link,.lon-table) {display:none;}
+}
+@container formatting (width < 498px) {
+  .lon-desktop .lon-tools :is(.lon-ink,.lon-highlight) {display:none;}
+}
+@container formatting (width < 438px) {
+  .lon-desktop .lon-tools .lon-secondary:not(.lon-more) {display:none;}
+}
+@container formatting (width < 348px) {
+  .lon-desktop .lon-tools .lon-primary:not(.lon-history) {display:none;}
+}
+@container formatting (width < 228px) {
+  .lon-desktop .lon-tools .lon-history,.lon-desktop .lon-tools .lon-divider {display:none;}
+}
+@container formatting (width < 146px) {
+  .lon-desktop .lon-tools .lon-style-field {display:none;}
+}
+.lon-editor .lon-tools .lon-next {display:none;}
+.lon-editor.lon-touch .lon-tools {
+  min-height:44px;justify-content:space-evenly;padding:0;scrollbar-width:none;
+}
+.lon-touch .lon-tools :is(button,select) {height:44px;min-width:44px;}
+.lon-touch .lon-tools .lon-style {font-size:15px;margin:0;width:110px;padding-inline:4px;}
+.lon-touch .lon-tools svg {width:20px;height:20px;}
+.lon-touch .lon-tools :is(.lon-highlight,.lon-ink)::after {bottom:9px;}
+.lon-touch .lon-tools button:active {background:var(--active);}
+@container formatting (width < 752px) {
+  .lon-touch .lon-tools .lon-divider {display:none;}
+  .lon-touch .lon-tools:not(.lon-page-two) .lon-secondary,
+  .lon-touch .lon-tools.lon-page-two :is(.lon-primary,.lon-style-field) {display:none;}
+  .lon-touch .lon-tools .lon-next {display:inline-grid;color:var(--le-accent);}
+  .lon-touch .lon-tools.lon-page-two .lon-next svg {transform:scaleX(-1);}
+  .lon-touch .lon-tools .lon-style {width:clamp(58px,calc(100cqw - 310px),110px);}
+}
+@container formatting (width < 422px) {
+  .lon-touch .lon-tools .lon-style {opacity:0;}
+  .lon-touch .lon-style-field:focus-within {outline:2px solid var(--le-accent);border-radius:5px;}
+  .lon-touch .lon-style-field::before {
+    position:absolute;inset-inline:0;content:attr(data-label);pointer-events:none;
+    color:var(--le-muted);font-size:14px;text-align:center;padding-inline-end:10px;
+  }
+  .lon-touch .lon-style-field::after {
+    position:absolute;right:4px;content:'';pointer-events:none;color:var(--le-muted);width:5px;height:5px;
+    border:solid currentColor;border-width:0 1.5px 1.5px 0;transform:translateY(-2px) rotate(45deg);
+  }
+}
+/* Paragraph style stays in More when the primary row has no room. */
+@container formatting (width < 398px) {
+  .lon-touch .lon-tools .lon-link {display:none;}
+}
+@container formatting (width < 368px) {
+  .lon-touch .lon-tools .lon-style-field {display:none;}
+}
+@container formatting (width < 354px) {
+  .lon-touch .lon-tools .lon-table {display:none;}
+}
+@container formatting (width < 308px) {
+  .lon-touch .lon-tools button {width:14cqw; min-width:0;}
+}
+
+.lon-editor .lon-foot {display:flex;align-items:center;justify-content:space-between;line-height:1.5;color:var(--le-muted);padding:0 19px 6px;font-size:11.5px;}
+.lon-editor .lon-link-dialog {position:fixed;z-index:5;width:min(285px,var(--lots-popover-width,90vw));overflow:auto;overscroll-behavior:contain;display:flex;flex-wrap:wrap;justify-content:flex-end;align-items:center;gap:7px;background:var(--le-paper);border:1px solid var(--le-line);border-radius:10px;box-shadow:0 4px 20px #19262e22;padding:13px;}
+.lon-editor .lon-link-dialog label {display:block;width:100%;color:var(--le-muted);font-size:12px;}
+.lon-editor .lon-link-dialog input {display:block;width:100%;margin-top:2px;border:1px solid var(--le-line);color:var(--le-ink);background:var(--le-paper);border-radius:5px;padding:5px 7px;font:13px -apple-system,sans-serif;}
+.lon-editor .lon-link-dialog button {font:550 12px/1.4 -apple-system,sans-serif;border:0;border-radius:5px;background:var(--hover,#f3f5f7);color:var(--le-ink);cursor:pointer;padding:4px 9px;}
+.lon-editor .lon-link-dialog .lon-add {background:var(--le-accent);color:var(--action-ink,var(--le-paper));}
+.lon-editor .lon-link-error {color:var(--le-muted);font-size:11px;flex:1;}
+.lon-editor .lon-foot {justify-content:flex-start;gap:7px;min-height:29px;padding:1px 12px;border-top:1px solid var(--le-line);}
+.lon-editor .lon-tools[hidden]+.lon-foot {border-top:0;}
+.lon-editor .lon-foot .lon-aa,.lon-editor .lon-foot .lon-note-info {
+  display:inline-flex;align-items:center;justify-content:center;height:27px;min-width:27px;
+  flex:none;padding:0 4px;border:0;border-radius:5px;color:var(--le-muted);background:transparent;cursor:pointer;
+}
+.lon-editor .lon-foot .lon-aa {font:550 15px/1 -apple-system,BlinkMacSystemFont,sans-serif;letter-spacing:-.05em;}
+.lon-editor .lon-foot .lon-leave-code {border:0;background:transparent;border-radius:4px;white-space:nowrap;color:var(--le-ink);font:inherit;padding:3px 6px;cursor:pointer;}
+.lon-editor .lon-foot .lon-code-key {margin-left:5px;color:var(--le-muted);}
+.lon-editor .lon-foot .lon-aa[aria-expanded=true] {color:var(--le-ink);}
+.lon-editor .lon-foot button:hover {background:var(--active,#edf3fa);color:var(--le-accent);}
+.lon-editor .lon-foot-notebook {min-width:0;max-width:43%;overflow:hidden;text-overflow:ellipsis;}
+.lon-editor .lon-foot .lon-status {margin-left:auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.lon-editor .lon-foot .lon-words {white-space:nowrap;}
+.lon-editor .lon-foot .lon-note-info::before {content:'';width:16px;height:16px;background:currentColor;mask:url('icons/info.png') center / contain no-repeat;}
+.lon-editor .lon-format-menu {
+  position:fixed;z-index:5;width:max-content;max-width:var(--lots-popover-width,100vw);min-width:min(167px,var(--lots-popover-width,100vw));
+  box-sizing:border-box;border:1px solid var(--le-line);border-radius:8px;background:var(--le-paper);
+  color:var(--le-ink);padding:4px;box-shadow:0 5px 23px #14242f26;max-height:55vh;overflow-y:auto;
+}
+.lon-editor .lon-format-menu button {
+  width:100%;background:transparent;color:inherit;display:flex;align-items:center;gap:9px;border:0;border-radius:4px;
+  padding:6px 9px;text-align:left;font:400 13px/1.3 -apple-system,BlinkMacSystemFont,sans-serif;cursor:pointer;
+}
+.lon-editor .lon-format-menu button:disabled {opacity:.45;cursor:default;}
+.lon-editor .lon-format-menu button:enabled:hover,.lon-editor .lon-format-menu button:focus-visible {background:var(--active,#eaf3fa);color:var(--le-accent);}
+.lon-editor .lon-palette {display:grid;grid-template-columns:repeat(2,minmax(78px,1fr));}
+.lon-editor .lon-swatch {display:inline-block;width:14px;height:14px;flex:none;border-radius:4px;border:1px solid #8693a055;}
+.lon-editor .lon-palette button[data-color="inherit"] {grid-column:1/-1;}
+.lon-editor .lon-palette [data-color="inherit"] .lon-swatch {background:var(--le-ink);}
+.lon-editor .lon-swatch-reset {background:linear-gradient(-45deg,transparent 45%,#af5b63 46%,#af5b63 54%,transparent 55%);}
+/* The section body and the title share a text column. Only the chevron
+   extends into the leading gutter, including when the title wraps. */
+.lon-editor .lon-rich details {
+  --lon-section-gutter:max(36px,2.4em);
+  margin:.7em 0; padding:.75em .9em .5em; padding-inline-start:var(--lon-section-gutter);
+  border:1px solid var(--le-line); border-color:color-mix(in srgb,currentColor 14%,transparent);
+  border-radius:.4em; caret-color:var(--le-accent);
+}
+.lon-editor .lon-rich details:not([open]) {padding-block-end:.75em;}
+.lon-editor .lon-rich details > summary {
+  display:block; position:relative; list-style:none; cursor:text; font-weight:400;
+  margin-inline-start:calc(-1 * var(--lon-section-gutter)); padding-inline-start:var(--lon-section-gutter);
+  min-block-size:1lh;
+}
+.lon-editor .lon-rich details > summary::-webkit-details-marker {display:none;}
+.lon-editor .lon-rich details > summary::marker {content:'';}
+.lon-editor .lon-rich details > summary::before {
+  content:''; position:absolute; inset-inline-start:calc(var(--lon-section-gutter) / 2);
+  top:.5lh; width:.75em; height:.44em; cursor:pointer; background:currentColor; opacity:.36;
+  clip-path:polygon(0 19%,10% 0,50% 65%,90% 0,100% 19%,50% 100%);
+  translate:-50% -50%; rotate:-90deg;
+}
+.lon-editor .lon-rich details > summary:dir(rtl)::before {translate:50% -50%; rotate:90deg;}
+.lon-editor .lon-rich details[open] > summary::before {rotate:0deg;}
+.lon-editor .lon-rich :is(h1,h2,h3,h4,h5,h6) > details {
+  font-size:var(--writing-size,16px); line-height:var(--writing-leading,1.5); font-weight:400; letter-spacing:normal;
+}
+.lon-editor .lon-rich[contenteditable=false] details > summary {cursor:pointer;}
+.lon-editor .lon-rich details[open] > summary {margin-block-end:.65em;}
+.lon-editor .lon-rich details > summary + div {position:relative; min-block-size:1lh;}
+.lon-editor .lon-rich details > :last-child:not(summary),
+.lon-editor .lon-rich details > summary + div > :last-child {margin-block-end:0;}
+.lon-editor .lon-rich details > [data-lon-section-hint]::after {
+  content:attr(data-lon-section-hint); position:absolute; inset-block-start:0; inset-inline-start:0;
+  color:currentColor; opacity:.28; pointer-events:none; user-select:none;
+}
+.lon-editor .lon-rich details > summary[data-lon-section-hint]::after {inset-inline-start:var(--lon-section-gutter);}
+.lon-editor .lon-rich h5,.lon-editor .lon-rich h6 {line-height:1.45;font-weight:630;letter-spacing:-.013em;margin:.65em 0 .3em;}
+.lon-editor .lon-rich h5 {font-size:1.01em;}
+.lon-editor .lon-rich h6 {font-size:.95em;}
+.lon-editor .lon-formula {border-radius:3px;cursor:pointer;}
+.lon-editor .lon-formula[data-lon-display=inline] {display:inline-block;vertical-align:baseline;padding:0 .12em;}
+.lon-editor .lon-formula[data-lon-display=block] {display:block;max-width:100%;overflow-x:auto;padding:.55em .25em;margin:.5em 0;text-align:center;}
+.lon-editor .lon-formula:hover,.lon-editor .lon-formula:focus-visible {outline:1px solid var(--le-line);background:var(--hover,#f4f5f6);}
+.lon-editor .lon-formula math,.lon-editor .lon-formula-preview math {font-family:math,'STIX Two Math','STIX Two Text','Times New Roman',serif;}
+.lon-editor .lon-formula-dialog {
+  position:fixed;z-index:5;box-sizing:border-box;width:min(365px,var(--lots-popover-width,90vw));overflow:auto;overscroll-behavior:contain;
+  display:grid;grid-template-columns:1fr auto;align-items:center;gap:9px;padding:14px;border:1px solid var(--le-line);
+  border-radius:9px;background:var(--le-paper);color:var(--le-ink);box-shadow:0 6px 24px #1323312b;font:13px -apple-system,sans-serif;
+}
+.lon-editor .lon-formula-dialog textarea,.lon-editor .lon-formula-dialog select {font:inherit;color:inherit;border:1px solid var(--le-line);border-radius:5px;background:var(--le-paper);padding:4px;}
+.lon-editor .lon-formula-dialog textarea {grid-column:1/-1;box-sizing:border-box;width:100%;height:64px;padding:7px;resize:vertical;user-select:text;font:13px/1.4 ui-monospace,Menlo,monospace;}
+.lon-editor .lon-formula-preview {display:grid;place-items:center;grid-column:1/-1;min-height:36px;overflow:auto;background:var(--hover,#f4f5f6);border-radius:5px;font-size:1.15em;padding:4px;}
+.lon-editor .lon-formula-error {grid-column:1/-1;font-size:12px;line-height:1.35;user-select:text;}
+.lon-editor .lon-formula-error:empty {display:none;}
+.lon-editor .lon-formula-buttons {grid-column:1/-1;display:flex;justify-content:flex-end;gap:6px;}
+.lon-editor .lon-formula-buttons button {font:inherit;color:inherit;border:1px solid var(--le-line);border-radius:5px;background:transparent;padding:4px 9px;}
+.lon-editor .lon-formula-buttons .lon-add {background:var(--le-accent);color:var(--action-ink,var(--le-paper));border-color:var(--le-accent);}
+.lon-editor .lon-formula-buttons button:disabled {opacity:.45;}
+
+/* The empty line is a real caret target across the full editor width. */
+.lon-editor .lon-rich > [data-lon-writing-tail="empty"] {
+  position:relative; min-height:1.8em; cursor:text; outline:0;
+}
+.lon-editor .lon-rich > [data-lon-writing-tail="empty"]::before {
+  content:'Continue writing…'; position:absolute; inset-inline-start:0;
+  pointer-events:none; color:var(--le-muted); opacity:.65;
+}
+.lon-editor .lon-rich:focus-within > [data-lon-writing-tail="empty"]::before {visibility:hidden;}

@@ -1,0 +1,28 @@
+.lon-editor [data-lon-table-tools],
+.lon-editor [data-lon-table-menu] {position:fixed;z-index:6;user-select:none;-webkit-user-select:none;}
+.lon-editor [data-table-tool="menu"] {
+  display:flex;align-items:center;gap:5px;padding:3px 6px;border:1px solid var(--le-line);
+  border-radius:5px;background:var(--le-paper);color:var(--le-muted);cursor:pointer;
+  font:550 11px/1.4 -apple-system,BlinkMacSystemFont,sans-serif;
+}
+.lon-editor [data-table-tool="menu"]::after {
+  content:'';border:solid currentColor;border-width:0 1px 1px 0;padding:2px;transform:translateY(-1px) rotate(45deg);
+}
+.lon-editor [data-table-tool="menu"]:is(:hover,[aria-expanded=true]) {color:var(--le-accent);}
+.lon-editor [data-lon-table-menu] {
+  box-sizing:border-box;width:178px;max-width:var(--lots-popover-width,100vw);padding:4px;overflow:auto;
+  border:1px solid var(--le-line);border-radius:8px;background:var(--le-paper);color:var(--le-ink);
+  box-shadow:0 5px 22px #14263526;overscroll-behavior:contain;
+}
+.lon-editor [data-table-action] {
+  display:block;width:100%;padding:6px 9px;border:0;border-radius:4px;text-align:start;
+  background:transparent;color:inherit;font:400 13px/1.4 -apple-system,BlinkMacSystemFont,sans-serif;cursor:pointer;
+}
+.lon-editor [data-table-action]:is(:hover,:focus-visible):enabled {background:var(--hover,#edf2f6);outline:none;}
+.lon-editor [data-table-action]:disabled {opacity:.4;cursor:default;}
+.lon-editor [data-table-action="delete-table"] {color:var(--danger,#b23e41);}
+@media (pointer:coarse) {
+  .lon-editor [data-table-tool="menu"] {padding:5px 8px;font-size:13px;}
+  .lon-editor [data-table-action] {min-height:44px;}
+}
+.lon-editor .lon-rich.lon-replacing-table table {display:table;}

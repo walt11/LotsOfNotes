@@ -1,0 +1,536 @@
+import Foundation
+
+enum LibraryScope: Hashable {
+    case all, tasks, quick, shelf, shared, templates, trash
+    case notebook(String), tag(String)
+
+    var isShelf: Bool { self == .shelf || self == .shared }
+}
+
+struct LibraryQuery {
+    enum Filter: String, CaseIterable {
+        case attachment = "has:attachment", task = "is:task", conflict = "is:conflict", pending = "is:pending"
+        case pinned = "is:pinned", starred = "is:starred"
+
+        var label: String {
+            switch self {
+            case .attachment: "Attachments"
+            case .task: "Open tasks"
+            case .conflict: "Conflicts"
+            case .pending: "Waiting to upload"
+            case .pinned: "Pinned"
+            case .starred: "Quick Access"
+            }
+        }
+
+        var icon: String {
+            switch self {
+            case .attachment: "paperclip"
+            case .task: "checklist"
+            case .conflict: "doc.on.doc"
+            case .pending: "arrow.up.circle"
+            case .pinned: "pin"
+            case .starred: "star"
+            }
+        }
+    }
+    let words: [String]
+    let filters: Set<Filter>
+    init(_ text: String) {
+        let tokens = text.split(whereSeparator: \.isWhitespace)
+        filters = Set(tokens.compactMap { Filter(rawValue:$0.lowercased()) })
+        words = tokens.filter { Filter(rawValue:$0.lowercased()) == nil }.map(String.init)
+    }
+
+    func toggling(_ key: Filter) -> String {
+        let next = filters.symmetricDifference([key])
+        return (words + Filter.allCases.filter(next.contains).map(\.rawValue)).joined(separator: " ")
+    }
+
+    func excerpt(in note: LibraryNote, tags: [String], filenames: @autoclosure () -> [String] = []) -> String {
+        guard !words.isEmpty else { return "" }
+        let body = MobileNoteText.plain(note.body, markup: note.markupLanguage)
+        let options: String.CompareOptions = [.caseInsensitive, .diacriticInsensitive]
+        for word in words {
+            if let hit = body.range(of:word, options:options, locale:.current) {
+                let start = body.index(hit.lowerBound, offsetBy:-12, limitedBy:body.startIndex) ?? body.startIndex
+                let visible = body[start...].prefix(140)
+                return (start == body.startIndex ? "" : "…") + String(visible)
+            }
+        }
+        if let file = filenames().first(where: { name in words.contains { name.localizedStandardContains($0) } }) {
+            return "File · " + file
+        }
+        let matching = tags.filter { tag in words.contains { tag.localizedStandardContains($0) } }
+        return matching.map { "#" + $0 }.joined(separator: "  ")
+    }
+}
+
+extension LibraryAppLink {
+    struct Destination {
+        let space: String
+        let scope: LibraryScope
+        let note: LibraryNote?
+    }
+
+    @MainActor func requiresUnlock(in store: LibraryStore) -> Bool {
+        guard !store.applicationLocked, !store.isUnlocked, store.hasProtectedItems,
+              store.data.items[id]?.type == (kind == .note ? 1 : 2) else { return false }
+        return kind == .note ? store.isProtected(noteID: id) : store.isProtected(notebookID: id)
+    }
+
+    /// Resolve against the full readable library, independently of the current search or space.
+    @MainActor func destination(in store: LibraryStore) -> Destination? {
+        let note: LibraryNote?
+        switch kind {
+        case .note:
+            guard store.canRead(noteID: id), let value = store.note(id: id) else { return nil }
+            note = value
+        case .notebook:
+            note = nil
+        }
+        let notebookID = note?.notebookID ?? id
+        guard store.canRead(notebookID: notebookID),
+              let book = store.visibleNotebooks.first(where: { $0.id == notebookID }),
+              note != nil || book.deletedAt == 0 else { return nil }
+        var scope = LibraryScope.notebook(book.id)
+        if let note {
+            if note.deletedAt > 0 { scope = .trash }
+            else if store.templates.contains(where: { $0.id == note.id }) { scope = .templates }
+        }
+        return Destination(space: book.spaceID ?? "personal", scope: scope, note: note)
+    }
+}
+
+struct LibraryCatalog {
+    private let spaceID: String
+    let books: [LibraryNotebook]
+    let allLiveBooks: [LibraryNotebook]
+    let trashedBooks: [LibraryNotebook]
+    let active: [LibraryNote]
+    let templates: [LibraryNote]
+    let trash: [LibraryNote]
+    let tags: [LibraryTag]
+    let counts: [String: Int]
+    private let pendingIDs: Set<String>
+    private let store: LibraryStore
+    let manualOrders: [String: [String]]
+    let byID: [String: LibraryNotebook]
+    let tagNames: [String: String]
+
+    @MainActor init(store: LibraryStore, space: String, appLocked: Bool = false) {
+        spaceID = space
+        manualOrders = appLocked ? [:] : store.manualOrders
+        let templateFolders = store.templateNotebookIDs
+        let safeBooks = appLocked ? [] : store.visibleNotebooks
+        let sorted = safeBooks.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+        self.byID = Dictionary(uniqueKeysWithValues: safeBooks.map { ($0.id, $0) })
+        self.allLiveBooks = sorted.filter { $0.deletedAt == 0 && !templateFolders.contains($0.id) }
+        let spaceBooks = sorted.filter { ($0.spaceID ?? "personal") == space }
+        self.books = spaceBooks.filter { $0.deletedAt == 0 && !templateFolders.contains($0.id) }
+        self.trashedBooks = spaceBooks.filter { $0.deletedAt > 0 }
+        let inSpace = Set(spaceBooks.map(\.id))
+        let readable = appLocked ? [] : store.visibleNotes.filter { note in
+            templateFolders.contains(note.notebookID) || inSpace.contains(note.notebookID) || !note.notebookIDs.isDisjoint(with: inSpace)
+        }
+        let templateIDs = Set(store.templates.map(\.id))
+        self.active = readable.filter { $0.deletedAt == 0 && !templateIDs.contains($0.id) }
+        self.templates = readable.filter { $0.deletedAt == 0 && templateIDs.contains($0.id) }
+        self.trash = readable.filter { $0.deletedAt > 0 && inSpace.contains($0.notebookID) }
+        var count = [String: Int](), usedTags = Set<String>()
+        for note in active {
+            for id in note.notebookIDs.union([note.notebookID]) { count[id, default: 0] += 1 }
+            usedTags.formUnion(note.tagIDs)
+        }
+        pendingIDs = appLocked ? [] : Set(store.data.pending.values.map(\.item.id))
+        self.store = store
+        self.counts = count
+        self.tags = store.tags.filter { usedTags.contains($0.id) }.sorted {
+            $0.title.localizedStandardCompare($1.title) == .orderedAscending
+        }
+        // Trash and template notes may have tags unused by any active note.
+        self.tagNames = Dictionary(uniqueKeysWithValues: (appLocked ? [] : store.tags).map { ($0.id, $0.title) })
+    }
+
+    func title(_ scope: LibraryScope) -> String {
+        switch scope {
+        case .all: return "All Notes"
+        case .tasks: return "To-do"
+        case .quick: return "Quick Access"
+        case .shelf: return "Notebooks"
+        case .shared: return "Shared Notebooks"
+        case .templates: return "Templates"
+        case .trash: return "Trash"
+        case .notebook(let id): return byID[id]?.title ?? "Notebook"
+        case .tag(let id): return tagNames[id].map { "#" + $0 } ?? "Tag"
+        }
+    }
+
+    @MainActor func filenames(_ note: LibraryNote) -> [String] {
+        guard let item = store.data.items[note.id], store.canRead(noteID:note.id),
+              item.body.contains(":/") || item.body.localizedCaseInsensitiveContains("data-resource-id") ||
+                (item.fields["markup_language"] != "2" && item.body.contains("&#")) else { return [] }
+        return store.resourceIDs(in:item).compactMap {
+            store.resource(id:$0,noteID:note.id)?.title
+        }.sorted()
+    }
+
+    func sortKey(_ scope: LibraryScope) -> String? {
+        switch scope {
+        case .notebook(let id): LibraryPreferences.notebookSortKey(id)
+        case .tag(let id): "tag:" + spaceID + ":" + id
+        default: nil
+        }
+    }
+
+    @MainActor func notes(_ scope: LibraryScope, query: String, preferences: LibraryPreferences) -> [LibraryNote] {
+        let candidates: [LibraryNote]
+        switch scope {
+        case .shelf, .shared: return []
+        case .all: candidates = active
+        case .quick: candidates = active.filter(\.shortcut)
+        case .tasks: candidates = active.filter(MobileNoteText.hasToDo)
+        case .templates: candidates = templates
+        case .trash: candidates = trash
+        case .tag(let id): candidates = active.filter { $0.tagIDs.contains(id) }
+        case .notebook(let id): candidates = active.filter { $0.notebookID == id || $0.notebookIDs.contains(id) }
+        }
+        let key = sortKey(scope)
+        let sorting = preferences.sortRule(for:key)
+        var manualRanks: [String: Int] = [:]
+        // Standard sorts on this device never erase the synced arrangement.
+        if case .notebook(let id) = scope, let key, preferences.listSorts?[key] == nil {
+            for (index, noteID) in (manualOrders[id] ?? []).enumerated() { manualRanks[noteID] = index }
+        }
+        let parsed = LibraryQuery(query)
+        let filters = parsed.filters, words = parsed.words
+        return candidates.filter { note in
+            if filters.contains(.conflict) && !note.isConflict { return false }
+            if filters.contains(.pending) && !pendingIDs.contains(note.id) { return false }
+            if filters.contains(.pinned) && !note.pinned { return false }
+            if filters.contains(.starred) && !note.shortcut { return false }
+            if filters.contains(.task) && scope != .tasks && !MobileNoteText.hasToDo(note) { return false }
+            let files = filters.contains(.attachment) ? filenames(note) : nil
+            if files?.isEmpty == true { return false }
+            if words.isEmpty { return true }
+            let searchable = ([note.title, MobileNoteText.plain(note.body, markup: note.markupLanguage)] +
+                note.tagIDs.compactMap { tagNames[$0] }).joined(separator: " ")
+            let missing = words.filter { searchable.range(of:$0, options:[.diacriticInsensitive,.caseInsensitive], locale:.current) == nil }
+            guard !missing.isEmpty else { return true }
+            let names = files ?? filenames(note)
+            return missing.allSatisfy { word in names.contains { $0.localizedStandardContains(word) } }
+        }.sorted { a, b in
+            if a.pinned != b.pinned { return a.pinned }
+            let left = manualRanks[a.id] ?? Int.max, right = manualRanks[b.id] ?? Int.max
+            if left != right { return left < right }
+            switch sorting.sort {
+            case .title:
+                let result = a.title.localizedStandardCompare(b.title)
+                if result != .orderedSame { return sorting.descending ? result == .orderedDescending : result == .orderedAscending }
+            case .created:
+                if a.createdAt != b.createdAt { return sorting.descending ? a.createdAt > b.createdAt : a.createdAt < b.createdAt }
+            case .updated:
+                if a.updatedAt != b.updatedAt { return sorting.descending ? a.updatedAt > b.updatedAt : a.updatedAt < b.updatedAt }
+            }
+            return a.id < b.id
+        }
+    }
+
+    // The first result is a default only when the user has not opened a note.
+    // Saving an edit can remove the active document from the filtered results.
+    static func selection(_ preferred: String?, in notes: [LibraryNote]) -> LibraryNote? {
+        guard let preferred else { return notes.first }
+        return notes.first { $0.id == preferred }
+    }
+
+    @MainActor func detail(_ preferred: String?, scope: LibraryScope, results: [LibraryNote]) -> LibraryNote? {
+        guard let preferred = preferred ?? results.first?.id, store.canRead(noteID:preferred),
+              let live = store.note(id:preferred), (live.deletedAt > 0) == (scope == .trash) else { return nil }
+        let candidates: [LibraryNote]
+        switch scope {
+        case .trash: candidates = trash
+        case .templates: candidates = templates
+        case .shared, .shelf: return nil
+        default: candidates = active
+        }
+        return candidates.contains(where:{ $0.id == preferred }) ? live : nil
+    }
+
+    // Scope values travel inside the same organization record as the Mac client.
+    func searchScope(_ scope: LibraryScope) throws -> String? {
+        switch scope {
+        case .all: return nil
+        case .tasks: return "tasks"
+        case .quick: return "quick"
+        case .templates: return "templates"
+        case .trash: return "trash"
+        case .notebook(let id):
+            guard books.contains(where:{ $0.id == id }) else { throw LibraryError.unavailable }
+            return "book:" + id
+        case .tag(let id):
+            guard let name = tagNames[id] else { throw LibraryError.unavailable }
+            return "tag:" + name
+        case .shelf, .shared: throw LibraryError.unavailable
+        }
+    }
+
+    func savedScope(_ value: String?) -> LibraryScope? {
+        switch value {
+        case nil, "", "all": return .all
+        case "tasks": return .tasks
+        case "quick": return .quick
+        case "templates": return .templates
+        case "trash": return .trash
+        case let value? where value.hasPrefix("book:"):
+            let id = String(value.dropFirst(5))
+            return books.contains(where:{ $0.id == id }) ? .notebook(id) : nil
+        case let value? where value.hasPrefix("tag:"):
+            return tags.first(where:{ $0.title == String(value.dropFirst(4)) }).map { .tag($0.id) }
+        default: return nil
+        }
+    }
+
+    func rows(collapsed: Set<String>) -> [(book: LibraryNotebook, depth: Int, hasChildren: Bool)] {
+        let ids = Set(books.map(\.id))
+        let children = Dictionary(grouping: books) { book -> String in
+            guard let parent = book.parentID, ids.contains(parent) else { return "" }
+            return parent
+        }
+        var seen = Set<String>(), result: [(LibraryNotebook, Int, Bool)] = []
+        func walk(_ parent: String, depth: Int) {
+            for book in children[parent] ?? [] where seen.insert(book.id).inserted {
+                let hasChildren = !(children[book.id] ?? []).isEmpty
+                result.append((book, depth, hasChildren))
+                if hasChildren && !collapsed.contains(book.id) { walk(book.id, depth: depth + 1) }
+            }
+        }
+        walk("", depth: 0)
+        return result
+    }
+
+    /// A blocked notebook can still contain ordinary writable notes. Never
+    /// move a protected or hidden item out from under its protecting parent.
+    @MainActor func movableNotes(from root:String) -> [LibraryNote] {
+        guard byID[root] != nil else { return [] }
+        let templates = store.templateNotebookIDs
+        return store.visibleNotes.filter { note in
+            note.deletedAt == 0 && !note.isConflict && !note.readOnly && !note.locked &&
+            !store.isProtected(noteID:note.id) && !templates.contains(note.notebookID) &&
+            nestedUnder(note.notebookID,parent:root) && (try? store.writableNote(note.id)) != nil
+        }.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+    }
+
+    @MainActor func moveEligibleNote(_ note: LibraryNote, from root:String, to book: LibraryNotebook) throws {
+        guard movableNotes(from:root).contains(note), !book.locked, !book.readOnly,
+              store.visibleNotebooks.contains(book), book.deletedAt == 0, !nestedUnder(book.id,parent:root),
+              note.shareID == book.shareID, !store.templateNotebookIDs.contains(book.id) else { throw LibraryError.stale }
+        try store.moveNote(id:note.id,to:book.id)
+    }
+
+    func nestedUnder(_ id: String, parent: String) -> Bool {
+        var current: String? = id, seen = Set<String>()
+        while let value = current, seen.insert(value).inserted {
+            if value == parent { return true }
+            current = byID[value]?.parentID
+        }
+        return false
+    }
+}
+
+enum MobileNoteText {
+    private static let hidden = try! NSRegularExpression(pattern: #"(?is)<(script|style|head)\b[^>]*>.*?</\1\s*>"#)
+    private static let tags = try! NSRegularExpression(pattern: #"(?is)<!--.*?(?:-->|$)|</?[a-z][\w:-]*(?:[^<>\"\x27]|\"[^\"]*\"|\x27[^\x27]*\x27)*>"#)
+    private static let links = try! NSRegularExpression(pattern: #"!?(?:\[([^\]]*)\])\([^)]*\)"#)
+    private static let markdownPhoto = try! NSRegularExpression(pattern: #"!\[(?:\\.|[^\]\\])*\]\((?:\\.|[^)\\])*\)"#)
+    private static let markdownPrefix = try! NSRegularExpression(pattern: #"(?m)^\s{0,3}(?:#{1,6}\s+|[-*+]\s+|>\s?|\d+\.\s+)"#)
+    private static let entities = try! NSRegularExpression(pattern: #"&(#(?:x[\da-fA-F]+|\d+)|amp|lt|gt|quot|apos|nbsp);"#)
+    private static let entityText = ["amp": "&", "lt": "<", "gt": ">", "quot": "\"", "apos": "'", "nbsp": " "]
+
+    struct TaskRow: Identifiable, Equatable {
+        let id: Int, title: String, marker: NSRange
+        let replacement: String
+        var native: Bool { id == -1 }
+    }
+    private static let markdownTask = try! NSRegularExpression(
+        pattern: #"^(?:[ \t]*>[ \t]?)*[ \t]*(?:[-*+]|\d{1,9}[.)])[ \t]+(\[ \])(?=[ \t]|$)"#)
+    private static let fence = try! NSRegularExpression(pattern: #"^(?:[ \t]*>[ \t]?)*[ \t]*([~\x60]{3,})(.*)$"#)
+    private static let literal = try! NSRegularExpression(pattern: #"(?s)<!--.*?(?:-->|$)|(\x60+)[^\n]*?\1"#)
+
+    // Return offsets in the original UTF-16 source. Never search/replace task labels.
+    @MainActor static func pending(_ note: LibraryNote) -> [TaskRow] {
+        var rows: [TaskRow] = []
+        if note.nativeTask {
+            rows.append(TaskRow(id: -1, title: note.title.isEmpty ? "Complete to-do" : note.title,
+                                marker: NSRange(location: 0, length: 0), replacement: ""))
+        }
+        let text = note.body as NSString
+        let full = NSRange(location: 0, length: text.length)
+        guard note.body.contains("<") || (note.markupLanguage == 1 && note.body.contains("[ ]")) else { return rows }
+        func record(_ range: NSRange, _ value: String) {
+            let start = NSMaxRange(range)
+            let tail = text.substring(with: NSRange(location:start, length:min(800,text.length-start)))
+            let end = tail.range(of:#"(?i)</(?:li|p|div)>|<(?:br|ul|ol|li)\b|\r|\n"#,options:.regularExpression)?.lowerBound ?? tail.endIndex
+            let label = plain(String(tail[..<end]),markup:note.markupLanguage)
+            rows.append(TaskRow(id:range.location,title:label.isEmpty ? "Open task" : label,marker:range,replacement:value))
+        }
+        var markdownMarkers: [NSRange] = []
+        var excluded = IndexSet()
+        if note.markupLanguage == 1 {
+            var start = 0, openFence: String?
+            var listIndents: [Int] = []
+            while start < text.length {
+                let line = text.lineRange(for: NSRange(location:start,length:0))
+                defer { start = NSMaxRange(line) }
+                let value = text.substring(with: line).trimmingCharacters(in:.newlines)
+                let range = NSRange(value.startIndex...,in:value)
+                let bounds = line.location..<NSMaxRange(line)
+                let indentation = value.prefix(while: { $0 == " " || $0 == "\t" }).reduce(0) { $0 + ($1 == "\t" ? 4 : 1) }
+                if openFence == nil && !value.trimmingCharacters(in:.whitespaces).isEmpty {
+                    while let last = listIndents.last, last > indentation { listIndents.removeLast() }
+                    if indentation >= (listIndents.last ?? 0) + 4 {
+                        excluded.insert(integersIn: bounds)
+                        continue
+                    }
+                    if let prefix = value.range(of: #"^[ \t]*(?:[-*+]|\d{1,9}[.)])[ \t]+"#, options:.regularExpression) {
+                        listIndents.append(value.distance(from:value.startIndex,to:prefix.upperBound))
+                    }
+                }
+                let match = fence.firstMatch(in:value,range:range)
+                if let active = openFence {
+                    excluded.insert(integersIn: bounds)
+                    if let match, (value as NSString).substring(with:match.range(at:1)).hasPrefix(active),
+                       (value as NSString).substring(with:match.range(at:2)).trimmingCharacters(in:.whitespaces).isEmpty { openFence = nil }
+                } else if let match {
+                    openFence = (value as NSString).substring(with:match.range(at:1))
+                    excluded.insert(integersIn: bounds)
+                } else if let match = markdownTask.firstMatch(in:value,range:range) {
+                    let marker = match.range(at:1)
+                    markdownMarkers.append(NSRange(location:start+marker.location,length:marker.length))
+                }
+            }
+            for match in literal.matches(in:note.body,range:full) {
+                excluded.insert(integersIn: match.range.location..<NSMaxRange(match.range))
+            }
+        }
+        if note.body.contains("<") {
+            var hidden: [String] = [], lists: [(task:Bool, checked:String?)] = []
+            // Use the editor's explicit checkbox in preference to a class on the same list item.
+            var items: [(depth:Int, marker:NSRange?, replacement:String)] = []
+            func finishItem() {
+                if let item = items.popLast(), let marker = item.marker { record(marker,item.replacement) }
+            }
+            var cursor = 0
+            for match in NoteReferences.tokens.matches(in:note.body,range:full) {
+                let offset = match.range.location
+                if !hidden.isEmpty { excluded.insert(integersIn:cursor..<offset) }
+                cursor = NSMaxRange(match.range)
+                if excluded.contains(offset) { continue }
+                excluded.insert(integersIn:offset..<cursor)
+                let raw = text.substring(with:match.range)
+                let source = raw as NSString
+                guard let tag = NoteReferences.tag.firstMatch(in:raw,range:NSRange(location:0,length:source.length)) else { continue }
+                let name = source.substring(with:tag.range(at:2)).lowercased()
+                let closing = source.substring(with:tag.range(at:1)) == "/"
+                if NoteReferences.hidden.contains(name) || name == "head" {
+                    if closing, let i = hidden.lastIndex(of:name) { hidden.removeSubrange(i...) }
+                    else if !closing && !raw.hasSuffix("/>") { hidden.append(name) }
+                    continue
+                }
+                guard hidden.isEmpty else { continue }
+                if closing {
+                    if name == "li" && items.last?.depth == lists.count { finishItem() }
+                    if name == "ul" || name == "ol" {
+                        if items.last?.depth == lists.count { finishItem() }
+                        _ = lists.popLast()
+                    }
+                    continue
+                }
+                guard ["ul","ol","li","input"].contains(name) else { continue }
+                var attrs = [String:String](), ranges = [String:NSRange]()
+                for attr in NoteReferences.attributes.matches(in:raw,range:NSRange(location:tag.range.length,length:source.length-tag.range.length)) {
+                    let key = source.substring(with:attr.range(at:1)).lowercased()
+                    if let v = (2...4).map({attr.range(at:$0)}).first(where:{$0.location != NSNotFound}) {
+                        attrs[key] = source.substring(with:v).lowercased()
+                        ranges[key] = v
+                    } else { attrs[key] = "" }
+                }
+                let classes = Set((attrs["class"] ?? "").split(whereSeparator:\.isWhitespace))
+                if name == "ul" || name == "ol" {
+                    lists.append((classes.contains("joplin-checklist") || attrs["data-is-checklist"] == "1",attrs["data-checked"]))
+                } else if name == "li" {
+                    if items.last?.depth == lists.count { finishItem() }
+                    let flag = attrs["data-checked"] ?? lists.last?.checked
+                    let kind = attrs["data-list"]
+                    var replacement: String?
+                    if flag == "false" {
+                        replacement = ranges["data-checked"].map { source.replacingCharacters(in:$0,with:"true") } ?? source.replacingCharacters(in:NSRange(location:tag.range.length,length:0),with:" data-checked=\"true\"")
+                    } else if flag != "true", kind == "unchecked", let r = ranges["data-list"] {
+                        replacement = source.replacingCharacters(in:r,with:"checked")
+                    } else if flag != "true", kind != "checked", !classes.contains("checked"),
+                              lists.last?.task == true || classes.contains("task-list-item") || attrs["data-type"] == "taskitem" {
+                        if let r = ranges["class"] {
+                            replacement = source.replacingCharacters(in:r,with:"checked " + source.substring(with:r))
+                        } else { replacement = source.replacingCharacters(in:NSRange(location:tag.range.length,length:0),with:" class=\"checked\"") }
+                    }
+                    items.append((lists.count, replacement == nil ? nil : match.range, replacement ?? ""))
+                } else if attrs["type"] == "checkbox" {
+                    if !items.isEmpty && items.last?.depth == lists.count { items[items.count-1].marker = nil }
+                    if attrs["checked"] == nil {
+                        record(match.range,source.replacingCharacters(in:NSRange(location:tag.range.length,length:0),with:" checked"))
+                    }
+                }
+            }
+            if !hidden.isEmpty { excluded.insert(integersIn:cursor..<text.length) }
+            while !items.isEmpty { finishItem() }
+        }
+        for range in markdownMarkers where !excluded.contains(range.location) { record(range,"[x]") }
+        return rows.sorted { $0.id < $1.id }
+    }
+    @MainActor static func hasToDo(_ note: LibraryNote) -> Bool { !pending(note).isEmpty }
+
+    @MainActor static func complete(_ task: TaskRow, in note: LibraryNote, store: LibraryStore) throws {
+        guard let current = store.note(id:note.id), current.updatedAt == note.updatedAt,
+              current.body == note.body, pending(current).contains(task) else { throw LibraryError.stale }
+        guard !current.readOnly, current.deletedAt == 0 else { throw LibraryError.readOnly }
+        if task.native {
+            var row = try store.writableNote(note.id)
+            row.fields["todo_completed"] = String(LibraryStore.now())
+            try store.transaction { state in store.enqueue(row,in:&state) }
+        } else {
+            let body = (note.body as NSString).replacingCharacters(in:task.marker,with:task.replacement)
+            try store.saveNote(id:note.id,title:current.title,body:body,expectedUpdatedAt:note.updatedAt)
+        }
+    }
+
+    static func plain(_ value: String, markup: Int) -> String {
+        func replace(_ expr: NSRegularExpression, _ s: String, with replacement: String) -> String {
+            expr.stringByReplacingMatches(in: s, range: NSRange(s.startIndex..., in: s), withTemplate: replacement)
+        }
+        var text = replace(hidden, value, with: "")
+        text = replace(tags, text, with: " ")
+        if markup == 1 {
+            text = replace(markdownPrefix, replace(links, text, with: "$1"), with: "")
+            for mark in ["**", "__", "`", "~~"] { text = text.replacingOccurrences(of: mark, with: "") }
+        }
+        let raw = text as NSString
+        let decoded = NSMutableString(string: text)
+        for match in entities.matches(in: text, range: NSRange(location: 0, length: raw.length)).reversed() {
+            let key = raw.substring(with: match.range(at: 1))
+            let code = key.hasPrefix("#x") ? UInt32(key.dropFirst(2), radix: 16) : UInt32(key.dropFirst(), radix: 10)
+            if let replacement = entityText[key] ?? code.flatMap(Unicode.Scalar.init).map(String.init) {
+                decoded.replaceCharacters(in: match.range, with: replacement)
+            }
+        }
+        return (decoded as String).split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    }
+
+    static func preview(_ note: LibraryNote) -> String {
+        var source = note.body
+        if note.markupLanguage == 1 && source.contains("![") {
+            source = markdownPhoto.stringByReplacingMatches(in:source,range:NSRange(source.startIndex...,in:source),withTemplate:" ")
+        }
+        let text = plain(source, markup: note.markupLanguage)
+        if text.isEmpty && (source != note.body || note.body.range(of:"<img", options:.caseInsensitive) != nil) { return "Image attachment" }
+        return String(text.prefix(220))
+    }
+}

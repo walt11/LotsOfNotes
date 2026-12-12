@@ -1,0 +1,113 @@
+import Foundation
+
+private struct Failure: Error { let reason: String }
+private func check(_ test: Bool, _ reason: String) throws {
+  if !test { throw Failure(reason: reason) }
+}
+@main struct PortableChecks {
+  @MainActor static func main() async throws {
+    let fm = FileManager.default
+    let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? fm.removeItem(at: root) }
+    let a = try LibraryStore(directory: root.appendingPathComponent("source"))
+    let movie = LibraryStore.id(), photo = LibraryStore.id(), other = LibraryStore.id()
+    let media = "<video><source src=':/\(movie)'><img src=':/\(other)'></video>"
+      + "<source src=':/\(other)'><pre><video><source src=':/\(other)'></video></pre>"
+      + "<a data-lon-image=':/\(photo)' href=':/\(other)'>Map</a>"
+    let example = LibraryStore.newRow(1, body: media, fields: ["markup_language": "2"])
+    try check(NoteReferences.ids(example) == [movie,photo], "only visible media references")
+    let main = try a.createNotebook(title: "Trip 🚆")
+    let sub = try a.createNotebook(title: "Plans", parentID: main.id)
+    let name = "First (copy)"
+    let target = try a.createNote(notebookID: main.id, title: name, body: "## Example")
+    let note = try a.createNote(notebookID: sub.id, title: name)
+    let text = root.appendingPathComponent("test.txt")
+    try "Full resolution".write(to: text, atomically: true, encoding: .utf8)
+    let file = try a.attachFile(text, to: note.id)
+    let body =
+      "[label](:/" + target.id + "#Example) [asset](:/" + file.id + ")\n\n`[literal](:/" + target.id
+      + ")`"
+    try a.saveNote(
+      id: note.id, title: name, body: body, expectedUpdatedAt: a.note(id: note.id)!.updatedAt,
+      markupLanguage: 1)
+    try a.setMembership(noteID: note.id, notebookID: main.id, included: true)
+    try a.setTags(noteID: note.id, titles: ["travel"])
+    try a.transaction { state in
+      var open = state.items[note.id]!
+      open.fields["is_todo"] = "1"
+      open.fields["todo_due"] = "1700100000000"
+      open.fields["user_created_time"] = "1700000000000"
+      open.fields["user_updated_time"] = "1700010000000"
+      a.enqueue(open, in: &state, touch: false)
+      var done = state.items[target.id]!
+      done.fields["is_todo"] = "1"
+      done.fields["todo_completed"] = "1700200000000"
+      a.enqueue(done, in: &state)
+    }
+    let folder = root.appendingPathComponent("portable")
+    let pkg = try await PortableNotes.export(
+      a.notes, extraBooks: [main.id], to: folder, store: a, verify: { _ in },
+      markdown: { $0.body }, fetch: { _ in throw LibraryError.noLocalFile }, progress: { _ in })
+    try check(pkg.notes.count == 2 && pkg.files.count == 1 && pkg.external.isEmpty, "manifest")
+    let zip = root.appendingPathComponent("notes.zip")
+    try CollectionArchive.compress(folder, to: zip)
+    let extracted = root.appendingPathComponent("extracted")
+    let proc = Process()
+    proc.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
+    proc.arguments = ["-x", "-k", zip.path, extracted.path]
+    try proc.run()
+    proc.waitUntilExit()
+    try check(proc.terminationStatus == 0, "ZIP extraction")
+    for from in [extracted] + CommandLine.arguments.dropFirst().map({ URL(fileURLWithPath: $0) }) {
+      let m = try PortableNotes.manifest(at: from)
+      let batch = try m.prepare(from: from)
+      defer { batch.remove() }
+      let dest = root.appendingPathComponent(UUID().uuidString)
+      try LibraryStore(directory: dest).importPortable(batch)
+      let b = try LibraryStore(directory: dest)
+      try check(b.notes.count == 2 && b.notebooks.count == 3, "new library and parent")
+      guard let one = b.notes.first(where: { $0.body.contains("[label]") }),
+        let two = b.notes.first(where: { $0.id != one.id }), let mapped = batch.map[m.files[0].id],
+        let url = b.localResourceURL(id: mapped, noteID: one.id)
+      else { throw Failure(reason: "missing asset") }
+      try check(
+        one.body.contains("](:/" + two.id + "#Example)")
+          && one.body.contains("](:/" + mapped + ")"), "links")
+      try check(
+        one.notebookIDs.contains(two.notebookID) && one.notebookID != two.notebookID, "membership")
+      try check(
+        b.notebooks.first(where: { $0.id == one.notebookID })?.parentID == two.notebookID, "nesting"
+      )
+      try check(
+        b.tags.contains(where: { one.tagIDs.contains($0.id) && $0.title == "travel" }), "tag")
+      try check(try Data(contentsOf: url) == Data(contentsOf: text), "attachment bytes")
+      try check(one.nativeTask && !two.nativeTask, "task state")
+      try check(b.data.items[one.id]?.fields["todo_due"] == "1700100000000"
+        && b.data.items[two.id]?.fields["todo_completed"] == "1700200000000", "task dates")
+      try check(one.createdAt == 1700000000000
+        && b.data.items[one.id]?.fields["user_updated_time"] == "1700010000000"
+        && one.updatedAt > 1700010000000, "historical dates, fresh sync revision")
+      print(
+        "PASS: fresh library, nested notebooks, duplicate titles, membership, original file, link fragment and tag from "
+          + from.lastPathComponent)
+    }
+    if let output = ProcessInfo.processInfo.environment["LOTS_PORTABLE_OUTPUT"] {
+      try fm.copyItem(at: extracted, to: URL(fileURLWithPath: output))
+    }
+    let asset = folder.appendingPathComponent(pkg.files[0].path)
+    try "modified".write(to: asset, atomically: true, encoding: .utf8)
+    do {
+      let batch = try pkg.prepare(from: folder)
+      batch.remove()
+      throw Failure(reason: "accepted a changed file")
+    } catch is LibraryError {}
+    try fm.removeItem(at: asset)
+    try fm.createSymbolicLink(at: asset, withDestinationURL: text)
+    do {
+      let batch = try pkg.prepare(from: folder)
+      batch.remove()
+      throw Failure(reason: "accepted a symbolic link")
+    } catch is LibraryError {}
+    print("PASS: tampering and linked files rejected")
+  }
+}

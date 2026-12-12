@@ -1,0 +1,18 @@
+html[data-lots-private] #lots-app { visibility: hidden !important; }
+html[data-lots-window] body > #lots-privacy-screen {
+  display: grid !important; place-items: center; position: fixed; inset: 0; z-index: 2147483647;
+  background: var(--lots-lock-paper,#fbfcfd); color: var(--lots-lock-ink,#263245); font: 14px -apple-system, BlinkMacSystemFont, sans-serif;
+  -webkit-app-region: drag;
+}
+#lots-privacy-screen > div { max-width: min(370px, 85vw); padding: 32px; text-align: center; -webkit-app-region: no-drag; }
+#lots-privacy-screen h1 { font-size: 23px; font-weight: 650; letter-spacing: -.6px; margin: 22px 0 9px; }
+#lots-privacy-screen p { line-height: 1.5; color: var(--lots-lock-dim,#516074); }
+#lots-privacy-screen p[role=alert]:empty { display: none; }
+#lots-privacy-screen button { font: inherit; font-weight: 600; color: var(--lots-lock-action-ink,white); border: 0; padding: 8px 19px; border-radius: 7px; background: var(--lots-lock-accent,#2764ba); }
+#lots-privacy-screen button:disabled { opacity: .65; }
+.lots-privacy-keyhole { display: inline-block; position: relative; width: 26px; height: 21px; border-radius: 4px; background: var(--lots-lock-accent,#467ad1); }
+.lots-privacy-keyhole::before { content: ''; position: absolute; width: 12px; height: 12px; left: 4px; bottom: 15px; border: 3px solid var(--lots-lock-accent,#467ad1); border-bottom: 0; border-radius: 9px 9px 0 0; }
+@media(prefers-color-scheme: dark) {
+  html[data-lots-window] body > #lots-privacy-screen { background: var(--lots-lock-paper,#20242b); color: var(--lots-lock-ink,#eef2fb); }
+  #lots-privacy-screen p { color: var(--lots-lock-dim,#b7c3d4); }
+}

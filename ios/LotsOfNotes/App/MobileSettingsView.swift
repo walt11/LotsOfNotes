@@ -1,0 +1,735 @@
+import SwiftUI
+
+struct MobileSettingsView: View {
+    @EnvironmentObject private var sync: JoplinSync
+    @EnvironmentObject private var privacy: MobilePrivacy
+    @Environment(\.dismiss) private var dismiss
+    @EnvironmentObject private var store: LibraryStore
+    @AppStorage("wifiOnlyAttachments") private var wifiOnly = false
+    @AppStorage("cacheRetentionDays") private var retention = 7
+    @State private var storage = ""
+    @State private var upcoming = ""
+    @AppStorage("downloadAttachmentsOnNoteOpen") private var autoDownloads = true
+    @AppStorage("appAppearance") private var appearance = "System"
+    @AppStorage("appAccent") private var accent = "Ocean"
+    @AppStorage("editorFontSize") private var size = 16.0
+    @AppStorage("editorFontStyle") private var font = "System"
+    @AppStorage("editorLineHeight") private var spacing = 1.55
+    @AppStorage("editorLineWidth") private var lineWidth = "Full"
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Sync") {
+                    NavigationLink { RecoveryPanel() } label: {
+                        Label("Sync and recovery",systemImage:"arrow.clockwise.icloud")
+                        if store.syncIssues > 0 { Text("\(store.syncIssues)").foregroundStyle(.orange) }
+                    }
+                    NavigationLink {
+                        ServerSettingsView()
+                    } label: {
+                        Label(sync.isConnected ? "Joplin Server" : "Connect to Joplin Server", systemImage: "arrow.triangle.2.circlepath")
+                    }
+                }
+                if sync.isConnected {
+                    Section("Sharing") {
+                        NavigationLink { InvitationsView() } label: { Label("Notebook invitations", systemImage: "envelope") }
+                    }
+                }
+                Section {
+                    Toggle("Download when opening a note", isOn: $autoDownloads)
+                    Toggle("Wi-Fi only for attachments",isOn:$wifiOnly)
+                    Stepper("Keep for \(retention) days",value:$retention,in:1...90)
+                    Button("Show next files due for verification") {
+                        let files = store.cacheSchedule()
+                        upcoming = files.isEmpty ? "No eligible downloads" :
+                          files.prefix(5).map { $0.name + " · " + $0.date.formatted() }.joined(separator:"\n")
+                    }
+                    if !upcoming.isEmpty { Text(upcoming).font(.caption) }
+                    Button("Check storage and clean expired files") {
+                        upcoming = ""
+                        Task {
+                            let count = await store.offloadUnusedAttachments(verify:sync.canRedownload)
+                            let files = (try? FileManager.default.contentsOfDirectory(at:store.resourceDirectory,includingPropertiesForKeys:[.fileSizeKey])) ?? []
+                            let bytes = files.reduce(0) { $0 + ((try? $1.resourceValues(forKeys:[.fileSizeKey]).fileSize) ?? 0) }
+                            storage = "\(count) removed · " + ByteCountFormatter.string(fromByteCount:Int64(bytes),countStyle:.file)
+                        }
+                    }
+                    if !storage.isEmpty { Text(storage) }
+                    if let last = UserDefaults.standard.object(forKey:"lastAttachmentCacheSweep") as? Date { Text("Last automatic check " + last.formatted()).font(.caption) }
+                } header: { Text("Attachments") } footer: {
+                    Text(autoDownloads ? "Opening a note downloads its attachments for offline use. Synced files can be offloaded after the retention period." : "Tap a file to download it. Synced files can be offloaded after the retention period.")
+                }
+                Section("Appearance") {
+                    Picker("Theme", selection: $appearance) { ForEach(["System","Light","Dark"], id: \.self) { Text($0) } }
+                    Picker("Accent", selection: $accent) {
+                        ForEach(["Ocean","Forest","Plum","Amber"], id: \.self) { name in
+                            Label { Text(name) } icon: { Image(systemName: "circle.fill").foregroundStyle(mobileAccent(name)) }.tag(name)
+                        }
+                    }
+                }
+                Section("Home Screen") {
+                    NavigationLink("Capture") { CapturePreferences() }
+                    NavigationLink("Widgets") { WidgetPrivacySettings() }
+                }
+                Section("Writing") {
+                    Picker("Font", selection: $font) { ForEach(["System","Serif","Monospaced"], id: \.self) { Text($0) } }
+                    Stepper("Text size · \(Int(size)) pt", value: $size, in: 12...30)
+                    Picker("Line spacing", selection: $spacing) {
+                        Text("Compact").tag(1.3); Text("Regular").tag(1.55); Text("Relaxed").tag(1.85)
+                    }
+                    Picker("Line width", selection: $lineWidth) { Text("Full").tag("Full"); Text("Comfortable").tag("Comfortable") }
+                }
+                Section {
+                    Toggle("Require device authentication", isOn: Binding(get: {privacy.appLockEnabled}, set: { choice in
+                        Task { await privacy.setAppLock(choice) }
+                    })).disabled(privacy.authenticating)
+                    if privacy.appLockEnabled {
+                        Button("Lock now", systemImage: "lock.fill") { dismiss(); privacy.relock() }
+                    }
+                    if !privacy.message.isEmpty { Text(privacy.message).foregroundStyle(.secondary) }
+                } header: { Text("Privacy") } footer: {
+                    Text("Unlock with Face ID, Touch ID, or your device passcode when you return to the app.")
+                }
+            }
+            .navigationTitle("Settings")
+            .onChange(of: retention) { _,_ in upcoming = "" }
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+        }
+    }
+}
+
+private struct ServerSettingsView: View {
+    @EnvironmentObject private var sync: JoplinSync
+    @State private var masterPassword = ""
+    @State private var renewSession = false
+    @State private var address = ""
+    @State private var email = ""
+    @State private var password = ""
+    @State private var working = false
+    @State private var message = ""
+
+    var body: some View {
+        Form {
+            if sync.isConnected {
+                Section("Account") {
+                    NavigationLink("Sync and recovery") { RecoveryPanel() }
+                    LabeledContent("Server", value: sync.serverURL)
+                    LabeledContent("Email", value: sync.email)
+                    Button("Sign in again") {
+                        address = sync.serverURL
+                        email = sync.email
+                        renewSession = true
+                    }
+                }
+            }
+            if !sync.isConnected || renewSession {
+                Section("Compatibility") {
+                    Text("Use HTTPS. If the server omits version headers, this device compares the server copy before and after each update. Avoid editing the same note simultaneously on two devices.")
+                    Text("Personal sync supports native Joplin encryption keys. Use Joplin for legacy keys and encrypted shares. Note history stays on this device.")
+                }
+                Section("Server account") {
+                    TextField("Server address", text: $address).textContentType(.URL).keyboardType(.URL)
+                        .textInputAutocapitalization(.never).autocorrectionDisabled()
+                    TextField("Email", text: $email).textContentType(.username).keyboardType(.emailAddress)
+                        .textInputAutocapitalization(.never).autocorrectionDisabled()
+                    SecureField("Password", text: $password).textContentType(.password)
+                    Button("Connect") {
+                        run {
+                            try await sync.connect(serverURL: address.trimmingCharacters(in: .whitespacesAndNewlines),
+                                                   email: email.trimmingCharacters(in: .whitespacesAndNewlines),
+                                                   password: password)
+                            password = ""
+                            renewSession = false
+                        }
+                    }.disabled(working || address.isEmpty || email.isEmpty || password.isEmpty)
+                }
+            }
+            if sync.encryptionEnabled {
+                Section("End-to-end encryption") {
+                    if sync.requiresEncryptionPassword {
+                        SecureField("Joplin master password", text: $masterPassword).textContentType(.password)
+                        Button("Unlock encrypted sync") {
+                            run {
+                                let secret = masterPassword
+                                masterPassword = ""
+                                try await sync.unlockEncryption(password: secret)
+                            }
+                        }.disabled(masterPassword.isEmpty || working)
+                    } else {
+                        Button("Lock encryption keys") { sync.lockEncryption() }
+                    }
+                }
+            }
+            Section {
+                if sync.isConnected {
+                    Button("Sync now", systemImage: "arrow.triangle.2.circlepath") { run { try await sync.sync() } }
+                        .disabled(working || sync.isSyncing)
+                }
+                if working || sync.isSyncing { ProgressView() }
+                Text(sync.recoverySummary).foregroundStyle(.secondary)
+                if !message.isEmpty {
+                    Text(message).foregroundStyle(.red).accessibilityLabel("Account error. " + message)
+                } else if let reason = sync.lastError, !sync.isSyncing && reason != sync.recoverySummary {
+                    Text(reason).foregroundStyle(.red).accessibilityLabel("Sync error. " + reason)
+                }
+            } footer: {
+                Text("Notes are saved on this device. A connected account checks for changes while the app is open.")
+            }
+        }
+        .navigationTitle("Sync settings").navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func run(_ operation: @escaping @MainActor () async throws -> Void) {
+        working = true; message = ""
+        Task { @MainActor in
+            defer { working = false }
+            do { try await operation() } catch {
+                if sync.lastError != error.localizedDescription { message = error.localizedDescription }
+            }
+        }
+    }
+}
+
+struct InvitationsView: View {
+    @EnvironmentObject private var sync: JoplinSync
+    @State private var working = false
+    @State private var message = ""
+    var body: some View {
+        List {
+            if !message.isEmpty { Text(message).foregroundStyle(.red) }
+            if working { ProgressView() }
+            if !working && sync.invitations.filter({$0.status == 0}).isEmpty && message.isEmpty {
+                ContentUnavailableView("No pending invitations", systemImage: "envelope.open")
+            }
+            ForEach(sync.invitations.filter { $0.status == 0 }) { invitation in
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(invitation.notebookTitle).font(.headline)
+                    LabeledContent("From", value: invitation.sender)
+                    LabeledContent("To", value: sync.email.isEmpty ? "Signed-in account" : sync.email)
+                    LabeledContent("Access", value: invitation.access.label)
+                    Text("Includes subnotebooks, attachments and future changes.").font(.footnote).foregroundStyle(.secondary)
+                    if invitation.encrypted {
+                        Label("Accept this invitation in Joplin to unlock its encrypted contents.", systemImage:"lock")
+                            .font(.footnote)
+                    }
+                    HStack {
+                        Button("Accept") { perform { try await sync.respond(invitation: invitation, accept: true) } }
+                            .disabled(invitation.encrypted || invitation.access == .unavailable)
+                        Button("Decline", role: .destructive) { perform { try await sync.respond(invitation: invitation, accept: false) } }
+                    }.buttonStyle(.bordered).disabled(working)
+                }
+            }
+        }.navigationTitle("Invitations").task { await reload() }.refreshable { await reload() }
+    }
+    private func reload() async {
+        working = true; message = ""
+        defer { working = false }
+        do { try await sync.refreshInvitations() } catch { message = error.localizedDescription }
+    }
+    private func perform(_ action: @escaping @MainActor () async throws -> Void) {
+        working = true; message = ""
+        Task { @MainActor in
+            do { try await action(); await reload() } catch { message = error.localizedDescription; working = false }
+        }
+    }
+}
+
+struct NotebookSharingView: View {
+    let notebookID: String
+    @EnvironmentObject private var sync: JoplinSync
+    @EnvironmentObject private var privacy: MobilePrivacy
+    @Environment(\.dismiss) private var dismiss
+    @State private var email = ""
+    @State private var canWrite = true
+    @State private var working = false
+    @State private var message = ""
+    @State private var showSettings = false
+    @EnvironmentObject private var store: LibraryStore
+    @State private var members: [JoplinMember] = []
+    @State private var removal: JoplinMember?
+    @State private var reviewed: [String:String]? = nil
+    @State private var stopRequested = false
+
+    private var notebook: LibraryNotebook? { store.notebooks.first { $0.id == notebookID } }
+    private var ownsShare: Bool { sync.ownedShares[notebookID] != nil }
+    private var recipient: String { email.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var grantingEdit: Bool { sync.canSetSharePermissions ? canWrite : true }
+    private var accessLabel: String {
+        guard let options = sync.sharePermissionOptions else { return "Server default · may allow editing" }
+        return options ? (canWrite ? "Can edit" : "Can view") : "Can edit · set by server"
+    }
+    private func notebookPath(_ id: String, in books: [String:LibraryNotebook]) -> String {
+        var names = [String](), seen = Set<String>(), key: String? = id
+        while let next = key, seen.insert(next).inserted, let book = books[next] {
+            names.append(book.title.isEmpty ? "Untitled" : book.title)
+            key = book.parentID
+        }
+        return names.reversed().joined(separator:" › ")
+    }
+
+    @ViewBuilder private var invitationForm: some View {
+        let index = Dictionary(uniqueKeysWithValues: store.visibleNotebooks.map { ($0.id,$0) })
+        let path = notebookPath(notebookID, in:index)
+        Section("Invite to notebook") {
+            Label(path, systemImage: "book.closed").font(.headline)
+            TextField("Recipient’s Joplin email", text: $email)
+                .keyboardType(.emailAddress).textInputAutocapitalization(.never).autocorrectionDisabled()
+            if sync.canSetSharePermissions {
+                Picker("Access", selection: $canWrite) { Text("Can edit").tag(true); Text("Can view").tag(false) }
+            } else {
+                LabeledContent("Access", value: accessLabel)
+            }
+            Button("Review notebook contents") {
+                do { reviewed = try store.invitationContents(notebookID); message = "" }
+                catch { reviewed = nil; message = error.localizedDescription }
+            }.disabled(recipient.isEmpty)
+        }.disabled(working)
+        if let contents = reviewed {
+            Section("Review invitation") {
+                LabeledContent("Notebook", value: path)
+                LabeledContent("To", value: recipient)
+                LabeledContent("Access", value: accessLabel)
+                DisclosureGroup("Included items (\(contents.count))") {
+                    ForEach(contents.keys.sorted { (contents[$0] ?? "") < (contents[$1] ?? "") }, id: \.self) { key in
+                        if store.data.items[key]?.type == 2 {
+                            Label(notebookPath(key, in:index), systemImage: "book.closed")
+                        } else {
+                            Text(contents[key] ?? "")
+                        }
+                    }
+                }
+                Text("Recipients also see future changes to this notebook, its subnotebooks and attachments.")
+                    .font(.footnote).foregroundStyle(.secondary)
+                Button("Send invitation") { send(contents) }.disabled(working || recipient.isEmpty)
+            }
+        }
+    }
+
+    private func send(_ expected: [String:String]) {
+        let address = recipient, edit = grantingEdit, role = accessLabel
+        perform {
+            try await sync.invite(notebookID: notebookID, email: address, canWrite: edit) {
+                guard privacy.allows(notebookID: notebookID), recipient == address, accessLabel == role,
+                      reviewed == expected, try store.invitationContents(notebookID) == expected else {
+                    reviewed = nil
+                    throw JoplinFault.message("Invitation details changed. Review this notebook again.")
+                }
+            }
+            reviewed = nil
+            email = ""
+            members = try await sync.members(notebookID: notebookID)
+            message = "Invitation sent."
+        }
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                if !privacy.allows(notebookID: notebookID) {
+                    Label("Unlock this notebook to share it.", systemImage: "lock")
+                } else if !sync.isConnected {
+                    Button("Connect to Joplin Server") { showSettings = true }
+                } else if sync.encryptionEnabled {
+                    Label("Manage encrypted notebook invitations in Joplin.", systemImage: "lock.shield")
+                } else if let notebook, !notebook.shareID.isEmpty && !ownsShare {
+                    Label("The owner manages access to this shared notebook.", systemImage: "person.2")
+                } else if notebook?.readOnly == false {
+                    invitationForm
+                    if ownsShare {
+                        Section("People with access") {
+                            if notebook?.shareID.isEmpty == true {
+                                Text("This notebook is still shared on the server. Retry Stop sharing to finish syncing every item before removing access.").foregroundStyle(.secondary)
+                            }
+                            if members.isEmpty { Text("No recipients").foregroundStyle(.secondary) }
+                            ForEach(members) { member in
+                                HStack {
+                                    VStack(alignment: .leading) {
+                                        Text(member.email)
+                                        Text((member.status == 0 ? "Invited · " : "") + member.access.label)
+                                            .font(.caption).foregroundStyle(.secondary)
+                                    }
+                                    Spacer()
+                                    Menu {
+                                        if sync.canSetSharePermissions && (member.access == .edit || member.access == .view) {
+                                            Button(member.canWrite ? "Change to view only" : "Allow editing") {
+                                                perform {
+                                                    try await sync.setMember(id: member.id, notebookID: notebookID, canWrite: !member.canWrite)
+                                                    members = try await sync.members(notebookID: notebookID)
+                                                }
+                                            }
+                                        }
+                                        Button("Remove access", role: .destructive) { removal = member }
+                                    } label: { Image(systemName: "ellipsis.circle") }
+                                    .accessibilityLabel("Manage access for " + member.email)
+                                }
+                            }
+                            Button("Stop sharing notebook", role: .destructive) { stopRequested = true }
+                        }.disabled(working)
+                    }
+                }
+                if working { ProgressView() }
+                if !message.isEmpty { Text(message) }
+            }
+            .navigationTitle("Share notebook").navigationBarTitleDisplayMode(.inline)
+            .onChange(of: email) { _,_ in reviewed = nil }
+            .onChange(of: accessLabel) { _,_ in reviewed = nil }
+            .onChange(of: store.isUnlocked) { _,_ in reviewed = nil }
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+            .navigationDestination(isPresented: $showSettings) { ServerSettingsView() }
+            .task(id: sync.isConnected) {
+                guard sync.isConnected, privacy.allows(notebookID: notebookID) else { return }
+                do {
+                    try await sync.refreshInvitations()
+                    if ownsShare { members = try await sync.members(notebookID: notebookID) }
+                } catch { message = error.localizedDescription }
+            }
+            .confirmationDialog("Remove this person’s access?", isPresented: Binding(get: { removal != nil }, set: { if !$0 { removal = nil } }), presenting: removal) { member in
+                Button("Remove " + member.email, role: .destructive) {
+                    perform {
+                        try await sync.removeMember(id: member.id, notebookID: notebookID)
+                        members = try await sync.members(notebookID: notebookID)
+                    }
+                }
+            }
+            .confirmationDialog("Stop sharing with everyone?", isPresented: $stopRequested) {
+                Button("Stop sharing", role: .destructive) {
+                    perform { try await sync.stopSharing(notebookID: notebookID); members = []; message = "Sharing stopped." }
+                }
+            }
+        }
+    }
+
+    private func perform(_ action: @escaping @MainActor () async throws -> Void) {
+        working = true
+        message = ""
+        Task { @MainActor in
+            defer { working = false }
+            do { try await action() } catch { message = error.localizedDescription }
+        }
+    }
+}
+
+
+private struct CapturePreferences: View {
+    @EnvironmentObject private var store: LibraryStore
+    @AppStorage("capture.quickBook") private var quick = ""
+    @AppStorage("capture.shareBook") private var share = ""
+    @AppStorage("capture.waiting") private var waiting = 0
+    @AppStorage("capture.retry") private var retry = 0
+    @State private var entries: [InboxCapture] = []
+    @State private var inboxError: String?
+
+    private func reloadInbox() {
+        entries = []
+        inboxError = nil
+        guard waiting > 0, !store.applicationLocked else { return }
+        do { entries = try SharedCaptureInbox.pending() }
+        catch { inboxError = error.localizedDescription }
+    }
+
+    var body: some View {
+        Form {
+            Section {
+                destinations("Widgets and shortcuts",selection:$quick,defaultName:"Current space default")
+                destinations("Share extension",selection:$share,defaultName:"Personal › Inbox")
+            } footer: {
+                Text("Only private, writable notebooks are available. If a chosen notebook becomes unavailable, select a new one before retrying.")
+            }
+            if waiting > 0 {
+                Section("Shared items · \(waiting) waiting") {
+                    ForEach(entries) { item in
+                        VStack(alignment:.leading,spacing:4) {
+                            if store.hasImportedCapture(item.noteID) {
+                                Label("Already saved",systemImage:"checkmark.circle")
+                                Text("Retry to finish removing this item from the inbox. The saved note stays in place.")
+                                    .font(.footnote).foregroundStyle(.secondary)
+                            } else {
+                                Label(item.title.isEmpty ? "Shared note" : item.title,systemImage:"square.and.arrow.down").lineLimit(2)
+                            }
+                            Text(item.createdAt.formatted(date:.abbreviated,time:.shortened))
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    if let inboxError { Text(inboxError).font(.footnote).foregroundStyle(.secondary) }
+                    Button(waiting == 1 ? "Retry import" : "Retry all") { retry += 1 }
+                }
+            }
+            Section {
+                ForEach(store.spaces) { space in
+                    SpaceCapturePreference(space:space)
+                }
+            } header: { Text("Default per space") }
+              footer: { Text("In an open private notebook, new captures use that notebook. Elsewhere they use the default for this space.") }
+        }.navigationTitle("Capture")
+            .onChange(of:waiting,initial:true) { _,_ in reloadInbox() }
+            .onChange(of:retry) { _,_ in reloadInbox() }
+    }
+    private func destinations(_ title:String, selection:Binding<String>,defaultName:String) -> some View {
+        let books = store.captureBooks()
+        return Picker(title,selection:selection) {
+            Text(defaultName).tag("")
+            if !selection.wrappedValue.isEmpty && !books.contains(where:{ $0.id == selection.wrappedValue }) {
+                Text("Unavailable notebook").tag(selection.wrappedValue)
+            }
+            ForEach(books) { book in
+                let path = try? store.captureDestination(in:book.spaceID ?? "personal",preferred:book.id)
+                Text(path?.title ?? book.title).tag(book.id)
+            }
+        }.pickerStyle(.navigationLink)
+    }
+}
+
+private struct SpaceCapturePreference: View {
+    let space: LibrarySpace
+    @EnvironmentObject private var store: LibraryStore
+    @AppStorage private var bookID: String
+    init(space: LibrarySpace) {
+        self.space = space
+        _bookID = AppStorage(wrappedValue:"","capture.space." + space.id)
+    }
+    var body: some View {
+        let books = store.captureBooks(in:space.id)
+        Picker(space.title, selection:$bookID) {
+            Text("Automatic Inbox").tag("")
+            if !bookID.isEmpty && !books.contains(where:{ $0.id == bookID }) { Text("Unavailable notebook").tag(bookID) }
+            ForEach(books) { book in Text(book.title).tag(book.id) }
+        }.pickerStyle(.navigationLink)
+    }
+}
+
+struct RecoveryPanel: View {
+    @EnvironmentObject var store: LibraryStore
+    @EnvironmentObject var sync: JoplinSync
+    @EnvironmentObject private var privacy: MobilePrivacy
+    @State private var errorText = ""
+    @State private var saved = ""
+    @State private var retrying = false
+    @EnvironmentObject private var routes: MobileRouteInbox
+    @State private var mergeRequest: ConflictMergeRequest?
+    private struct ConflictMergeRequest {
+        let draft: LibraryNote
+        let current: LibraryNote
+    }
+
+    private var conflicts: [LibraryNote] { store.visibleNotes.filter { $0.isConflict && $0.deletedAt == 0 } }
+
+    var body: some View {
+        let pending = Set(store.data.pending.values.map(\.item.id))
+        List {
+            Section("Synchronization") {
+                Label(sync.recoverySummary, systemImage: sync.isSyncing ? "arrow.triangle.2.circlepath" :
+                      (sync.lastError == nil ? "icloud" : "exclamationmark.icloud")).font(.headline)
+                if let reason = sync.lastError, !sync.isSyncing && reason != sync.recoverySummary {
+                    Text(reason).font(.callout).textSelection(.enabled)
+                }
+                Text("\(store.waitingCount) waiting · \(store.syncIssues) local " +
+                     (store.syncIssues == 1 ? "conflict" : "conflicts")).font(.subheadline)
+                if let date = sync.lastSuccessfulSync {
+                    Text("Last complete sync " + date.formatted()).font(.caption).foregroundStyle(.secondary)
+                } else if sync.isConnected {
+                    Text("No complete sync recorded this session.").font(.caption).foregroundStyle(.secondary)
+                }
+                if let notice = sync.compatibilityNotice { Text(notice).font(.footnote).foregroundStyle(.secondary) }
+                if !sync.isConnected || sync.requiresEncryptionPassword {
+                    NavigationLink(sync.isConnected ? "Unlock encrypted sync" : "Connect to Joplin Server") { ServerSettingsView() }
+                } else {
+                    Button(sync.lastError == nil ? "Sync now" : "Retry sync") {
+                        retrying = true
+                        Task {
+                            defer { retrying = false }
+                            do { try await sync.sync() } catch {
+                                if sync.lastError != error.localizedDescription { errorText = error.localizedDescription }
+                            }
+                        }
+                    }.disabled(retrying || sync.isSyncing)
+                }
+                if !errorText.isEmpty { Text(errorText).foregroundStyle(.red) }
+                if !saved.isEmpty { Text(saved).foregroundStyle(.secondary) }
+            }
+            if !sync.pausedItems.isEmpty {
+                Section("Paused changes") {
+                    ForEach(sync.pausedItems.keys.sorted(),id:\.self) { id in
+                        if let title = store.note(id:id)?.title ?? store.visibleNotebooks.first(where:{ $0.id == id })?.title {
+                            VStack(alignment:.leading,spacing:4) {
+                                Text(title.isEmpty ? "Untitled" : title).font(.headline)
+                                Text(sync.pausedItems[id] ?? "Retry sync").font(.footnote).foregroundStyle(.secondary)
+                            }
+                        } else { Text("An item needs attention. Check access and retry sync.").font(.footnote) }
+                    }
+                }
+            }
+            if !conflicts.isEmpty || store.syncIssues > 0 {
+                Section("Conflicts and failed edits") {
+                    if store.syncIssues > conflicts.count {
+                        Text("Some drafts are protected or unavailable. Unlock them to compare versions.")
+                        if store.hasProtectedItems && !store.isUnlocked {
+                            Button("Unlock protected items") { Task { _ = await privacy.unlock() } }
+                        }
+                    }
+                    Text("Changes show how each draft differs from the current version. Reviewing leaves both unchanged.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                    ForEach(conflicts) { note in
+                        DisclosureGroup(note.title.isEmpty ? "Untitled draft" : note.title) {
+                            ConflictReview(note:note)
+                            resolutionActions(note)
+                        }
+                    }
+                }
+            }
+            let queued = store.visibleNotes.filter { pending.contains($0.id) }
+            if !queued.isEmpty {
+                Section("Waiting to upload") {
+                    ForEach(queued) { note in Label(note.title.isEmpty ? "Untitled" : note.title,systemImage:"doc.text") }
+                }
+            }
+        }.navigationTitle("Sync and recovery").navigationBarTitleDisplayMode(.inline)
+        .alert("Merge into a new note?",
+               isPresented:Binding(get:{ mergeRequest != nil },set:{ if !$0 { mergeRequest = nil } }),
+               presenting:mergeRequest) { request in
+            Button("Create merged note") {
+                do {
+                    let merged = try store.mergeConflict(request.draft,current:request.current)
+                    errorText = ""
+                    saved = "The merged copy is saved on this device."
+                    open(merged.id)
+                } catch { errorText = error.localizedDescription }
+            }
+            Button("Cancel",role:.cancel) {}
+        } message: { _ in
+            Text("The new note will include both versions and their attachments. The current version stays unchanged. The local draft moves to Trash only after the server confirms the merged copy and files.")
+        }
+    }
+
+    private func open(_ id: String) {
+        guard let link = LibraryAppLink(.note,id:id),link.destination(in:store) != nil else {
+            errorText = "This note is no longer available."
+            return
+        }
+        routes.receive(link.url)
+    }
+
+    @ViewBuilder private func resolutionActions(_ note:LibraryNote) -> some View {
+        if let mergedID = store.mergedConflictCopyID(note.id) {
+            Text("Waiting for the server to confirm the merged copy and files. Both versions are still available.").font(.footnote).foregroundStyle(.secondary)
+            Button { open(mergedID) } label: { Label("Open merged note",systemImage:"doc.text") }.buttonStyle(.bordered)
+        } else {
+            Text("Keep both saves the draft as a separate note. The current note stays unchanged.")
+                .font(.footnote).foregroundStyle(.secondary)
+            Button {
+                do {
+                    guard store.note(id:note.id) == note else { throw LibraryError.stale }
+                    try store.moveNote(id:note.id,to:note.notebookID)
+                    errorText = ""
+                    saved = "The recovered copy is saved locally and queued for sync."
+                } catch { errorText = error.localizedDescription }
+            } label: { Label("Keep both as separate notes",systemImage:"doc.on.doc") }
+                .buttonStyle(.borderedProminent)
+            if let currentID = store.data.items[note.id]?.fields["conflict_original_id"],
+               let current = store.note(id:currentID),
+               store.canMergeConflict(note,current:current) {
+                Button {
+                    mergeRequest = ConflictMergeRequest(draft:note,current:current)
+                } label: { Label("Merge into a new note…",systemImage:"doc.badge.plus") }
+                    .buttonStyle(.bordered)
+            }
+        }
+    }
+
+}
+
+private struct ConflictReview: View {
+    let note: LibraryNote
+    @EnvironmentObject private var store: LibraryStore
+    @Environment(\.horizontalSizeClass) private var width
+    @Environment(\.dynamicTypeSize) private var size
+    @State private var selection = 0
+    private var current: LibraryNote? {
+        guard let id = store.data.items[note.id]?.fields["conflict_original_id"],
+              let row = store.note(id:id), row.deletedAt == 0, store.canRead(noteID:id) else { return nil }
+        return row
+    }
+
+    var body: some View {
+        let current = self.current
+        let before = current.map(paragraphs) ?? []
+        let local = paragraphs(note)
+        let diff = ConflictComparison(current:current == nil ? local : before,local:local)
+        let sideBySide = width == .regular && !size.isAccessibilitySize
+        let layout = sideBySide ? AnyLayout(HStackLayout(alignment:.top,spacing:12)) : AnyLayout(VStackLayout(alignment:.leading,spacing:12))
+        let index = min(selection,max(diff.changes.count - 1,0))
+        let active = diff.changes.isEmpty ? nil : diff.changes[index]
+        VStack(alignment:.leading,spacing:12) {
+            if let current {
+                if note.title != current.title { Label("Title changed", systemImage:"textformat") }
+                if let active {
+                    VStack(alignment:.leading,spacing:4) {
+                        Text("Text change \(index + 1) of \(diff.changes.count)").font(.caption.weight(.medium))
+                        Text(active.location).font(.subheadline.bold())
+                        Text(active.local.map { local[$0] } ?? active.current.map { before[$0] } ?? "")
+                            .textSelection(.enabled)
+                    }.accessibilityElement(children:.combine)
+                    if diff.changes.count > 1 {
+                        Button("Next change", systemImage:"arrow.forward") {
+                            selection = (index + 1) % diff.changes.count
+                        }.buttonStyle(.bordered)
+                    }
+                } else { Text("No paragraph changes").font(.footnote).foregroundStyle(.secondary) }
+            } else {
+                Text("The current version is unavailable, locked or in Trash.").font(.footnote).foregroundStyle(.secondary)
+            }
+            layout {
+                if let current { version(current, caption:"Current version", text:before, edits:diff.current, active:active) }
+                version(note, caption:"Local draft", text:local, edits:diff.local, active:active)
+            }
+            attachmentList(current)
+        }.padding(.vertical,6)
+    }
+
+    private func paragraphs(_ note:LibraryNote) -> [String] {
+        let source = note.body.replacingOccurrences(of:#"(?i)</(?:p|div|li|h[1-6]|tr)>|<br\s*/?>"#,with:"\n",options:.regularExpression)
+        // Strip markup before splitting to avoid showing attributes from wrapped tags.
+        let delimiter = "\u{2028}"
+        let marked = source.replacingOccurrences(of:"\n",with:"\u{e000}")
+        return MobileNoteText.plain(marked,markup:note.markupLanguage)
+            .replacingOccurrences(of:"\u{e000}",with:delimiter)
+            .components(separatedBy:delimiter)
+            .map { $0.trimmingCharacters(in:.whitespacesAndNewlines) }.filter { !$0.isEmpty }
+    }
+
+    @ViewBuilder private func attachmentList(_ other: LibraryNote?) -> some View {
+        let local = store.data.items[note.id].map { store.resourceIDs(in:$0) } ?? []
+        let before = other.flatMap { store.data.items[$0.id] }.map { store.resourceIDs(in:$0) } ?? []
+        let ids = local.union(before).filter { store.data.items[$0]?.type != 1 }
+        if !ids.isEmpty {
+            Text("Attachments").font(.subheadline.bold())
+            ForEach(ids.sorted(),id:\.self) { id in
+                let noteID = local.contains(id) ? note.id : (other?.id ?? note.id)
+                let item = store.resource(id:id,noteID:noteID)
+                let state = other == nil ? "Local draft" : !before.contains(id) ? "Added" : !local.contains(id) ? "Removed" : "Both"
+                Label(state + " · " + (item?.title ?? "Attachment unavailable"), systemImage:"paperclip")
+                    .font(.footnote)
+            }
+        }
+    }
+
+    private func version(_ note: LibraryNote, caption: String, text: [String],
+                         edits: [Int:ConflictComparison.Change], active: ConflictComparison.Change?) -> some View {
+        VStack(alignment:.leading,spacing:6) {
+            Text(caption).font(.headline)
+            Text(note.title.isEmpty ? "Untitled" : note.title).font(.subheadline.weight(.semibold))
+            Text(Date(timeIntervalSince1970:Double(note.updatedAt)/1000).formatted(date:.abbreviated,time:.shortened)).font(.caption).foregroundStyle(.secondary)
+            if text.isEmpty { Text("No text").foregroundStyle(.secondary) }
+            ForEach(text.indices,id:\.self) { i in
+                if let edit = edits[i] {
+                    Text(edit.location).font(.caption.bold()).foregroundStyle(.tint)
+                }
+                Text(text[i]).textSelection(.enabled)
+                    .padding(.leading,edits[i] != nil ? 7 : 0)
+                    .overlay(alignment:.leading) { if edits[i] != nil { Rectangle().fill(.tint).frame(width:2) } }
+                    .background(active != nil && active == edits[i] ? Color.accentColor.opacity(0.14) : Color.clear)
+            }
+        }.padding(12).frame(maxWidth:.infinity,alignment:.leading)
+            .background(Color.secondary.opacity(0.08),in:RoundedRectangle(cornerRadius:12))
+    }
+}

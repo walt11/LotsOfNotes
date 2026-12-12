@@ -1,0 +1,55 @@
+#lots-app .la-overlay {
+  display:grid; place-items:center; position:absolute; inset:0; z-index:40;
+  background:color-mix(in srgb, #18334b 20%, transparent);
+  -webkit-backdrop-filter:blur(4px); backdrop-filter:blur(4px);
+}
+#lots-app .la-sheet {
+  width:min(436px,calc(100% - 32px)); max-height:85%; overflow:auto; padding:22px;
+  background:var(--paper); color:var(--ink); border:1px solid var(--rule); border-radius:14px;
+  box-shadow:0 16px 64px #152a3d33; user-select:text; line-height:1.45;
+}
+#lots-app .la-head {display:flex; align-items:center; justify-content:space-between; margin-bottom:18px;}
+#lots-app .la-head h2 {margin:0; font:650 20px/1.3 -apple-system,sans-serif; letter-spacing:-.5px;color:var(--ink);}
+#lots-app .la-close {font:400 20px/1 -apple-system,sans-serif; width:27px;height:27px;border-radius:50%;background:var(--hover);color:var(--dim);padding:0;}
+#lots-app .la-form {display:grid; gap:13px;}
+#lots-app .la-field {display:flex;flex-direction:column;gap:4px;font-weight:570;font-size:12px;color:var(--dim);}
+#lots-app .la-field input, #lots-app .la-sheet select {
+  box-sizing:border-box; width:100%; border:1px solid var(--rule); border-radius:7px; padding:7px 9px;
+  background:var(--paper);color:var(--ink);font:400 14px/1.45 -apple-system,sans-serif;
+}
+#lots-app .la-field input:focus-visible {border-color:var(--accent);}
+#lots-app .la-primary, #lots-app .la-secondary, #lots-app .la-link {
+  width:fit-content; margin:3px 5px 3px 0; padding:6px 13px; border-radius:6px; font:550 13px/1.4 -apple-system,sans-serif;
+}
+#lots-app .la-primary {background:var(--accent);color:var(--action-ink,var(--paper));}
+#lots-app .la-secondary {background:var(--hover);color:var(--ink);}
+#lots-app .la-link {color:var(--accent);background:transparent;padding-inline:5px;}
+#lots-app .la-danger {color:light-dark(#aa3024,#ff9d90);}
+#lots-app .la-sheet h3 {color:var(--ink);margin:0;font:620 15px/1.4 -apple-system,sans-serif;}
+#lots-app .la-copy, #lots-app .la-busy, #lots-app .la-message {
+  font:400 13px/1.55 -apple-system,sans-serif; color:var(--dim); white-space:pre-wrap; overflow-wrap:anywhere;
+}
+#lots-app .la-message:not(:empty), #lots-app .la-busy:not([hidden]) {margin:12px 0 0;}
+#lots-app .la-message.la-error {color:light-dark(#aa3024,#ff9d90);}
+#lots-app .la-segment {margin-block:15px;border-top:1px solid var(--rule);padding-top:15px;}
+#lots-app .la-row {display:flex;align-items:center;gap:7px;padding:10px 0;border-bottom:1px solid var(--rule);}
+#lots-app .la-identity {min-width:0;flex:1;overflow-wrap:anywhere;}
+#lots-app .la-identity strong, #lots-app .la-identity small {display:block;}
+#lots-app .la-identity small {color:var(--dim);}
+#lots-app .la-row select {width:auto;font-size:12px;}
+#lots-app .la-summary {padding:12px 14px;background:var(--active);border-radius:9px;color:var(--ink);font-size:13px;font-weight:560;overflow-wrap:anywhere;}
+#lots-app .la-invitation {padding-block:13px;border-bottom:1px solid var(--rule);overflow-wrap:anywhere;}
+#lots-app .la-invitation .la-copy {margin:4px 0 8px;}
+#lots-app .la-tree {max-height:160px;overflow:auto;font-size:13px;}
+#lots-app .la-tree summary {cursor:pointer;font-weight:560;}
+#lots-app .la-tree p {margin:4px 0 4px 12px;}
+#lots-app .ln-comparison .ln-change-label {display:block;font-size:12px;font-weight:640;}
+#lots-app .ln-comparison .ln-active-change {outline:2px solid var(--accent);outline-offset:1px;}
+#lots-app .ln-comparison .ln-review-files {grid-column:1/-1;max-height:132px;border:1px solid var(--rule);border-radius:7px;padding:9px 13px;overflow:auto;}
+#lots-app .ln-comparison .ln-review-files ul {list-style:none;margin:5px 0 0;padding:0;}
+#lots-app .ln-comparison .ln-review-files li {font-size:13px;overflow-wrap:anywhere;padding:3px 0;}
+#lots-app .ln-change-nav {display:flex;align-items:center;gap:12px;flex-wrap:wrap;font-size:13px;}
+#lots-app .ln-change-nav [role=status] {flex:1;min-width:130px;}
+#lots-app .ln-sync-info {display:grid;gap:6px;overflow-wrap:anywhere;margin:12px 0;}
+#lots-app .ln-sync-info small {font-size:12px;color:var(--dim);}
+#lots-app .ln-sync-info p {margin:0;}

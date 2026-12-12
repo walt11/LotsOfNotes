@@ -1,0 +1,114 @@
+"""Check signed release assets and optionally emit a machine-readable build manifest."""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import plistlib
+import re
+import struct
+import subprocess
+
+from build_mac import APP_VERSION, APP_BUILD, BUNDLE_ID, EXPECTED_HEADER, VERSION
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def check_app(app, identifier, version, build, desktop=False):
+    location = app / 'Contents' if desktop else app
+    info = plistlib.loads((location / 'Info.plist').read_bytes())
+    expected = {'CFBundleIdentifier': identifier, 'CFBundleShortVersionString': version,
+                'CFBundleVersion': build}
+    for key, value in expected.items():
+        if info.get(key) != value:
+            raise ValueError(f'{app.name} has an unexpected {key}. Expected {value}.')
+    subprocess.run(['/usr/bin/codesign', '--verify', '--deep', '--strict', app], check=True)
+    return info
+
+
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def desktop_assets():
+    app = ROOT / 'dist/LotsOfNotes.app'
+    info = check_app(app, BUNDLE_ID, APP_VERSION, APP_BUILD, desktop=True)
+    paths = [p for p in (ROOT / 'app').rglob('*') if p.is_file() and not p.name.startswith('.')]
+    paths.extend((ROOT / 'scripts/runtime').glob('*.js'))
+    hashes = {}
+    with (app / 'Contents/Resources/app.asar').open('rb') as archive:
+        tag, size, _, length = struct.unpack('<4I', archive.read(16))
+        header = archive.read(length)
+        if tag != 4 or sha(header) != info['ElectronAsarIntegrity']['Resources/app.asar']['hash']:
+            raise ValueError('The packaged resource index does not match the signed bundle.')
+        entries = json.loads(header)['files']['lots']
+        for path in sorted(paths):
+            entry = entries
+            relative = path.relative_to(ROOT / 'app') if path.is_relative_to(ROOT / 'app') else Path(path.name)
+            for part in relative.parts:
+                entry = entry['files'][part]
+            archive.seek(8 + size + int(entry['offset']))
+            packaged = archive.read(entry['size'])
+            if packaged != path.read_bytes() or sha(packaged) != entry['integrity']['hash']:
+                raise ValueError(f'Packaged asset differs from source: {relative}')
+            hashes[str(path.relative_to(ROOT))] = sha(packaged)
+    return {'version': APP_VERSION, 'build': APP_BUILD, 'joplin': VERSION,
+            'upstreamHeaderSHA256': EXPECTED_HEADER, 'assets': hashes}
+
+
+def mobile_assets(app):
+    project = (ROOT / 'ios/project.yml').read_text()
+    def setting(key):
+        match = re.search(r'^\s*' + key + r':\s*"([^"]+)"', project, re.M)
+        if not match:
+            raise ValueError(f'Missing iOS setting {key}')
+        return match.group(1)
+    version, build = setting('MARKETING_VERSION'), setting('CURRENT_PROJECT_VERSION')
+    identifier = 'net.lotsofnotes.ios'
+    check_app(app, identifier, version, build)
+    for name, suffix in [('NotesShare', 'share'), ('NotesWidget', 'widget')]:
+        check_app(app / 'PlugIns' / (name + '.appex'), identifier + '.' + suffix, version, build)
+    paths = [ROOT / 'app' / name for name in re.findall(
+        r'^\s*- path: \.\./app/([\w.-]+\.(?:js|css))\s*$', project, re.M)]
+    paths.extend(p for p in (ROOT / 'ios/LotsOfNotes/Editor').rglob('*')
+                 if p.suffix in ('.html', '.css', '.js'))
+    expected = {p.name for p in paths}
+    shipped = {p.name for p in app.iterdir() if p.suffix in ('.html', '.css', '.js')}
+    if len(paths) != len(expected) or expected != shipped:
+        raise ValueError(f'Unexpected or missing mobile files: {sorted(expected ^ shipped)}')
+    hashes = {}
+    for path in sorted(paths):
+        packaged = (app / path.name).read_bytes()
+        if packaged != path.read_bytes():
+            raise ValueError(f'Mobile asset differs from source: {path.name}')
+        hashes[str(path.relative_to(ROOT))] = sha(packaged)
+    covers = ROOT / 'app/covers'
+    designs = {path.name for path in covers.glob('*.png')}
+    if not designs or designs != {path.name for path in (app / 'covers').glob('*.png')}:
+        raise ValueError('Unexpected or missing iOS notebook covers.')
+    for name in sorted(designs):
+        path = covers / name
+        packaged = (app / 'covers' / name).read_bytes()
+        if packaged != path.read_bytes():
+            raise ValueError(f'Mobile cover differs from source: {name}')
+        hashes[str(path.relative_to(ROOT))] = sha(packaged)
+    return {'version': version, 'build': build, 'assets': hashes}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--ios-app', type=Path, help='Also verify a signed iOS release app and both extensions.')
+    parser.add_argument('--manifest', type=Path, help='Create a JSON file of verified versions and asset hashes.')
+    args = parser.parse_args()
+    release = {'macOS': desktop_assets()}
+    if args.ios_app:
+        release['iOS'] = mobile_assets(args.ios_app)
+    for platform, data in release.items():
+        print(f"Verified {platform} build {data['build']}, local signatures and {len(data['assets'])} packaged files.")
+    if args.manifest:
+        with args.manifest.open('x') as output:
+            json.dump(release, output, sort_keys=True, indent=2)
+            output.write('\n')
+
+
+if __name__ == '__main__':
+    main()

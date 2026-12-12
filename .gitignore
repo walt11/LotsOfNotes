@@ -1,0 +1,28 @@
+# Local macOS and iOS builds
+/.build/
+/dist/
+DerivedData/
+*.xcarchive/
+*.ipa
+
+# Personal signing configuration and credentials
+*.local.xcconfig
+*.mobileprovision
+*.p12
+*.p8
+.env
+.env.local
+
+# Local Xcode and Finder state
+xcuserdata/
+*.xcuserstate
+.DS_Store
+
+# Python and Node dependencies and caches
+__pycache__/
+*.py[cod]
+node_modules/
+
+# Local test previews
+/tests/.local-preview.cjs
+/tests/.quick-preview.cjs

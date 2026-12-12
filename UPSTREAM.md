@@ -1,0 +1,17 @@
+# Upstream components
+
+The build uses the user's installed Apple Silicon edition of Joplin Desktop 3.7.24. Joplin is copyright Laurent Cozic and contributors. Its repository defaults to AGPL-3.0-or-later, with component-specific licenses and separate terms for logos and icons. The local assembly retains the upstream libraries and packaged notices. The source kit contains the custom interface, integration changes, tests, and build instructions. It requires a separately obtained copy of Joplin Desktop.
+
+- [Joplin source and component license notice](https://github.com/laurent22/joplin/blob/dev/LICENSE)
+- [Joplin Desktop 3.7.24 source](https://github.com/laurent22/joplin/tree/v3.7.24)
+- [GNU Affero General Public License, version 3](https://www.gnu.org/licenses/agpl-3.0.html)
+
+The Lots of Notes logo and notebook covers were created for this project. The compact Mac toolbar symbols are provided by AppKit and rendered for use in this macOS client. UpNote is a design reference. Its code, icon, and artwork are not part of the build.
+
+## Updating the desktop runtime
+
+1. Start with a separate copy of the project and an unmodified Apple Silicon Joplin release. Keep the last verified build and an offline backup of the closed profile. Confirm the upstream signature and release provenance before adopting a new version.
+2. Review the runtime changes, including database migrations, resource handling, encryption and sync defaults. Inspect each patch in `scripts/build_mac.py` and the three renderer hooks against the new source. Update the pinned version and expected ASAR header digest only after that review. Keep the checks that reject an unexpected header or ambiguous patch.
+3. Build the candidate with `python3 scripts/build_mac.py --joplin /path/to/Joplin.app`. Use the existing development identity. Preserve the previous working version until the candidate passes testing.
+4. Run the two-profile Joplin tests, portable round trips and packaged fresh and upgrade scenarios against disposable data. Validate encrypted attachment and note exchanges in both directions. Before migrating personal notes, exercise a disposable server behind the intended proxy with a second client editing the same note.
+5. Run `python3 scripts/verify_bundle.py --manifest release.json`. For a paired release, include `--ios-app` followed by the path to the signed iPhone app. The verifier checks the signatures and compares packaged interface files with source. The manifest records versions and SHA-256 hashes, without signing identities or account details.

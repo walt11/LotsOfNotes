@@ -1,0 +1,251 @@
+// From repository root: osascript -l JavaScript ios/Tests/EditorWebKitChecks.js
+// Use native WebKit on macOS for the phone's shared JS, DOM and editing history.
+ObjC.import('AppKit');
+ObjC.import('WebKit');
+ObjC.import('Foundation');
+
+function run() {
+    const app = $.NSApplication.sharedApplication;
+    const view = $.WebView.alloc.initWithFrame($.NSMakeRect(0,0,390,720));
+    const win = $.NSWindow.alloc.initWithContentRectStyleMaskBackingDefer($.NSMakeRect(0,0,390,720),1,2,false);
+    win.setContentView(view);
+    const execute = code => ObjC.unwrap(view.stringByEvaluatingJavaScriptFromString(code));
+    const tick = () => $.NSRunLoop.currentRunLoop.runUntilDate($.NSDate.dateWithTimeIntervalSinceNow(.03));
+    view.mainFrame.loadHTMLStringBaseURL('<!doctype html><main id="lots-app"></main>',$());
+    const start = Date.now();
+    while (execute('!!document.getElementById("lots-app")') !== 'true' && Date.now()-start < 3000) tick();
+    for (const file of ['app/editor.css','app/attachments.css','app/table-editor.css','ios/LotsOfNotes/Editor/PhoneWriter.css']) {
+        const text = ObjC.unwrap($.NSString.stringWithContentsOfFileEncodingError(file,$.NSUTF8StringEncoding,null));
+        execute('(()=>{const style=document.createElement("style");style.textContent='+JSON.stringify(text)+';document.head.append(style);})()');
+    }
+    execute(`window.events=[]; window.webkit={messageHandlers:{lotsWriter:{postMessage(message){
+        window.events.push(message);
+        return Promise.resolve(null);
+    }}}};`);
+    const files = ['ios/LotsOfNotes/Editor/Vendor/marked.min.js','ios/LotsOfNotes/Editor/Vendor/katex.min.js',
+        'app/markdown.js','tests/section-markdown-browser.js','app/popovers.js','app/inspector.js','app/formula.js','app/attachments.js','app/table-editor.js','app/editor.js',
+        'ios/LotsOfNotes/Editor/PhoneWriter.js','tests/attachment-tail-browser.js','tests/code-block-browser.js','tests/text-color-browser.js','tests/editor-protection-browser.js',
+        'tests/editor-undo-browser.js','tests/visual-writer-browser.js'];
+    for (const file of files) {
+        const source = $.NSString.stringWithContentsOfFileEncodingError(file,$.NSUTF8StringEncoding,null);
+        if (!source) throw Error('File unavailable: '+file);
+        execute(ObjC.unwrap(source));
+    }
+    execute(`(async()=>{
+        const assert=(v,message)=>{if(!v)throw Error(message)};
+        const id='1'.repeat(32), markup='## A field note\\n\\n**Bold** $x^2$.\\n\\n- [x] Done\\n\\n|A|B|\\n|-|-|\\n|X|Y|';
+        phoneWriter.open({id,title:'Field note',body:markup,markupLanguage:1,readOnly:false,generation:'check'});
+        await new Promise(done=>setTimeout(done,10));
+        const rich=document.querySelector('.lon-rich'),title=document.querySelector('.lon-title');
+        assert(rich.isContentEditable && rich.querySelector('h2')?.textContent==='A field note' &&
+            rich.querySelector('strong') && rich.querySelector('math') && rich.querySelector('table') && rich.querySelector('input[type=checkbox]'),
+            'Phone Markdown render or writable state');
+        const tools = document.querySelector('.lon-tools');
+        const buttons = Array.from(tools.querySelectorAll('button'), b=>b.dataset.writerAction);
+        assert(buttons.slice(0,4).join(',')==='bullets,numbers,checklist,attach','List and attachment grouping');
+        assert(tools.querySelector('.lon-attach').getBoundingClientRect().right <= 320,'Paperclip must fit without scrolling');
+        for (const action of ['undo','redo']) {
+            const icon = tools.querySelector('[data-writer-action="'+action+'"] svg');
+            assert(icon?.getBoundingClientRect().width===20 && icon.querySelector('path').getTotalLength()>35 &&
+                getComputedStyle(icon).stroke!=='none' && icon.parentElement.getBoundingClientRect().right<=innerWidth,
+                'Invisible or clipped '+action+' icon');
+        }
+        const footer = document.querySelector('.lon-foot');
+        assert(!footer.offsetHeight && !footer.querySelector('.lon-aa,.lon-words') && tools.offsetHeight>0,'Remove idle status row');
+        phoneWriter.status('Could not save');
+        assert(footer.offsetHeight>0 && footer.textContent.includes('Could not save'),'Save warnings must remain visible');
+        phoneWriter.status('');
+        assert(!footer.offsetHeight,'Warning row did not collapse');
+        const clip = tools.querySelector('.lon-attach svg');
+        assert(clip?.getBoundingClientRect().width===20 && clip.querySelector('path').getTotalLength()>45 &&
+            getComputedStyle(clip).stroke!=='none','Paperclip must have a visible stroke');
+        tools.querySelector('.lon-attach').click();
+        assert(events.at(-1).name==='attach','Paperclip must open Insert');
+        title.value='Renamed';title.dispatchEvent(new Event('input'));
+        assert(events.at(-1).payload.body===markup && events.at(-1).payload.markupLanguage===1,'Title changed the original');
+        for(const [action,expected] of [['undo','Field note'],['redo','Renamed']]) {
+            const control=tools.querySelector('[data-writer-action="'+action+'"]');
+            assert(control && !control.disabled && control.getBoundingClientRect().width>0,'Missing phone '+action);
+            control.click();
+            const saved=events.filter(event=>event.name==='change').at(-1);
+            assert(saved.noteID===id && saved.generation==='check' && saved.payload.title===expected &&
+                saved.payload.markupLanguage===1 && saved.payload.body===markup,'Phone '+action+' failed to save title');
+        }
+        rich.focus();const range=document.createRange();range.selectNodeContents(rich);range.collapse(false);
+        getSelection().removeAllRanges();getSelection().addRange(range);document.execCommand('insertText',false,'Extra text.');
+        const write=events.at(-1);
+        assert(write.noteID===id && write.generation==='check' && write.payload.markupLanguage===2 && write.payload.body.includes('Extra text.'),'First rich body write');
+        tools.querySelector('[data-writer-action="undo"]').click();
+        assert(events.at(-1).payload.markupLanguage===1 && events.at(-1).payload.body===markup &&
+            !rich.textContent.includes('Extra text.') && rich.querySelector('math'), 'Mobile Markdown undo');
+        tools.querySelector('[data-writer-action="redo"]').click();
+        assert(events.at(-1).payload.markupLanguage===2 && events.at(-1).payload.body===write.payload.body,
+            'Mobile Markdown redo');
+        assert(phoneWriter.outline().length===1 && phoneWriter.exportHTML().includes('Extra text.'),'Outline or export');
+        await phoneWriter.flush();
+        for (const body of ['<ul class="joplin-checklist"><li>Keep</li><li><br></li></ul>',
+                          '<p><input type="checkbox">Keep</p><p><input type="checkbox" checked>z</p>']) {
+            const note={id,title:'Delete task',body,markupLanguage:2,readOnly:false,generation:'deletion'};
+            phoneWriter.open(note);
+            rich.focus();
+            const task=rich.querySelectorAll('li')[1];
+            if (task.textContent) {
+                getSelection().setPosition(task.lastChild,1);
+                document.execCommand('delete');
+            } else {
+                getSelection().setPosition(task,1);
+                const deletion=new InputEvent('beforeinput',{inputType:'deleteContentBackward',cancelable:true,bubbles:true});
+                rich.dispatchEvent(deletion);
+                assert(deletion.defaultPrevented,'Blank task delete was not handled');
+            }
+            assert(rich.querySelectorAll('input').length===1 && rich.lastElementChild.matches('p,div'),'Visible marker after deletion');
+            document.execCommand('insertText',false,'Outside');
+            await phoneWriter.flush();
+            const saved=events.filter(m=>m.name==='change').at(-1);
+            assert(saved.generation==='deletion' && saved.payload.body.includes('Outside'),'Task delete did not reach the native save bridge');
+            phoneWriter.open({...note,body:saved.payload.body});
+            assert(rich.querySelectorAll('input').length===1 && rich.querySelector('li').textContent==='Keep' &&
+                rich.lastElementChild.textContent==='Outside','Marker returned after reopening the note');
+        }
+        for (const kind of ['note','notebook']) {
+            const url='lotsofnotes://'+kind+'/'+'b'.repeat(32);
+            const cleanNote={id,title:'App links',body:'<p>Start </p>',markupLanguage:2,readOnly:false,generation:'links'};
+            phoneWriter.open(cleanNote);
+            rich.focus();getSelection().setPosition(rich.firstChild,1);
+            const paste=new Event('paste',{bubbles:true,cancelable:true});
+            Object.defineProperty(paste,'clipboardData',{value:{getData:type=>type==='text/plain'?url:''}});
+            rich.dispatchEvent(paste);
+            await phoneWriter.flush();
+            const saved = events.filter(m=>m.name==='change').at(-1).payload.body;
+            assert(saved.includes('href="'+url+'"'),'App link not saved as a link');
+            phoneWriter.open({...cleanNote,body:saved});
+            const a=rich.querySelector('[data-lon-href]');
+            assert(a && a.dataset.lonHref===url,'App link did not survive reopening');
+            a.click();
+            assert(events.at(-1).name==='external' && events.at(-1).payload.url===url,'Tap must pass the app link to the native router');
+            phoneWriter.open({...cleanNote,body:'<p><a href="'+url+'?bad=1">bad</a></p>'});
+            assert(!rich.querySelector('[data-lon-href]'),'Unexpected app URL arguments accepted');
+        }
+        phoneWriter.open({id,title:'Formatting',body:'<p>Select these words</p>',markupLanguage:2,readOnly:false,generation:'format'});
+        const selected=document.createRange();
+        selected.setStart(rich.firstChild.firstChild,7);selected.setEnd(rich.firstChild.firstChild,12);
+        rich.focus();getSelection().removeAllRanges();getSelection().addRange(selected);
+        assert(buttons.includes('ink') && buttons.indexOf('ink')===buttons.indexOf('highlight')+1,'Adjacent text and highlight colors');
+        const menuButton=kind=>tools.querySelector('[data-writer-action="'+kind+'"]');
+        async function toggle(kind) {
+            const button=menuButton(kind);
+            button.scrollIntoView({inline:'nearest'});
+            button.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true,cancelable:true,pointerType:'touch'}));
+            button.click();
+            await new Promise(done=>setTimeout(done,40));
+        }
+        await toggle('more');
+        const more=document.querySelector('.lon-format-menu[data-kind="more"]');
+        assert(more?.offsetHeight && !more.querySelector('[data-writer-action="ink"]'),'More menu contents');
+        assert(document.activeElement===rich && getSelection().toString()==='these','More stole focus or lost selection');
+        await toggle('more');
+        await toggle('ink');
+        const ink=document.querySelector('.lon-format-menu[data-kind="ink"]');
+        assert(ink?.offsetHeight && document.activeElement===rich,'Color menu stole focus');
+        ink.querySelector('[data-color="#c6504b"]').click();
+        const painted=rich.querySelector('font,[style*="color"]');
+        assert(painted?.textContent==='these' && phoneWriter.exportHTML().includes('color'),'Color did not apply to the selected words');
+        await toggle('ink');
+        const reset=document.querySelector('.lon-palette [data-color="inherit"]');
+        assert(reset?.textContent==='Default','Missing Default text color');
+        reset.click();
+        assert(!phoneWriter.exportHTML().includes('198, 80, 75') && rich.textContent==='Select these words','Default left the red text color');
+        // The offscreen macOS WebView does not service animation frames.
+        const oldFrame=window.requestAnimationFrame, oldCancel=window.cancelAnimationFrame;
+        window.requestAnimationFrame=fn=>setTimeout(fn,10);
+        window.cancelAnimationFrame=id=>clearTimeout(id);
+        const splitNote={id,body:'<p>Resize this note</p>',title:'Split view',markupLanguage:2,readOnly:false,trackPosition:true,generation:'wide'};
+        phoneWriter.open(splitNote);
+        rich.focus();getSelection().collapse(rich.querySelector('p').firstChild,7);
+        document.dispatchEvent(new Event('selectionchange'));
+        await new Promise(r=>setTimeout(r,50));
+        const position=events.filter(e=>e.name==='position' && e.generation==='wide').pop()?.payload;
+        assert(position && position.offset===7 && !JSON.stringify(position).includes('Resize'),'Missing or unsafe caret bookmark');
+        phoneWriter.open({...splitNote,position,generation:'narrow'});
+        await new Promise(r=>setTimeout(r,50));
+        assert(getSelection().focusNode===rich.querySelector('p').firstChild && getSelection().focusOffset===7,'Caret lost when remounting');
+        phoneWriter.open({...splitNote,position,anchor:'inside',generation:'link',body:'<details><summary>A</summary><div><details><summary>B</summary><div><h2 id="inside">Heading</h2></div></details></div></details>'});
+        await new Promise(r=>setTimeout(r,50));
+        assert(rich.querySelectorAll('details[open]').length===2,'Cross-note heading link did not override stored cursor position');
+        window.requestAnimationFrame=oldFrame;window.cancelAnimationFrame=oldCancel;
+        const insertNote={id,title:'Picker',body:'<p>Plan 🎯 • Budget</p>',markupLanguage:2,readOnly:false,generation:'picker'};
+        phoneWriter.open(insertNote);
+        assert(phoneWriter.info().words===2 && phoneWriter.info().outline.length===0,'Phone details must match Mac word segmentation');
+        const textNode=rich.querySelector('p').firstChild;
+        rich.focus();getSelection().setBaseAndExtent(textNode,0,textNode,4);
+        const attach=tools.querySelector('.lon-attach');
+        assert(attach.getAttribute('aria-haspopup')==='dialog','Missing Insert dialog announcement');
+        attach.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true,cancelable:true,pointerType:'touch'}));
+        attach.click();
+        assert(events.at(-1).name==='attach' && events.at(-1).generation==='picker','Insert request lost its note');
+        rich.blur();getSelection().removeAllRanges();
+        phoneWriter.restoreInsertion('another-note');
+        assert(!getSelection().rangeCount,'An older picker changed the current selection');
+        phoneWriter.restoreInsertion('picker');
+        assert(getSelection().toString()==='Plan','Cancelling Insert lost the text selection');
+        phoneWriter.open({...insertNote,generation:'trash',readOnly:true,readOnlyLabel:'Trash',readOnlyReason:'Restore this note.'});
+        phoneWriter.restoreInsertion('picker');
+        assert(!tools.offsetHeight && !rich.isContentEditable &&
+            !!document.querySelector('[aria-label="Trash. Restore this note."]'),'Trash did not show a reason or hid the wrong controls');
+        // The native bridge may send independent warnings and replies out of order.
+        const native=window.webkit.messageHandlers.lotsWriter;
+        const post=native.postMessage;
+        const writes=[];
+        native.postMessage=msg=>msg.name==='change' ? new Promise((ok,fail)=>writes.push({ok,fail,msg})) : post(msg);
+        const sample={id,body:'<p>Field test</p>',title:'Before',markupLanguage:2,readOnly:false,generation:'saves'};
+        phoneWriter.open(sample);
+        const editTitle=value=>{title.value=value;title.dispatchEvent(new Event('input',{bubbles:true}));return writes.at(-1)};
+        const first=editTitle('Fail');
+        first.fail(new Error('First write rejected'));
+        let failed=false;
+        try { await phoneWriter.flush() } catch { failed=true }
+        assert(failed && footer.textContent.includes('First write rejected') && footer.offsetHeight>0,'Missing inline save warning');
+        phoneWriter.status('File unavailable');
+        const delayed=editTitle('Second');
+        const current=editTitle('Third');
+        assert(current.msg.payload.revision>delayed.msg.payload.revision && current.msg.noteID===id,'Each save needs an ordered revision');
+        current.ok(null);await Promise.resolve();
+        delayed.fail(new Error('Older rejection'));
+        await phoneWriter.flush();
+        assert(footer.querySelector('.lon-status:not(.lon-save-status)').textContent==='File unavailable' &&
+            !footer.querySelector('.lon-save-status').textContent,'Recovered save erased a file warning or kept a stale error');
+        phoneWriter.status('');
+        assert(!footer.offsetHeight,'Successful retry left an idle warning strip');
+        const olderSuccess=editTitle('Fourth'), newestError=editTitle('Fifth');
+        newestError.fail(new Error('Newest rejection'));await Promise.resolve();olderSuccess.ok(null);
+        try { await phoneWriter.flush() } catch {}
+        assert(footer.querySelector('.lon-save-status').textContent==='Newest rejection','Out-of-order success cleared a newer warning');
+        const oldNote=editTitle('Sixth');
+        phoneWriter.open({...sample,id:'c'.repeat(32),generation:'different'});
+        oldNote.fail(new Error('Other note'));await Promise.resolve();
+        await phoneWriter.flush();
+        assert(!footer.offsetHeight,'Save warnings leaked across notes');
+        native.postMessage=post;
+        phoneWriter.preferences({size:44,leading:1.3,font:'System',accent:'#864A92'});
+        assert(getComputedStyle(rich).fontSize==='44px' && document.documentElement.style.getPropertyValue('--accent')==='#864A92',
+            'Writer ignored Dynamic Type or accent');
+        phoneWriter.preferences({size:16,leading:1.55,font:'System',accent:'#1462AE'});
+        phoneWriter.clear();
+        // Detached fixture editors use their own public synthetic notes.
+        window.LotsPrivacy={canAccessNote:()=>true};
+        await runVisualWriterRegression();
+        await runTextColorRegression(true);
+        await runTextColorRegression(false);
+        await runEditorProtectionRegression();
+        await runEditorUndoRegression(true);
+        await runSectionMarkdownRegression();
+        await runAttachmentTailBrowserRegression();
+        await runCodeBlockBrowserRegression(false);
+        window.testResult='PASS: contrast, narrow toolbars, title sizing, read-only state, table scrolling, undo and redo, iPad caret, clipboard and drop, media, source backup, locked conversions, nested headings, default color, list grouping, compact toolbar, paperclip action, warning visibility, app links, collapsible section layout, Markdown export, phone Markdown/rich editing, formulas, tables, checkbox deletion and reopen, title-only integrity, bridge save and flush, outline/export, file and code exits.';
+    })().catch(error=>window.testResult='FAIL: '+String(error.message||error)+' '+String(error.stack||''));`);
+    const until = Date.now()+10000;
+    while (!execute('window.testResult||""') && Date.now()<until) tick();
+    const result = execute('window.testResult||""');
+    if (!result?.startsWith('PASS:')) throw Error(result || 'WebKit test timed out');
+    return result;
+}

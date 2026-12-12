@@ -1,0 +1,959 @@
+// Standalone integration checks. Compile with -D JOPLIN_PROTOCOL_CHECKS and the
+// Sync sources. URLProtocol intercepts every request; no real server is used.
+#if JOPLIN_PROTOCOL_CHECKS
+  import Foundation
+
+  private func require(_ value: @autoclosure () -> Bool, _ error: String) throws {
+    if !value() { throw JoplinFault.message("Fixture failed: " + error) }
+  }
+  private let noteID = String(repeating: "a", count: 32)
+  private let folderID = String(repeating: "b", count: 32)
+  private let resourceID = String(repeating: "c", count: 32)
+  private let otherID = String(repeating: "d", count: 32)
+  private let token = "fixture-only"
+  private final class ProtocolFixture: URLProtocol {
+    static var content: [String: Data] = [:], requests: [(String, String)] = []
+    static var encrypted = false, permission = 1, invited = false, revoked = false,
+      accepted = false, expired = false
+    private static let lock = NSRecursiveLock()
+    static var bulkIDs = [String](), race: [String: Data] = [:], guardedWrites = 0
+    static var noValidator = false, weakValidator = false, dateOnly = false
+    static var nextDelta = [String](), incomingWrite = 0
+    static var afterNextRead: [String: Data] = [:], dropNextWrite = Set<String>()
+    static var failNextConfig = false
+    static var loseNextRevocation = false
+    static var offlineBinary = false
+    static var failNextItem = Set<String>()
+    static var requestFlags = [(method:String,cellular:Bool,expensive:Bool)]()
+    static var publicToken: String?, roleChanged = false, stoppedSharing = false
+    static var cryptoInfo: [String: Any]?, encryptedNoteID: String?
+    static var lastInvitation: [String: Any] = [:]
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+    override func startLoading() {
+      Self.lock.lock()
+      defer { Self.lock.unlock() }
+      let r = request
+      let url = r.url!
+      let method = r.httpMethod!
+      let route = url.path
+      Self.requests.append((method, route))
+      func send(_ code: Int, _ payload: Data, _ headers: [String: String] = [:]) {
+        let response = HTTPURLResponse(
+          url: url, statusCode: code, httpVersion: "HTTP/1.1", headerFields: headers)!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: payload)
+        client?.urlProtocolDidFinishLoading(self)
+      }
+      func json(_ code: Int, _ object: Any) {
+        send(code, try! JSONSerialization.data(withJSONObject: object))
+      }
+      guard url.host == "sync.example.test", route.hasPrefix("/base/api/") else {
+        json(500, [:])
+        return
+      }
+      let api = String(route.dropFirst("/base/api/".count))
+      if api == "sessions" {
+        json(200, ["id": token, "user_id": "user1"])
+        return
+      }
+      guard r.value(forHTTPHeaderField: "X-API-AUTH") == token else {
+        json(401, [:])
+        return
+      }
+      if api == "users/user1" {
+        json(200, ["id": "user1", "can_use_share_permissions": Self.permission])
+        return
+      }
+      if api == "shares" && method == "GET" {
+        var owned =
+          [["type": 3, "folder_id": folderID, "id": "share-A", "user": ["id": "user1"]]]
+          as [[String: Any]]
+        if Self.stoppedSharing { owned = [] }
+        if let id = Self.publicToken { owned.append(["id": id, "type": 1, "note_id": noteID]) }
+        json(200, ["items": owned])
+        return
+      }
+      if api == "shares" && method == "POST" {
+        let payload =
+          (try? JSONSerialization.jsonObject(with: readBody(r)) as? [String: Any]) ?? [:]
+        guard payload["note_id"] as? String == noteID else {
+          json(400, [:])
+          return
+        }
+        Self.publicToken = "open-share"
+        json(200, ["id": "open-share"])
+        return
+      }
+      if api == "shares/open-share" && method == "DELETE" {
+        Self.publicToken = nil
+        json(200, [:])
+        return
+      }
+      if api == "shares/share-A" && method == "DELETE" {
+        Self.stoppedSharing = true
+        if Self.loseNextRevocation {
+          Self.loseNextRevocation = false
+          json(503, [:])
+          return
+        }
+        json(200, [:])
+        return
+      }
+      if api == "share_users/member" && method == "PATCH" {
+        let payload =
+          (try? JSONSerialization.jsonObject(with: readBody(r)) as? [String: Any]) ?? [:]
+        Self.roleChanged = payload["can_write"] as? Int == 1
+        json(200, [:])
+        return
+      }
+      if api == "share_users" && method == "GET" {
+        let entry: [String: Any] = [
+          "id": "inv-1", "master_key": "null", "status": Self.accepted ? 1 : 0, "can_read": 1,
+          "can_write": Self.incomingWrite,
+          "share": ["id": "incoming", "user": ["id": "user2", "email": "sender@example.test"]],
+        ]
+        json(200, ["items": [entry]])
+        return
+      }
+      if api == "share_users/inv-1" && method == "PATCH" {
+        Self.accepted = true
+        json(200, [:])
+        return
+      }
+      if api == "shares/share-A/users" && method == "POST" {
+        Self.invited = true
+        Self.lastInvitation =
+          (try? JSONSerialization.jsonObject(with: readBody(r)) as? [String: Any]) ?? [:]
+        json(200, ["id": "member"])
+        return
+      }
+      if api == "shares/share-A/users" && method == "GET" {
+        json(
+          200,
+          [
+            "items": Self.revoked
+              ? []
+              : [
+                [
+                  "id": "member", "status": 0, "can_write": 0,
+                  "user": ["email": "guest@example.test"],
+                ]
+              ]
+          ])
+        return
+      }
+      if api == "share_users/member" && method == "DELETE" {
+        Self.revoked = true
+        json(200, [:])
+        return
+      }
+      if api == "items/root:/info.json:/content" {
+        if Self.failNextConfig {
+          Self.failNextConfig = false
+          json(503, [:])
+          return
+        }
+        json(
+          200,
+          Self.cryptoInfo ?? [
+            "version": 3, "e2ee": ["value": Self.encrypted], "appMinVersion": "3.7.0",
+          ])
+        return
+      }
+      if api == "items/root:/:/delta" {
+        let cursor = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first?
+          .value
+        if !Self.nextDelta.isEmpty {
+          json(200, ["items": [], "cursor": Self.nextDelta.removeFirst(), "has_more": true])
+          return
+        }
+        if Self.expired && cursor != nil {
+          Self.expired = false
+          json(400, ["code": "resyncRequired"])
+          return
+        }
+        if cursor == nil {
+          json(
+            200,
+            [
+              "items": [
+                ["item_name": folderID + ".md", "type": 1],
+                ["item_name": ".resource/" + resourceID, "type": 1],
+              ], "cursor": "first", "has_more": true,
+            ])
+          return
+        }
+        if cursor == "first" {
+          var events: [[String: Any]] = [
+            ["item_name": resourceID + ".md", "type": 1],
+            ["item_name": (Self.encryptedNoteID ?? noteID) + ".md", "type": 2],
+            ["item_name": otherID + ".md", "type": 3],
+          ]
+          events += Self.bulkIDs.map { ["item_name": $0 + ".md", "type": 1] }
+          json(200, ["items": events, "cursor": "end", "has_more": false])
+          return
+        }
+        json(200, ["items": [], "cursor": "end", "has_more": false])
+        return
+      }
+      guard api.hasPrefix("items/root:/"), api.contains(":") else {
+        json(404, [:])
+        return
+      }
+      let name = String(api.dropFirst("items/root:/".count).split(separator: ":")[0])
+      if name.hasPrefix(".resource/") {
+        Self.requestFlags.append((method, r.allowsCellularAccess, r.allowsExpensiveNetworkAccess))
+        if Self.offlineBinary && method == "PUT" {
+          client?.urlProtocol(self, didFailWithError: URLError(.dataNotAllowed))
+          return
+        }
+      }
+      func tag(_ data: Data) -> String { "\"" + data.base64EncodedString() + "\"" }
+      if method == "GET", let raw = Self.content[name] {
+        let etag = (Self.weakValidator ? "W/" : "") + tag(raw)
+        if let next = Self.afterNextRead.removeValue(forKey: name) { Self.content[name] = next }
+        let headers = Self.dateOnly ? ["Last-Modified": "Thu, 01 Jan 2026 00:00:01 GMT"] : ["ETag": etag]
+        send(200, raw, Self.noValidator ? [:] : headers)
+        return
+      }
+      if method == "DELETE" {
+        Self.content.removeValue(forKey: name)
+        json(200, [:])
+        return
+      }
+      if method == "PUT" {
+        if Self.failNextItem.remove(name) != nil { json(503, [:]); return }
+        if let incoming = Self.race.removeValue(forKey: name) { Self.content[name] = incoming }
+        if let previous = r.value(forHTTPHeaderField: "If-Match") {
+          Self.guardedWrites += 1
+          guard let raw = Self.content[name], tag(raw) == previous else {
+            json(412, [:])
+            return
+          }
+        }
+        if r.value(forHTTPHeaderField: "If-None-Match") == "*", Self.content[name] != nil {
+          json(412, [:])
+          return
+        }
+        let upload = readBody(r)
+        if Self.dropNextWrite.remove(name) == nil { Self.content[name] = upload }
+        json(200, [:])
+        return
+      }
+      json(404, [:])
+    }
+    private func readBody(_ request: URLRequest) -> Data {
+      if let d = request.httpBody { return d }
+      guard let stream = request.httpBodyStream else { return Data() }
+      stream.open()
+      defer { stream.close() }
+      var data = Data()
+      var buffer = [UInt8](repeating: 0, count: 8192)
+      while true {
+        let n = stream.read(&buffer, maxLength: buffer.count)
+        if n <= 0 { break }
+        data.append(contentsOf: buffer.prefix(n))
+      }
+      return data
+    }
+  }
+
+  @MainActor private final class FixtureStore: JoplinSyncStore {
+    var cursor = [String: String](), items = [String: JoplinSyncItem](),
+      outbox = [LibrarySyncChange](), removed = [String](), conflicts = [String](),
+      permissions = [String: Bool]()
+    func acknowledgedSyncItemIDs() -> Set<String> { Set(items.keys) }
+    func pendingSyncItems() -> [LibrarySyncChange] { outbox }
+    func acknowledgeSync(token: String) throws { outbox.removeAll { $0.token == token } }
+    func applyRemote(_ item: JoplinSyncItem) throws {
+      if let local = outbox.first(where: { $0.item.id == item.id }),
+        local.baseUpdatedAt != Int64(item.fields["updated_time"] ?? "")
+      {
+        conflicts.append(local.item.body)
+        outbox.removeAll { $0.token == local.token }
+      }
+      items[item.id] = item
+    }
+    func applyRemoteDeletion(id: String, type: Int) throws {
+      removed.append(id)
+      items.removeValue(forKey: id)
+    }
+    func syncCursor(for account: String) -> String? { cursor[account] }
+    func setSyncCursor(_ next: String?, for account: String) throws { cursor[account] = next }
+    var resources = [String: URL]()
+    func syncResourceURL(id: String) -> URL? { resources[id] }
+    func storeDownloadedResource(_ remote: JoplinSyncItem, source: URL) throws {
+      let cache = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+      try FileManager.default.copyItem(at: source, to: cache)
+      resources[remote.id] = cache
+    }
+    func canFetchResource(id: String) -> Bool { id == resourceID }
+    func applySharedNotebook(id: String, shareID: String) throws {}
+    func shareTransitionItems(notebookID: String) throws -> [JoplinSyncItem] { [] }
+    func applySharePermissions(_ writable: [String: Bool], owned: Set<String>) throws {
+      permissions = writable
+    }
+  }
+
+  @main private struct JoplinProtocolChecks {
+    @MainActor static func main() async throws {
+      let initial = ["A", "B", "C"]
+      for (next, expected) in [(["X","A","B","C"], "Added"), (["A","B","B","C"], "Added"),
+                               (["C","A","B"], "Moved"), (["A","C"], "Removed")] {
+        let result = ConflictComparison(current: initial, local: next)
+        try require(result.changes.count == 1 && result.changes[0].label == expected,
+                    "an isolated paragraph change was not classified correctly")
+      }
+      let duplicates = Array(repeating: "same", count: 1000)
+      try require(ConflictComparison(current:duplicates,local:duplicates + ["same"]).changes.count == 1,
+                  "large duplicate sequence")
+      try require(NotebookAccess([:]) == .unknown && NotebookAccess(["can_write":NSNull()]) == .unknown
+                  && NotebookAccess(["can_write":1,"can_read":0]) == .unavailable
+                  && NotebookAccess(["can_write":1]) == .edit && NotebookAccess(["can_write":0]) == .view,
+                  "a missing permission must never be shown as view-only")
+      print("PASS: ordered conflict comparison and reported notebook roles.")
+      let date = "2026-01-02T03:04:05.120Z"
+      let remote = Data(
+        "Field note\n\nFirst line\n\nkey: part of the body\n\nid: \(noteID)\nparent_id: \(folderID)\nupdated_time: \(date)\nuser_data: literal\\\\nline\\nnext\nmarkup_language: 1\ntype_: 1"
+          .utf8)
+      let stock = try JoplinWire.parse(remote, expectedID: noteID)
+      try require(
+        stock.body.hasSuffix("key: part of the body")
+          && stock.fields["user_data"] == "literal\\nline\nnext", "stock body and escaped metadata")
+      let roundTrip = try JoplinWire.parse(JoplinWire.encode(stock), expectedID: noteID)
+      try require(roundTrip == stock, "preserved native item on encode")
+      ProtocolFixture.content[noteID + ".md"] = remote
+      ProtocolFixture.content[folderID + ".md"] = try JoplinWire.encode(
+        .init(id: folderID, type: 2, title: "Shared", body: "", fields: ["updated_time": "1000"]))
+      ProtocolFixture.content[resourceID + ".md"] = try JoplinWire.encode(
+        .init(
+          id: resourceID, type: 4, title: "Map.pdf", body: "",
+          fields: ["mime": "application/pdf", "updated_time": "1000"]))
+      ProtocolFixture.content[".resource/" + resourceID] = Data("fixture bytes".utf8)
+      ProtocolFixture.bulkIDs = (0..<40).map { String(format: "%032x", $0 + 100) }
+      for id in ProtocolFixture.bulkIDs {
+        var sample = stock
+        sample.id = id
+        ProtocolFixture.content[id + ".md"] = try JoplinWire.encode(sample)
+      }
+      let config = URLSessionConfiguration.ephemeral
+      config.protocolClasses = [ProtocolFixture.self]
+      let suiteName = "sync-tests." + UUID().uuidString
+      let preferences = UserDefaults(suiteName:suiteName)!
+      defer { preferences.removePersistentDomain(forName:suiteName) }
+      preferences.set(true, forKey:"wifiOnlyAttachments")
+      let server = JoplinServer(network: URLSession(configuration: config),settings:preferences)
+      let store = FixtureStore()
+      let sync = JoplinSync(
+        store: store, client: server, readCredentials: { nil }, writeCredentials: { _ in })
+      try await sync.connect(
+        serverURL: "https://sync.example.test/base/", email: "person@example.test",
+        password: "synthetic")
+      try require(
+        store.items[noteID] == stock && store.removed.contains(otherID), "native paginated delta")
+      try require(
+        ProtocolFixture.bulkIDs.allSatisfy { store.items[$0] != nil }, "batched plain notes")
+      try require(
+        !ProtocolFixture.requests.contains(where: { $0.1.contains(".resource/") }),
+        "metadata sync touched a blob")
+      let cached = try await sync.fetchAttachment(id: resourceID)
+      defer { try? FileManager.default.removeItem(at: cached) }
+      let bytes = try Data(contentsOf: cached)
+      try require(bytes == Data("fixture bytes".utf8), "on-demand file")
+      _ = try await sync.fetchAttachment(id: resourceID)
+      try require(
+        ProtocolFixture.requests.filter { $0.1.contains(".resource/") }.count == 1,
+        "cached resource refetched")
+      var change = stock
+      change.body = "Visual Ω"
+      change.fields["updated_time"] = "1890000000000"
+      store.outbox = [
+        .init(
+          token: "local1", item: change, deleted: false,
+          baseUpdatedAt: Int64(stock.fields["updated_time"]!)!, baseDigest: stock.syncDigest)
+      ]
+      try await sync.sync()
+      let sent = try JoplinWire.parse(ProtocolFixture.content[noteID + ".md"]!, expectedID: noteID)
+      try require(sent.body == "Visual Ω" && store.outbox.isEmpty, "normal upload acknowledged")
+      var collision = change
+      collision.body = "Keep local conflicting edit"
+      store.outbox = [.init(token: "local2", item: collision, deleted: false, baseUpdatedAt: 1)]
+      try await sync.sync()
+      try require(store.conflicts == [collision.body], "conflict preserved")
+      let lost = String(repeating: "9", count: 32)
+      var old = stock
+      old.id = lost
+      store.items[lost] = old
+      var late = change
+      late.body = "Remote edit during PUT"
+      late.fields["updated_time"] = "1890000000800"
+      ProtocolFixture.race[noteID + ".md"] = try JoplinWire.encode(late)
+      collision.fields["updated_time"] = "1890000000400"
+      collision.body = "Local edit racing with server"
+      store.outbox = [
+        .init(token: "late", item: collision, deleted: false, baseUpdatedAt: 1_890_000_000_000, baseDigest: change.syncDigest)
+      ]
+      try await sync.sync()
+      try require(
+        ProtocolFixture.guardedWrites >= 2 && store.conflicts.last == collision.body
+          && store.items[noteID]?.body == late.body, "racing remote write lost")
+      let fallbackID = String(repeating: "8", count: 32)
+      for weak in [false, true] {
+        ProtocolFixture.noValidator = !weak
+        ProtocolFixture.weakValidator = weak
+        var original = stock
+        original.id = fallbackID
+        ProtocolFixture.content[fallbackID + ".md"] = try JoplinWire.encode(original)
+        var update = original
+        update.body = "Edit on an unversioned server"
+        update.fields["updated_time"] = "1890000001000"
+        store.outbox = [.init(token: "fallback", item: update, deleted: false,
+          baseUpdatedAt: Int64(original.fields["updated_time"]!)!, baseDigest: original.syncDigest)]
+        try await sync.sync()
+        let readback = try JoplinWire.parse(ProtocolFixture.content[fallbackID + ".md"]!, expectedID: fallbackID)
+        try require(store.outbox.isEmpty && readback.body == update.body, "unversioned edit failed")
+        store.outbox = [.init(token: "remove", item: update, deleted: true, baseUpdatedAt: 1_890_000_001_000, baseDigest: update.syncDigest)]
+        try await sync.sync()
+        try require(store.outbox.isEmpty && ProtocolFixture.content[fallbackID + ".md"] == nil,
+          "unversioned delete failed")
+      }
+      ProtocolFixture.noValidator = false
+      ProtocolFixture.weakValidator = false
+      print("PASS: edits and deletions with no validator or only a weak ETag.")
+      ProtocolFixture.expired = true
+      try await sync.sync()
+      try require(
+        !store.items.keys.contains(lost) && store.removed.contains(lost),
+        "expired cursor lost an old deletion")
+      try require(store.cursor.values.contains("end"), "expired cursor reset")
+      try await sync.invite(notebookID: folderID, email: "guest@example.test", canWrite: false)
+      try require(ProtocolFixture.lastInvitation["can_write"] as? Int == 0, "view-only invitation")
+      let members = try await sync.members(notebookID: folderID)
+      try require(members.count == 1 && !members[0].canWrite, "member access")
+      try await sync.setMember(id: "member", notebookID: folderID, canWrite: true)
+      try require(ProtocolFixture.roleChanged, "owner could not update member access")
+      try await sync.removeMember(id: "member", notebookID: folderID)
+      try await sync.respond(invitation: sync.invitations[0], accept: true)
+      try require(
+        ProtocolFixture.revoked && store.permissions["incoming"] == false, "invitation lifecycle")
+      ProtocolFixture.incomingWrite = 2
+      try await sync.refreshInvitations()
+      try require(store.permissions["incoming"] == false, "an unrecognized permission granted editing")
+      ProtocolFixture.incomingWrite = 0
+      ProtocolFixture.permission = 0
+      do {
+        try await sync.invite(notebookID: folderID, email: "guest@example.test", canWrite: false)
+        throw Failure.unexpected
+      } catch JoplinFault.message {}
+      let shareURL = try await sync.publish(noteID: noteID)
+      try require(
+        shareURL.absoluteString == "https://sync.example.test/base/shares/open-share",
+        "public note URL")
+      let sameURL = try await sync.publish(noteID: noteID)
+      try require(sameURL == shareURL, "second publish created a duplicate link")
+      try await sync.stopPublishing(noteID: noteID)
+      try require(ProtocolFixture.publicToken == nil, "public link not revoked")
+      var locked = late
+      locked.fields["is_locked"] = "1"
+      ProtocolFixture.content[noteID + ".md"] = try JoplinWire.encode(locked)
+      do {
+        _ = try await sync.publish(noteID: noteID)
+        throw Failure.unexpected
+      } catch JoplinFault.message {}
+      try require(ProtocolFixture.publicToken == nil, "locked note allowed a public link")
+      var sharedFile = store.items[resourceID]!
+      sharedFile.fields["share_id"] = "share-A"
+      sharedFile.fields["updated_time"] = "2000"
+      store.resources.removeValue(forKey: resourceID)
+      store.outbox = [
+        .init(token: "share-resource", item: sharedFile, deleted: false, baseUpdatedAt: 1000)
+      ]
+      do {
+        try await sync.sync()
+        throw Failure.unexpected
+      } catch JoplinFault.message {}
+      try require(store.outbox.count == 1, "Unverified legacy file must remain queued")
+      store.outbox = []
+      let revised = try JoplinWire.parse(
+        ProtocolFixture.content[resourceID + ".md"]!, expectedID: resourceID)
+      try require(
+        revised.fields["share_id"] == nil && store.resources[resourceID] == nil
+          && ProtocolFixture.content[".resource/" + resourceID] == bytes,
+        "legacy share reassignment overwrote an existing Joplin file")
+      try await sync.stopSharing(notebookID: folderID)
+      try require(ProtocolFixture.stoppedSharing, "notebook share not revoked")
+      try await reliabilityChecks(server)
+      try await automaticSyncChecks(server)
+      ProtocolFixture.encrypted = true
+      let writes = ProtocolFixture.requests.filter { $0.0 == "PUT" }.count
+      do {
+        try await sync.sync()
+        throw Failure.unexpected
+      } catch JoplinFault.message {}
+      try require(
+        ProtocolFixture.requests.filter { $0.0 == "PUT" }.count == writes,
+        "encrypted profile allowed plaintext")
+      try await personalEncryptionChecks(server)
+      try await recoveryChecks(server)
+      try require(ProtocolFixture.requestFlags.contains { $0.method == "GET" } &&
+        ProtocolFixture.requestFlags.contains { $0.method == "PUT" } &&
+        ProtocolFixture.requestFlags.allSatisfy { !$0.cellular && !$0.expensive },
+        "Wi-Fi preference must apply to downloads and uploads")
+      print(
+        "PASS: stock serialization, 40-note paged delta, on-demand files, local uploads, HTTP 412 conflict preservation, expired cursor reconciliation, immutable resource IDs, Wi-Fi policy, member roles, public link creation/revocation, and encryption write guard."
+      )
+    }
+    @MainActor static func recoveryChecks(_ server: JoplinServer) async throws {
+      let base = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+      defer { try? FileManager.default.removeItem(at:base) }
+      let session = JoplinCredentials(
+        base: URL(string: "https://sync.example.test/base")!, email: "qa", sessionID: token,
+        userID: "user1")
+      func engine(_ store: LibraryStore) throws -> JoplinSync {
+        try store.setSyncCursor(session.account, for: "mobile-account")
+        return JoplinSync(store:store,client:server,readCredentials:{session},writeCredentials:{_ in})
+      }
+      func setup(shared: Bool = false) throws -> (JoplinSyncItem,JoplinSyncItem) {
+        ProtocolFixture.content.removeAll()
+        ProtocolFixture.bulkIDs = []
+        ProtocolFixture.requests = []
+        ProtocolFixture.guardedWrites = 0
+        ProtocolFixture.encryptedNoteID = nil
+        ProtocolFixture.noValidator = false
+        ProtocolFixture.weakValidator = false
+        ProtocolFixture.stoppedSharing = !shared
+        var fields = ["updated_time":"1000"]
+        if shared { fields["share_id"] = "share-A"; fields["is_shared"] = "1" }
+        let folder = JoplinSyncItem(id:folderID,type:2,title:"Folder",body:"",fields:fields)
+        fields["parent_id"] = folderID
+        fields["markup_language"] = "2"
+        let note = JoplinSyncItem(id:noteID,type:1,title:"Note",body:"baseline",fields:fields)
+        ProtocolFixture.content[folderID+".md"] = try JoplinWire.encode(folder)
+        ProtocolFixture.content[noteID+".md"] = try JoplinWire.encode(note)
+        return (folder,note)
+      }
+      for (mode,delta,includeDelta) in [("strong",0,true),("none",0,true),
+                                        ("strong",0,false),("weak",0,false),
+                                        ("strong",1,true),("same",0,true),("legacy",0,false)] {
+        var (_,remote) = try setup()
+        ProtocolFixture.noValidator = mode == "none"
+        ProtocolFixture.weakValidator = mode == "weak"
+        let directory = base.appendingPathComponent(UUID().uuidString)
+        do {
+          let store = try LibraryStore(directory:directory)
+          try await engine(store).sync()
+          try store.saveNote(id:noteID,title:remote.title,body:"first edit",expectedUpdatedAt:1000)
+          try store.saveNote(id:noteID,title:remote.title,body:"local edit",
+            expectedUpdatedAt:store.note(id:noteID)!.updatedAt)
+          if mode == "legacy" {
+            try store.transaction { state in
+              for token in state.pending.keys { state.pending[token]?.baseDigest = nil }
+            }
+          }
+          if includeDelta { try store.setSyncCursor("first",for:session.account) }
+        }
+        // Reopen the store with a queued edit to check the durable baseline.
+        let store = try LibraryStore(directory:directory)
+        if mode != "same" { remote.body = "other device" }
+        remote.fields["updated_time"] = String(1000+delta)
+        ProtocolFixture.content[noteID+".md"] = try JoplinWire.encode(remote)
+        try await engine(store).sync()
+        let received = try JoplinWire.parse(ProtocolFixture.content[noteID+".md"]!,expectedID:noteID)
+        if mode == "same" {
+          try require(received.body == "local edit" && store.syncIssues == 0,"replay created a conflict")
+        } else {
+          try require(received.body == "other device" && store.syncIssues == 1 &&
+            store.notes.contains { $0.body == "local edit" && $0.isConflict } &&
+            ProtocolFixture.guardedWrites == 0,"competing edit lost in " + mode)
+        }
+      }
+      print("PASS: competing edits, replay and legacy baselines across SQLite restart and strong, weak and missing validators.")
+      do {
+        _ = try setup(shared:true)
+        let folder = base.appendingPathComponent("unshare")
+        let store = try LibraryStore(directory:folder)
+        let sync = try engine(store)
+        try await sync.sync()
+        ProtocolFixture.failNextItem.insert(noteID+".md")
+        do {
+          try await sync.stopSharing(notebookID:folderID)
+          throw Failure.unexpected
+        } catch JoplinFault.http(503,_) {}
+        let detached = try JoplinWire.parse(ProtocolFixture.content[folderID+".md"]!,expectedID:folderID)
+        try require(detached.libraryShare.isEmpty && !ProtocolFixture.stoppedSharing &&
+                    store.waitingCount == 1, "premature detachment")
+        let reopened = try LibraryStore(directory:folder)
+        ProtocolFixture.loseNextRevocation = true
+        do {
+          try await engine(reopened).stopSharing(notebookID:folderID)
+          throw Failure.unexpected
+        } catch JoplinFault.http(503,_) {}
+        let restored = try LibraryStore(directory:folder)
+        try await engine(restored).stopSharing(notebookID:folderID)
+        let child = try JoplinWire.parse(ProtocolFixture.content[noteID+".md"]!,expectedID:noteID)
+        try require(ProtocolFixture.stoppedSharing && child.libraryShare.isEmpty &&
+                    restored.waitingCount == 0 && ProtocolFixture.requests.filter {
+                      $0.0 == "DELETE" && $0.1.hasSuffix("/shares/share-A")
+                    }.count == 1, "detachment failed to resume")
+      }
+      print("PASS: interrupted unshare resumed after a root-only write, lost final response and app restart.")
+      do {
+        let (_,original) = try setup()
+        let store = try LibraryStore(directory:base.appendingPathComponent("assets"))
+        let sync = try engine(store)
+        try await sync.sync()
+        let input = base.appendingPathComponent("sample.txt")
+        let bytes = Data("attachment data".utf8)
+        try bytes.write(to:input)
+        let file = try store.attachFile(input,to:noteID)
+        try store.saveNote(id:noteID,title:original.title,body:"<a href=\":/\(file.id)\">File</a>",
+                           expectedUpdatedAt:1000, markupLanguage:2)
+        let independent = try store.createNote(notebookID:folderID,title:"independent")
+        let path = try requireURL(store.syncResourceURL(id:file.id))
+        try FileManager.default.removeItem(at:path)
+        do { try await sync.sync(); throw Failure.unexpected } catch JoplinFault.message {}
+        try require(ProtocolFixture.content[independent.id+".md"] != nil &&
+          sync.pausedItems[file.id] != nil && sync.pausedItems[noteID] != nil &&
+          store.waitingCount == 2, "missing resource blocked an independent upload")
+        try bytes.write(to:path)
+        ProtocolFixture.offlineBinary = true
+        do { try await sync.sync(); throw Failure.unexpected } catch JoplinFault.message {}
+        try require(sync.waitingForWifi && sync.lastError != nil && sync.pausedItems[file.id] == "Waiting for Wi-Fi" && store.waitingCount == 2 &&
+                    ProtocolFixture.content[".resource/" + file.id] == nil,
+                    "Wi-Fi loss failed to pause an upload with its referring note")
+        ProtocolFixture.offlineBinary = false
+        ProtocolFixture.requests = []
+        ProtocolFixture.failNextItem.insert(file.id+".md")
+        do { try await sync.sync(); throw Failure.unexpected } catch JoplinFault.http(503,_) {}
+        try require(!sync.waitingForWifi && sync.lastError != nil, "unrelated failure inherited Wi-Fi state")
+        let filename = ".resource/" + file.id
+        try require(ProtocolFixture.content[filename] == bytes && store.waitingCount == 2,
+                    "binary stage lost progress")
+        ProtocolFixture.content[filename] = Data("mismatch".utf8)
+        do { try await sync.sync(); throw Failure.unexpected } catch JoplinFault.message {}
+        try require(ProtocolFixture.content[filename] == Data("mismatch".utf8) &&
+          ProtocolFixture.content[file.id + ".md"] == nil, "mismatched binary was overwritten")
+        ProtocolFixture.content[filename] = bytes
+        let peer = try JoplinWire.encode(.init(
+          id: file.id, type: 4, title: "Other device", body: "",
+          fields: ["updated_time": "3000", "blob_updated_time": "3000"]))
+        ProtocolFixture.race[file.id + ".md"] = peer
+        do { try await sync.sync(); throw Failure.unexpected } catch JoplinFault.message {}
+        try require(store.waitingCount == 2 && ProtocolFixture.content[file.id + ".md"] == peer &&
+                    ProtocolFixture.content[filename] == bytes, "metadata 412 overwrote a competing item")
+        // Even an echo of our own metadata does not prove the file arrived.
+        let pending = store.pendingSyncItems().first { $0.item.id == file.id }!.item
+        try store.applyRemote(pending)
+        try require(store.waitingCount == 2, "resource acknowledged before binary verification")
+        ProtocolFixture.content.removeValue(forKey: file.id + ".md")
+        try await sync.sync()
+        try require(store.waitingCount == 0 && ProtocolFixture.requests.filter {
+          $0.0 == "PUT" && $0.1.contains(filename)
+        }.count == 1,"successful binary upload was repeated")
+        ProtocolFixture.stoppedSharing = false
+        try await sync.invite(notebookID:folderID,email:"guest@example.test",canWrite:true)
+        let uploaded = try store.shareTransitionItems(notebookID:folderID)
+        let clone = uploaded.first { $0.type == 4 }
+        try require(clone != nil && clone!.id != file.id &&
+          ProtocolFixture.content[".resource/"+clone!.id] == bytes &&
+          ProtocolFixture.content[filename] == bytes, "sharing did not create a separate file")
+        try await sync.stopSharing(notebookID:folderID)
+        let unshared = try store.shareTransitionItems(notebookID:folderID)
+        let detached = unshared.first { $0.type == 4 }
+        try require(detached != nil && detached!.id != clone!.id &&
+          ProtocolFixture.content[".resource/"+detached!.id] == bytes &&
+          ProtocolFixture.content[filename] == bytes && ProtocolFixture.stoppedSharing,
+          "detachment reused another file ID")
+      }
+      print("PASS: missing-file isolation, Wi-Fi loss, binary retry, conflicting orphan, metadata 412, new IDs and preserved original bytes.")
+    }
+    static func requireURL(_ value: URL?) throws -> URL {
+      guard let value else { throw Failure.unexpected }
+      return value
+    }
+    @MainActor static func reliabilityChecks(_ server: JoplinServer) async throws {
+      let store = FixtureStore()
+      let session = JoplinCredentials(base: URL(string: "https://sync.example.test/base")!,
+          email: "qa", sessionID: token, userID: "user1")
+      func restore() -> JoplinSync {
+        JoplinSync(store:store,client:server,readCredentials:{session},writeCredentials:{_ in})
+      }
+      let before = ProtocolFixture.requests.count
+      for owner in [nil, "another account"] {
+        store.cursor["mobile-account"] = owner
+        let sync = restore()
+        try require(!sync.isConnected, "stale Keychain entry connected an unrelated library")
+        do { try await sync.sync(); throw Failure.unexpected } catch JoplinFault.message {}
+      }
+      try require(ProtocolFixture.requests.count == before, "unrelated account sent requests")
+      store.cursor["mobile-account"] = session.account
+      store.cursor[session.account] = "end"
+      let sync = restore()
+      ProtocolFixture.nextDelta = ["page-A", "page-B", "page-A"]
+      do { try await sync.sync(); throw Failure.unexpected } catch JoplinFault.message {}
+      try require(store.cursor[session.account] == "page-B", "cyclic delta advanced cursor")
+      let id = String(repeating: "3", count: 32)
+      let name = id + ".md"
+      var note = JoplinSyncItem(id:id,type:1,title:"Save me",body:"new\r\nnote",
+        fields:["parent_id":folderID,"updated_time":"5000","user_created_time":""])
+      store.outbox = [.init(token:"create",item:note,deleted:false,baseUpdatedAt:0)]
+      ProtocolFixture.dropNextWrite.insert(name)
+      do { try await sync.sync(); throw Failure.unexpected } catch JoplinFault.message {}
+      try require(store.waitingCount == 1 && ProtocolFixture.content[name] == nil, "dropped create acknowledged")
+      try await sync.sync()
+      try require(store.waitingCount == 0 && ProtocolFixture.content[name] != nil, "create retry failed")
+      let echo = try JoplinWire.parse(ProtocolFixture.content[name]!,expectedID:id)
+      try require(note.matchesRemote(echo) && note.syncDigest == echo.syncDigest,
+        "wire normalization of line breaks and empty dates caused a conflict")
+      ProtocolFixture.dateOnly = true
+      defer { ProtocolFixture.dateOnly = false }
+      let digest = note.syncDigest
+      note.fields["updated_time"] = "5001"
+      note.body = "local edit"
+      store.outbox = [.init(token:"edit",item:note,deleted:false,baseUpdatedAt:5000,baseDigest:digest)]
+      var competing = note
+      competing.body = "concurrent edit"
+      let remote = try JoplinWire.encode(competing)
+      ProtocolFixture.afterNextRead[name] = remote
+      try await sync.sync()
+      try require(store.conflicts == ["local edit"] && ProtocolFixture.content[name] == remote,
+          "same-second edit overwritten on Last-Modified server")
+      print("PASS: account binding, cyclic cursor, lost create response, same-second edits and malformed role protection.")
+    }
+    @MainActor static func automaticSyncChecks(_ server: JoplinServer) async throws {
+      let store = FixtureStore()
+      let credentials = JoplinCredentials(
+        base: URL(string: "https://sync.example.test/base")!, email: "qa", sessionID: token,
+        userID: "user1")
+      try store.setSyncCursor(credentials.account, for: "mobile-account")
+      let sync = JoplinSync(
+        store: store, client: server, pollInterval: .milliseconds(600),
+        editDelay: .milliseconds(15), readCredentials: { credentials }, writeCredentials: { _ in })
+      func waitFor(_ description: String, _ predicate: () -> Bool) async throws {
+        let clock = ContinuousClock()
+        let limit = clock.now.advanced(by: .seconds(5))
+        while !predicate(), clock.now < limit { try await Task.sleep(for: .milliseconds(5)) }
+        try require(predicate(), description)
+      }
+      sync.resume()
+      defer { sync.suspend() }
+      try await waitFor("initial foreground sync") {
+        sync.status.hasPrefix("Synced ") && !sync.isSyncing
+      }
+      let id = String(repeating: "7", count: 32)
+      var note = JoplinSyncItem(
+        id: id, type: 1, title: "automatic", body: "initial edit",
+        fields: ["parent_id": folderID, "updated_time": "4000"])
+      store.outbox = [.init(token: "automatic", item: note, deleted: false, baseUpdatedAt: 0)]
+      sync.scheduleSync()
+      sync.scheduleSync()
+      try await waitFor("debounced edit did not reach server") {
+        store.outbox.isEmpty && !sync.isSyncing
+      }
+      let uploaded = try JoplinWire.parse(ProtocolFixture.content[id + ".md"]!, expectedID: id)
+      try require(uploaded == note, "automatic uploaded content")
+      note.body = "offline revision"
+      note.fields["updated_time"] = "5000"
+      store.outbox = [.init(token: "offline", item: note, deleted: false, baseUpdatedAt: 4000, baseDigest: uploaded.syncDigest)]
+      ProtocolFixture.failNextConfig = true
+      sync.scheduleSync()
+      try await waitFor("failed sync did not report status") {
+        sync.status.contains("503") && !sync.isSyncing
+      }
+      try require(store.outbox.count == 1 && sync.lastError != nil &&
+                  sync.recoverySummary == "Saved on this device · Upload paused", "offline edit was lost")
+      try await waitFor("foreground timer did not retry offline edit") {
+        store.outbox.isEmpty && !sync.isSyncing
+      }
+      let recovered = try JoplinWire.parse(ProtocolFixture.content[id + ".md"]!, expectedID: id)
+      try require(recovered == note && sync.lastError == nil && sync.lastSuccessfulSync != nil, "automatic retry lost offline content")
+      sync.suspend()
+      note.body = "background revision"
+      note.fields["updated_time"] = "6000"
+      store.outbox = [.init(token: "resume", item: note, deleted: false, baseUpdatedAt: 5000, baseDigest: recovered.syncDigest)]
+      sync.scheduleSync()
+      try await Task.sleep(for: .milliseconds(50))
+      try require(store.outbox.count == 1, "suspended scheduler created an extra sync")
+      sync.resume()
+      try await waitFor("foregrounding did not flush the outbox") {
+        store.outbox.isEmpty && !sync.isSyncing
+      }
+      print(
+        "PASS: automatic edit upload, recoverable offline status, periodic retry, suspend/resume.")
+    }
+    @MainActor static func personalEncryptionChecks(_ server: JoplinServer) async throws {
+      let file = URL(
+        fileURLWithPath: CommandLine.arguments.count > 1
+          ? CommandLine.arguments[1] : "ios/Tests/Fixtures/joplin-native-e2ee.json")
+      let fixture = try JoplinServer.obj(Data(contentsOf: file))
+      let info = fixture["info"] as! [String: Any]
+      let password = fixture["password"] as! String
+      let key = try JoplinE2EE.unlock(info: info, password: password)
+      let retiredID = String(repeating: "6", count: 32)
+      var mixed = info
+      var rows = info["masterKeys"] as! [[String: Any]]
+      rows.append(["id": retiredID, "enabled": false, "encryption_method": 2, "content": "retired"])
+      mixed["masterKeys"] = rows
+      let restricted = try JoplinE2EE.unlock(info: mixed, password: password)
+      try require(
+        restricted.unavailableIDs == [retiredID] && restricted.activeMasterKeyID == key.activeMasterKeyID
+          && !key.matches(info: mixed), "disabled legacy key blocked or replaced the active personal key")
+      var invalid = mixed
+      invalid["activeMasterKeyId"] = ["value": retiredID]
+      do {
+        _ = try JoplinE2EE.unlock(info: invalid, password: password)
+        throw Failure.unexpected
+      } catch JoplinE2EE.Failure.configuration {}
+      let id = String(repeating: "f", count: 32)
+      let stock = try JoplinWire.parse(Data((fixture["plain"] as! String).utf8), expectedID: id)
+      let envelope = JoplinSyncItem(
+        id: id, type: 1, title: "", body: "",
+        fields: [
+          "encryption_applied": "1", "encryption_cipher_text": fixture["ciphertext"] as! String,
+          "updated_time": stock.fields["updated_time"]!, "parent_id": folderID,
+        ])
+      ProtocolFixture.cryptoInfo = mixed
+      ProtocolFixture.encryptedNoteID = id
+      ProtocolFixture.content[id + ".md"] = try JoplinWire.encode(envelope)
+      ProtocolFixture.bulkIDs = (0..<18).map { String(format: "%032x", $0 + 300) }
+      for id in ProtocolFixture.bulkIDs {
+        var sample = stock
+        sample.id = id
+        var sealed = envelope
+        sealed.id = id
+        sealed.fields["encryption_cipher_text"] = try key.encryptString(
+          String(decoding: JoplinWire.encode(sample), as: UTF8.self))
+        ProtocolFixture.content[id + ".md"] = try JoplinWire.encode(sealed)
+      }
+      let sharedID = String(repeating: "8", count: 32)
+      var sharedEnvelope = envelope
+      sharedEnvelope.id = sharedID
+      sharedEnvelope.fields["share_id"] = "private-team"
+      sharedEnvelope.fields["encryption_cipher_text"] = "opaque-third-party-ciphertext"
+      ProtocolFixture.bulkIDs.append(sharedID)
+      ProtocolFixture.content[sharedID + ".md"] = try JoplinWire.encode(sharedEnvelope)
+      let retiredItemID = String(repeating: "5", count: 32)
+      var retired = envelope
+      retired.id = retiredItemID
+      retired.fields["encryption_cipher_text"] = "JED0100002201" + retiredID + "000001x"
+      ProtocolFixture.bulkIDs.append(retiredItemID)
+      ProtocolFixture.content[retiredItemID + ".md"] = try JoplinWire.encode(retired)
+      let tmp = FileManager.default.temporaryDirectory.appendingPathComponent(
+        UUID().uuidString, isDirectory: true)
+      try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: false)
+      defer { try? FileManager.default.removeItem(at: tmp) }
+      let raw = tmp.appendingPathComponent("sample")
+      let sealed = tmp.appendingPathComponent("sealed")
+      let bytes = Data("fixture binary with private words".utf8)
+      try bytes.write(to: raw)
+      try key.encryptFile(from: raw, to: sealed)
+      ProtocolFixture.content[".resource/" + resourceID] = try Data(contentsOf: sealed)
+      let fileInfo = JoplinSyncItem(
+        id: resourceID, type: 4, title: "Private File", body: "",
+        fields: [
+          "encryption_blob_encrypted": "1", "size": String(bytes.count), "updated_time": "1000",
+        ])
+      let fileCipher = try key.encryptString(
+        String(decoding: JoplinWire.encode(fileInfo), as: UTF8.self))
+      ProtocolFixture.content[resourceID + ".md"] = try JoplinWire.encode(
+        .init(
+          id: resourceID, type: 4, title: "", body: "",
+          fields: [
+            "updated_time": "1000", "encryption_applied": "1", "encryption_cipher_text": fileCipher,
+          ]))
+      let store = FixtureStore()
+      let sync = JoplinSync(
+        store: store, client: server, readCredentials: { nil }, writeCredentials: { _ in })
+      let before = ProtocolFixture.requests.filter { $0.0 == "PUT" }.count
+      try await sync.connect(
+        serverURL: "https://sync.example.test/base", email: "synthetic", password: "synthetic")
+      try require(
+        sync.requiresEncryptionPassword && store.items.isEmpty,
+        "encrypted sign-in proceeded before unlock")
+      do {
+        try await sync.unlockEncryption(password: "incorrect")
+        throw Failure.unexpected
+      } catch is JoplinE2EE.Failure {}
+      try await sync.unlockEncryption(password: password)
+      try require(
+        !sync.requiresEncryptionPassword && store.items[id]?.body == stock.body,
+        "stock-encrypted personal note did not decrypt")
+      try require(
+        ProtocolFixture.bulkIDs.filter { $0 != sharedID && $0 != retiredItemID }.allSatisfy {
+          store.items[$0]?.body == stock.body
+        }, "batched encrypted notes")
+      try require(
+        sync.compatibilityNotice?.contains(String(retiredID.prefix(8))) == true &&
+        store.items[retiredItemID]?.fields["is_read_only"] == "1" &&
+        store.items[retiredItemID]?.fields["encryption_cipher_text"] == retired.fields["encryption_cipher_text"],
+        "item using a retired key did not stay locked and recoverable")
+      let hidden = store.items[sharedID]
+      try require(
+        hidden?.body == "" && hidden?.fields["encryption_applied"] == "1"
+          && hidden?.fields["is_read_only"] == "1", "private shared envelope did not stay locked")
+      let download = try await sync.fetchAttachment(id: resourceID)
+      defer { try? FileManager.default.removeItem(at: download) }
+      let received = try Data(contentsOf: download)
+      try require(received == bytes, "encrypted resource did not authenticate and decrypt")
+      try require(
+        ProtocolFixture.requests.filter { $0.0 == "PUT" }.count == before,
+        "reading encrypted notes wrote to the server")
+      var draft = stock
+      draft.title = "Secret title"
+      draft.body = "Secret edited body"
+      draft.fields["updated_time"] = "1890000000000"
+      let fileID = String(repeating: "e", count: 32)
+      let upload = JoplinSyncItem(
+        id: fileID, type: 4, title: "Secret resource title", body: "",
+        fields: [
+          "blob_updated_time": "1890000000000", "updated_time": "1890000000000",
+          "size": String(bytes.count),
+        ])
+      store.resources[fileID] = raw
+      store.outbox = [
+        .init(
+          token: "e-edit", item: draft, deleted: false,
+          baseUpdatedAt: Int64(stock.fields["updated_time"]!)!, baseDigest: stock.syncDigest),
+        .init(token: "e-file", item: upload, deleted: false, baseUpdatedAt: 0),
+      ]
+      ProtocolFixture.noValidator = true
+      try await sync.sync()
+      ProtocolFixture.noValidator = false
+      try require(store.outbox.isEmpty, "encrypted edit was not confirmed")
+      for (itemID, title) in [(id, draft.title), (fileID, upload.title)] {
+        let data = ProtocolFixture.content[itemID + ".md"]!
+        let outer = try JoplinWire.parse(data, expectedID: itemID)
+        try require(
+          !String(decoding: data, as: UTF8.self).contains("Secret")
+            && outer.fields["encryption_applied"] == "1" && outer.title.isEmpty,
+          "plaintext in uploaded envelope")
+        let clear = try key.decryptString(outer.fields["encryption_cipher_text"]!)
+        let inner = try JoplinWire.parse(Data(clear.utf8), expectedID: itemID)
+        try require(
+          inner.title == title
+            && (itemID != fileID || inner.fields["encryption_blob_encrypted"] == "1"),
+          "encrypted payload or binary flag mismatch")
+      }
+      let arrived = tmp.appendingPathComponent("arrived")
+      let opened = tmp.appendingPathComponent("opened")
+      try ProtocolFixture.content[".resource/" + fileID]!.write(to: arrived)
+      try key.decryptFile(from: arrived, to: opened)
+      let uploaded = try Data(contentsOf: opened)
+      try require(uploaded == bytes, "uploaded encrypted resource invalid")
+      ProtocolFixture.cryptoInfo = nil
+      ProtocolFixture.encrypted = false
+      do {
+        try await sync.sync()
+        throw Failure.unexpected
+      } catch JoplinFault.message {}
+      try require(
+        sync.requiresEncryptionPassword, "previously encrypted target silently downgraded")
+      print(
+        "PASS: 18 encrypted notes, retired key isolation, passphrase checks, authenticated file transfers and downgrade protection."
+      )
+    }
+    enum Failure: Error { case unexpected }
+  }
+#endif

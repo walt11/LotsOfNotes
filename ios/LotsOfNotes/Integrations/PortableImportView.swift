@@ -1,0 +1,125 @@
+import SwiftUI
+import UniformTypeIdentifiers
+
+@MainActor
+struct PortableImportView: View {
+  @EnvironmentObject private var store: LibraryStore
+  @EnvironmentObject private var privacy: MobilePrivacy
+  @Environment(\.dismiss) private var dismiss
+  @Environment(\.scenePhase) private var scenePhase
+  @State private var picker = false
+  @State private var chosen: URL?
+  @State private var package: PortableNotes?
+  @State private var message: String?
+  @State private var completed = false
+  @State private var job: Task<Void, Never>?
+
+  var body: some View {
+    NavigationStack {
+      Form {
+        Section {
+          if !completed {
+            Button("Choose extracted folder") { picker = true }
+              .disabled(job != nil || privacy.appLocked)
+          }
+          if let package {
+            LabeledContent("Notebooks", value: String(package.books.count))
+            LabeledContent("Notes", value: String(package.notes.count))
+            LabeledContent("Attachments", value: String(package.files.count))
+            if !package.external.isEmpty {
+              Text(
+                "\(package.external.count) link destinations outside this package will be disconnected."
+              )
+            }
+          }
+        } footer: {
+          if !completed {
+            Text(
+              "Extract the ZIP in Files. Select the folder containing LotsOfNotes.json. Import checks the original text and file hashes. Edited Markdown can be imported separately."
+            )
+          }
+        }
+        if job != nil {
+          ProgressView("Verifying files…")
+        } else if let chosen, package != nil, !completed {
+          Section {
+            Button("Import into a new notebook") { read(chosen, restore: true) }
+              .disabled(privacy.appLocked)
+          } footer: {
+            Text(
+              "Original notes stay in place. New private copies will sync with your account. Import packages only from sources you trust."
+            )
+          }
+        }
+        if let message { Text(message) }
+      }
+      .navigationTitle("Import portable notes")
+      .navigationBarTitleDisplayMode(.inline)
+      .toolbar {
+        ToolbarItem(placement: .cancellationAction) {
+          Button(completed ? "Done" : "Close") {
+            stop()
+            dismiss()
+          }
+        }
+      }
+    }
+    .fileImporter(isPresented: $picker, allowedContentTypes: [.folder]) { result in
+      do { read(try result.get(), restore: false) } catch { message = error.localizedDescription }
+    }
+    .onChange(of: privacy.appLocked) { _, locked in
+      if locked {
+        stop()
+        dismiss()
+      }
+    }
+    .onChange(of: scenePhase) { _, phase in if phase == .background { stop() } }
+    .onDisappear { stop() }
+  }
+  private func stop() {
+    job?.cancel()
+    chosen = nil
+    package = nil
+  }
+  private func read(_ folder: URL, restore: Bool) {
+    guard !privacy.appLocked, job == nil else { return }
+    let expected = package
+    if !restore {
+      chosen = nil
+      package = nil
+    }
+    message = nil
+    job = Task {
+      let scoped = folder.startAccessingSecurityScopedResource()
+      defer {
+        if scoped { folder.stopAccessingSecurityScopedResource() }
+        job = nil
+      }
+      do {
+        let work = Task.detached(priority: .userInitiated) {
+          () throws -> (PortableNotes, PortableNotes.Prepared?) in
+          try Task.checkCancellation()
+          let details = try PortableNotes.manifest(at: folder)
+          if restore {
+            guard let expected, details == expected else { throw PortableNotes.changed }
+            return (details, try details.prepare(from: folder))
+          }
+          return (details, nil)
+        }
+        let (details, batch) = try await withTaskCancellationHandler(
+          operation: { try await work.value }, onCancel: { work.cancel() })
+        defer { batch?.remove() }
+        try Task.checkCancellation()
+        guard !privacy.appLocked else { return }
+        if let batch {
+          let title = try store.importPortable(batch)
+          message = "Imported \(details.notes.count) notes into \(title)."
+          completed = true
+        } else {
+          chosen = folder
+          package = details
+        }
+      } catch is CancellationError { return } catch { message = error.localizedDescription }
+    }
+  }
+}

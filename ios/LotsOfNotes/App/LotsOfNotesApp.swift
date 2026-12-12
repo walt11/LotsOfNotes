@@ -1,0 +1,280 @@
+import BackgroundTasks
+import SwiftUI
+import WidgetKit
+
+@main
+struct LotsOfNotesApp: App {
+    @UIApplicationDelegateAdaptor(CaptureAppDelegate.self) private var appDelegate
+    @StateObject private var routes = MobileRouteInbox()
+    @State private var store: LibraryStore?
+    @State private var openError: String?
+    @AppStorage("appAppearance") private var appearance = "System"
+    @AppStorage("appAccent") private var accent = "Ocean"
+
+    fileprivate static var uiTestID: UUID? {
+        #if DEBUG
+        return ProcessInfo.processInfo.environment["LOTS_UI_TEST_LIBRARY"].flatMap(UUID.init(uuidString:))
+        #else
+        return nil
+        #endif
+    }
+
+    private static var isEditorTestHost: Bool {
+        #if DEBUG
+        return uiTestID == nil && ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+        #else
+        return false
+        #endif
+    }
+
+    static var preferences: UserDefaults {
+        guard let id = uiTestID, let defaults = UserDefaults(suiteName: "ui-tests." + id.uuidString) else { return .standard }
+        return defaults
+    }
+
+    var body: some Scene {
+        WindowGroup {
+            Group {
+                if Self.isEditorTestHost {
+                    Color.clear
+                } else if let store {
+                    NotesWorkspace(store: store)
+                } else if let openError {
+                    ContentUnavailableView {
+                        Label("Couldn’t open your notes", systemImage: "externaldrive.badge.exclamationmark")
+                    } description: {
+                        Text(openError)
+                    } actions: {
+                        Button("Try again") { openLibrary() }
+                    }
+                } else {
+                    ProgressView("Opening notes…").task { openLibrary() }
+                }
+            }
+            .defaultAppStorage(Self.preferences)
+            .environmentObject(routes)
+            .preferredColorScheme(appearance == "System" ? nil : (appearance == "Dark" ? .dark : .light))
+            .tint(mobileAccent(accent))
+            .onOpenURL { routes.receive($0) }
+            .onReceive(CaptureQuickActions.shared.$pending) { event in
+                if let event {
+                    routes.receive(event.route.url)
+                    CaptureQuickActions.shared.consume(event.id)
+                }
+            }
+        }
+    }
+
+    @MainActor private func openLibrary() {
+        do {
+            if let id = Self.uiTestID {
+                let root = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+                store = try LibraryStore(directory: root.appendingPathComponent("UITests", isDirectory: true).appendingPathComponent(id.uuidString, isDirectory: true))
+            } else {
+                store = try AttachmentMaintenance.sharedStore()
+            }
+            openError = nil
+        }
+        catch { openError = error.localizedDescription }
+    }
+}
+
+@MainActor
+enum AttachmentMaintenance {
+    private static let identifier = "net.lotsofnotes.ios.attachment-cleanup"
+    private static let lastSweepKey = "lastAttachmentCacheSweep"
+    private static weak var current: LibraryStore?
+    private static var running = false
+
+    static func sharedStore() throws -> LibraryStore {
+        if let current { return current }
+        let store = try LibraryStore.openDefault()
+        current = store
+        return store
+    }
+    static func register() {
+        BGTaskScheduler.shared.register(forTaskWithIdentifier: identifier, using: .main) { task in
+            let work = Task { @MainActor in
+                do {
+                    let store = try sharedStore()
+                    schedule(for: store)
+                    await sweepIfDue(store)
+                    task.setTaskCompleted(success: !Task.isCancelled)
+                } catch { task.setTaskCompleted(success: false) }
+            }
+            task.expirationHandler = { work.cancel() }
+        }
+    }
+    static func schedule(for store: LibraryStore) {
+        guard LotsOfNotesApp.uiTestID == nil, store.syncCursor(for: "mobile-account") != nil else { return }
+        let request = BGAppRefreshTaskRequest(identifier: identifier)
+        request.earliestBeginDate = Date(timeIntervalSinceNow: 24 * 3600)
+        try? BGTaskScheduler.shared.submit(request)
+    }
+    static func sweepIfDue(_ store: LibraryStore, active:JoplinSync? = nil) async {
+        guard !running, !Task.isCancelled, LotsOfNotesApp.uiTestID == nil,
+              store.syncCursor(for: "mobile-account") != nil else { return }
+        if let last = UserDefaults.standard.object(forKey: lastSweepKey) as? Date,
+           Date().timeIntervalSince(last) >= 0 && Date().timeIntervalSince(last) < 6 * 3600 { return }
+        running = true
+        defer { running = false }
+        let checker = active ?? JoplinSync(store:store)
+        await store.offloadUnusedAttachments(verify:checker.canRedownload)
+        if !Task.isCancelled { UserDefaults.standard.set(Date(), forKey: lastSweepKey) }
+    }
+}
+
+enum MobileAccent {
+    // The native controls and the embedded editor share the same color roles.
+    static func rgb(_ name: String, dark: Bool, increasedContrast: Bool) -> Int {
+        let palette: (light:Int, dark:Int, strongerLight:Int, strongerDark:Int)
+        switch name {
+        case "Forest": palette = (0x166E4D, 0x7AD7AB, 0x095236, 0xB2F9D7)
+        case "Plum": palette = (0x864A92, 0xD7A7EC, 0x682B75, 0xF4D6FF)
+        case "Amber": palette = (0x985309, 0xF9BE75, 0x743D03, 0xFFDCAB)
+        default: palette = (0x1462AE, 0x8FC5FF, 0x084A87, 0xC5E3FF)
+        }
+        if increasedContrast { return dark ? palette.strongerDark : palette.strongerLight }
+        return dark ? palette.dark : palette.light
+    }
+}
+
+func mobileAccent(_ name: String) -> Color {
+    Color(uiColor: UIColor { traits in
+        let rgb = MobileAccent.rgb(name, dark:traits.userInterfaceStyle == .dark,
+                                   increasedContrast:traits.accessibilityContrast == .high)
+        return UIColor(red:CGFloat((rgb >> 16) & 255) / 255, green:CGFloat((rgb >> 8) & 255) / 255,
+                       blue:CGFloat(rgb & 255) / 255, alpha:1)
+    })
+}
+
+private struct NotesWorkspace: View {
+    @ObservedObject var store: LibraryStore
+    @StateObject private var sync: JoplinSync
+    @StateObject private var privacy: MobilePrivacy
+    @Environment(\.scenePhase) private var phase
+    @State private var captureError: String?
+    @AppStorage("capture.shareBook") private var captureBook = ""
+    @AppStorage("capture.retry") private var captureRetry = 0
+    @AppStorage("capture.waiting") private var failedCaptures = 0
+    @AppStorage("widgets.showTitles") private var widgetTitles = false
+    @AppStorage("widgets.selectedNote") private var widgetSelection = ""
+
+    init(store: LibraryStore) {
+        self.store = store
+        if LotsOfNotesApp.uiTestID == nil {
+            _sync = StateObject(wrappedValue: JoplinSync(store: store))
+        } else {
+            _sync = StateObject(wrappedValue: JoplinSync(store: store, defaults: LotsOfNotesApp.preferences, readCredentials: { nil },
+                writeCredentials: { _ in throw JoplinFault.message("Server access is disabled during UI testing.") }))
+        }
+        _privacy = StateObject(wrappedValue: MobilePrivacy(store: store, defaults: LotsOfNotesApp.preferences))
+    }
+
+    var body: some View {
+        Group {
+            if privacy.appLocked {
+                ContentUnavailableView {
+                    Label("Lots of Notes is locked", systemImage: "lock.fill")
+                } description: {
+                    if !privacy.message.isEmpty { Text(privacy.message) }
+                } actions: {
+                    Button("Unlock") { Task { _ = await privacy.unlock() } }
+                        .buttonStyle(.borderedProminent).disabled(privacy.authenticating)
+                }
+            } else {
+                LibraryView()
+            }
+        }
+        .environmentObject(store)
+        .environmentObject(sync)
+        .environmentObject(privacy)
+        .overlay {
+            if phase != .active {
+                ZStack { Color(uiColor: .systemBackground); Image(systemName: "book.closed").font(.largeTitle).foregroundStyle(.secondary) }
+                    .ignoresSafeArea().accessibilityHidden(true)
+            }
+        }
+        .onChange(of: phase, initial: true) { _, next in
+            if next == .background { captureError = nil; sync.suspend(); privacy.relock(); AttachmentMaintenance.schedule(for: store) }
+            if next == .active && !privacy.appLocked { sync.resume(); importInbox() }
+        }
+        .task(id: phase) {
+            guard phase == .active else { return }
+            while !Task.isCancelled {
+                await AttachmentMaintenance.sweepIfDue(store,active:sync)
+                do { try await Task.sleep(for: .seconds(6 * 3600)) } catch { return }
+            }
+        }
+        .onChange(of: privacy.appLocked) { _, locked in
+            if locked { captureError = nil; sync.suspend(); sync.lockEncryption() }
+            else if phase == .active { sync.resume(); importInbox() }
+        }
+        .onChange(of: store.notes, initial: true) { _, _ in refreshWidgets() }
+        .onChange(of: widgetTitles) { _, _ in refreshWidgets() }
+        .onChange(of: widgetSelection) { _, _ in refreshWidgets() }
+        .onChange(of: privacy.appLockEnabled) { _, _ in refreshWidgets() }
+        .onChange(of: captureBook, initial: true) { _, selected in
+            if LotsOfNotesApp.uiTestID == nil {
+                SharedCaptureInbox.hasCustomDestination = !selected.isEmpty
+            }
+        }
+        .onChange(of: store.changeSequence) { _, _ in
+            if phase == .active && !privacy.appLocked { sync.scheduleSync() }
+        }
+        .onChange(of:captureRetry) { _,_ in importInbox() }
+        .alert("Shared items waiting", isPresented: Binding(get: {captureError != nil}, set: {if !$0 {captureError = nil}})) {
+            Button("Retry") { captureError = nil; captureRetry += 1 }
+            Button("Later",role:.cancel) { captureError = nil }
+        } message: { Text(captureError ?? "") }
+    }
+
+    private func refreshWidgets() {
+        guard LotsOfNotesApp.uiTestID == nil else { return }
+        let snapshot: WidgetNotes
+        if widgetTitles && !privacy.appLockEnabled {
+            let eligible = store.eligibleWidgetNotes()
+            func summary(_ note: LibraryNote, includeText: Bool) -> WidgetNote {
+                WidgetNote(id: note.id, title: String((note.title.isEmpty ? "Untitled" : note.title).prefix(160)),
+                           excerpt: includeText ? String(MobileNoteText.preview(note).prefix(260)) : "")
+            }
+            snapshot = WidgetNotes(list: eligible.prefix(4).map { summary($0, includeText: false) },
+                                   selected: eligible.first { $0.id == widgetSelection }.map { summary($0, includeText: true) })
+        } else { snapshot = privacy.appLockEnabled ? .locked : .empty }
+        if (try? snapshot.writeIfChanged()) == true {
+            WidgetCenter.shared.reloadTimelines(ofKind: "LotsRecentNotes")
+            WidgetCenter.shared.reloadTimelines(ofKind: "LotsSelectedNote")
+        }
+    }
+
+    private func importInbox() {
+        guard !privacy.appLocked, !store.applicationLocked, LotsOfNotesApp.uiTestID == nil else { return }
+        do {
+            let captures = try SharedCaptureInbox.pending()
+            guard !captures.isEmpty else { failedCaptures = 0; captureError = nil; return }
+            failedCaptures = captures.count
+            let target: String?
+            if captureBook.isEmpty {
+                target = nil // A shared capture always defaults to the private Personal Inbox.
+            } else {
+                guard let book = store.captureBooks().first(where:{ $0.id == captureBook }) else {
+                    captureError = "Your capture notebook is unavailable. Choose a private notebook in Settings → Capture and retry."
+                    return
+                }
+                target = book.id
+            }
+            let errors = store.drainCaptures(captures,notebookID:target) { try SharedCaptureInbox.acknowledge($0) }
+            failedCaptures = errors.count
+            if let message = errors.values.first {
+                captureError = "\(failedCaptures) waiting. \(message) The original items are still saved for retry."
+            } else {
+                // A corrupted manifest can have been skipped alongside good items.
+                failedCaptures = try SharedCaptureInbox.pending().count
+                captureError = nil
+            }
+        } catch {
+            failedCaptures = max(failedCaptures,1)
+            captureError = error.localizedDescription
+        }
+    }
+}

@@ -1,0 +1,80 @@
+# Lots of Notes for iPhone and iPad
+
+Lots of Notes saves notes on the device and can synchronize them with a Joplin Server. Tap a writable note to start editing. A visual edit to an imported Markdown note saves rich text under its existing Joplin ID. Recently opened attachments stay available offline.
+
+**Undo and Redo** are the curved arrows beside the paperclip. They work on the title and body, including checkbox toggles and attachments. With a hardware keyboard use ⌘Z and ⇧⌘Z. Each reversal saves like any other edit. The Markdown source sheet keeps separate controls for the draft.
+
+Opening a note starts a new history. The rich editor retains up to 100 steps, fewer for large notes. Editing after Undo clears Redo. Use version history for earlier saved content.
+
+When you tap near the bottom of a note, the editor scrolls the insertion point above the keyboard and formatting toolbar. You can still scroll away to read another part of the note.
+
+## Run in Xcode
+
+1. Extract the complete project. Keep the `app` and `ios` directories beside each other because both clients use the same editing engine.
+2. Open `ios/LotsOfNotes.xcodeproj` in Xcode. Select the **LotsOfNotes** scheme and an iPhone or iPad simulator, then choose **Product → Run**. The deployment target is iOS 17.
+3. For a physical device, select your Apple development team under **Signing & Capabilities** on the app, **NotesShare** and **NotesWidget** targets. Device signing requires an App Group provisioned for all three. The included group is `group.net.lotsofnotes.shared`. If your team uses a different identifier, update the entitlement and the group constants in SharedCaptureInbox.swift and WidgetNotes.swift. Choose the phone as the run destination and run the app.
+
+This source kit includes the app and both extensions. Build with your team to install on a physical device or distribute through TestFlight. The project includes its generated scheme and embeds its JavaScript dependencies. XcodeGen is only needed after changing project.yml.
+
+## Pull to sync and copy links
+
+Pull down from the top of the Library, a note list, or the notebook grid to run a Joplin sync. With no server connected, this opens Settings. The refresh spinner waits for the current sync to finish. A short message confirms the result or shows pending changes and conflicts.
+
+Long-press a note or notebook and tap **Copy App Link**. You can also use **Note actions** in the editor or **List options → Notebook actions** inside a notebook. Paste the link into another note or an app that accepts custom URLs. Tapping it opens Lots of Notes in the correct space. The link keeps working after a rename and contains only the item type and ID. The receiving device must already have access to the item. Sync that device first if the item is new. Locked content still requires authentication.
+
+## Lists and checklists
+
+From **List options → Sort notes**, choose a field and direction in a notebook or tag. Each notebook remembers its own choice. Tags remember their sort separately in each space. Use **Use default sort** to follow the library setting again. If the notebook has a synced arrangement, **Use manual order** restores it. Sorting by date or title on one device leaves that arrangement intact.
+
+Note lists show the title and date together, with up to one line of preview underneath. The current notebook name is omitted from its own note list. For a single line at standard text sizes, choose **List options → Use compact list**. **Show note previews** restores previews. The library tree keeps its expandable hierarchy and notebook counts. Tap Notebooks for a grid of covers.
+
+Long-press a notebook and tap **Change cover**. Tap a folder, notebook or landscape to use it. To use your own image, tap **Choose a photo**. The preview keeps transparency and offers **Remove white background** when it detects white around the subject. Tap **Use photo** to apply it. Covers are local to this device.
+
+The formatting bar groups bulleted lists, numbered lists and checklists next to the paperclip. Tap the paperclip to choose a file, take a photo, open the photo library, scan a document or draw. Cancel returns to the previous insertion point. The top row contains Find, Note information and one Note actions menu (…). The lower status row appears only for messages or to leave a code block. An inline save warning clears after the latest edit saves successfully. Other warnings stay visible.
+
+In the visual editor, Return creates another task. Backspace on an empty task or deleting the last text in a simple task leaves a regular typing line. Deleting part of a label keeps the checkbox and its checked state.
+
+## Markdown and collapsible sections
+
+Choose **Import Markdown** from the note list menu to open one or more UTF-8 `.md` or `.markdown` files. Each becomes a new note titled from its filename. Imports from a notebook go there. Other lists use the private Inbox. The file limit is 16 MiB each and 64 MiB per selection. **Capture → Import files** still adds files as attachments.
+
+Choose **Note actions → Export → Markdown only** to share one note. Use **Export notes… → Markdown only** from a list for a ZIP with one file per note. Markdown notes export their stored source. Rich-text notes are converted, so some styling and merged cells may change. Attachment references remain linked to the Joplin library. Use HTML for downloaded attachments.
+
+Insert a collapsible section with **More → Collapsible section** in the formatting toolbar. Enter a title and press Return to type in the content field. Tap the chevron to collapse or expand the section. Placeholder text is excluded from saves and exports.
+
+## Portable export and restore
+
+Choose **Markdown with files and folders (ZIP)** from the note export menu or turn on **Markdown with files and folders** in **Export notes**. A notebook with no active search offers **Include nested notebooks**. This makes an unencrypted ZIP of private notes, source, tags, notebook paths, memberships, original files, note dates and Joplin task data. Older packages without the optional dates and task fields remain readable. Missing bytes must download successfully. Locked or shared items and conflicts require separate review.
+
+In Files, extract the ZIP. Choose **Import portable folder** and select the folder containing LotsOfNotes.json. A Mac portable folder works directly. Check the counts and choose **Import into a new notebook**. Verified copies get new IDs and sync through your connected account. Outside links are disconnected. Restore only trusted packages. For edited Markdown use the ordinary file importer. A ZIP is limited to less than 4 GiB per entry and overall, and 65,535 files. For either platform, use smaller packages if note source exceeds 256 MiB total, an individual text file exceeds 64 MiB or the manifest exceeds 16 MiB.
+
+## Recovery, search and capture
+
+Tap an empty Recent notes or Single note widget to open widget setup. App lock hides note content in both widgets. The Share extension keeps the private destination separate from the item summary and warnings. To protect notebook names, a custom destination is identified by its setting. Confirm the actual notebook in **Settings → Capture**.
+
+- Open **Sync and recovery** to review changes, source drafts and local conflict copies. **Keep both** creates separate notes. Eligible private conflicts can also be combined in a third note. A local draft moves to recoverable Trash only after confirmation of the unchanged merged note and files. If versions change first, compare them again.
+- Local access protection and Joplin locks have different remedies. Authenticate locally for a device lock. For a Joplin lock, unlock or decrypt in Joplin and sync. If deletion is blocked, **Move eligible notes** leaves protected items where they are.
+- Set a private capture destination for each space and a widget destination in Settings. Check the capture inbox for failures and retry. Use the list search filters for attachments, open tasks, conflicts, pending uploads, pinned notes (`is:pinned`) or Quick Access (`is:starred`). You can also search by attachment filename.
+- Give a saved search a name to keep its scope and query together. Long-press a saved search to rename it. A name must be unique within its space.
+- When a note or notebook moves away from a protected parent, the device retains its lock. Authenticate to remove it intentionally.
+- **Keep offline** tracks missing files and retries downloads. **Wi-Fi only for attachments** applies to uploads and downloads. Leave the app open on Wi-Fi until downloads finish if you need the files offline.
+
+## Write and sync
+
+The editor’s Find button searches the current note. Use the up and down arrows to step through matches. Close Find with ×. Changing the query clears a stale **No match** message.
+
+If a restored library does not match the saved Joplin account, the app pauses sync. Sign in again with the original account in Sync Settings. The app verifies uploads before clearing them from the queue when the server only supplies a date or a weak revision check.
+
+Open **Settings → Joplin Server** in the library sidebar. Enter the server’s HTTPS base address and the email and password for your Joplin account. Notes save locally as you type. While the app is open, it schedules sync after edits, checks when returning to the foreground, and checks every five minutes. Sync brings in attachment metadata. Opening a note downloads all its attached files, including filename-only links. Turn off **Settings → Attachments → Download when opening a note** to fetch files by tapping them. Synced copies become eligible for background cleanup after the selected retention period (seven days by default) without use. iOS chooses when to run background refresh. The app also checks while open. Opening the note again can download an offloaded file. Pending uploads and files in an open note stay on the device.
+
+The attachment display menu appears only after the file renders successfully. A file without a working preview appears as a filename link. Download and retry actions remain available when needed.
+
+Tap below the last image, PDF, or filename to continue a note. With a hardware keyboard, Down Arrow from the final attachment moves to the typing line. The line is excluded from the saved note until used.
+
+For notebook sharing, open a notebook’s actions and choose **Share notebook**. The owner can invite or remove members. Accounts that support share permissions can choose edit or view access. Recipients find invitations under **Settings → Notebook invitations**.
+
+Personal accounts already using Joplin’s native encryption support master-password unlock for notes and attachments. Older encryption methods and encrypted notebook invitations require the official Joplin client. When another client edits a note concurrently, the app checks versions before uploading and preserves detected conflicts. The app uses a strong ETag or Last-Modified value when available. Otherwise it compares the item immediately before writing and checks the result before clearing the pending edit. This leaves a short window for simultaneous edits on servers without conditional writes. If a change remains pending, use **Settings → Sync and recovery → Retry sync**.
+
+## Verification and coverage
+
+The Xcode scheme includes isolated interface tests under UITests. Tests use a disposable local library. Host checks under Tests exercise the offline store, sync, encryption, share sheet and library navigation. The feature checklist records available features and remaining differences from UpNote. [Feature checklist](FEATURES.md)

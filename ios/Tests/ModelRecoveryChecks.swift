@@ -1,0 +1,389 @@
+// Each case uses a disposable SQLite database without a network connection.
+import Foundation
+
+@main @MainActor
+struct ModelRecoveryChecks {
+    static func main() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("model-review-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let image = root.appendingPathComponent("pixel.png")
+        try Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")!.write(to: image)
+
+        func profile(_ name: String) throws -> LibraryStore {
+            try LibraryStore(directory: root.appendingPathComponent(name))
+        }
+
+        try removeParent(profile("deleted-folder"))
+        try parentFirst(profile("parent-first"))
+        try revokedShare(profile("revoked"))
+        try renameAndTrash(profile("renamed-folder"))
+        try recoverAttachment(profile("recovered-image"), image)
+        try mergeAndRestart(profile("merge-restart"), image)
+        try mergeWhileChanged(profile("merge-changed"))
+        try invite(profile("linked-note"))
+        try await purge(profile("purge"), image)
+        try copySharedImage(profile("shared-image"), image)
+        try lockedChild(profile("joplin-lock"))
+        try sameTime(profile("same-time"))
+        try sameField(profile("overlapping-folder-edits"))
+        try legacyQueue(profile("legacy-queue"))
+        try lateAcknowledgment(profile("acknowledgment"))
+        try draftDeletion(profile("safe-drafts"))
+        try await pin(profile("offline"), image)
+        try capture(profile("capture"))
+        try referenceRewrite()
+        print("Model recovery, synchronization, sharing, capture and offline checks passed.")
+    }
+
+    // Simulate clean initial synchronization without any network access.
+    static func acknowledgeAll(_ store: LibraryStore) throws {
+        for row in store.pendingSyncItems() { try store.acknowledgeSync(token: row.token) }
+    }
+
+    static func removeParent(_ store: LibraryStore) throws {
+        let parent = try store.createNotebook(title: "Parent")
+        let child = try store.createNotebook(title: "Child", parentID: parent.id)
+        try acknowledgeAll(store)
+        let note = try store.createNote(notebookID: child.id, title: "Offline", body: "Local draft")
+        try store.applyRemoteDeletion(id: child.id, type: 2)
+        try store.applyRemoteDeletion(id: parent.id, type: 2)
+        let pending = store.pendingSyncItems().contains { $0.item.id == note.id }
+        precondition(!pending && store.note(id: note.id) == nil)
+        let recovered = store.notes.filter { $0.isConflict && $0.body == "Local draft" }
+        precondition(recovered.count == 1 && store.syncIssues == 1)
+        try store.applyRemoteDeletion(id: note.id, type: 1)
+        let reopened = try LibraryStore(directory: store.directory)
+        precondition(reopened.note(id: recovered[0].id)?.body == "Local draft")
+        try reopened.moveNote(id: recovered[0].id, to: recovered[0].notebookID)
+        let uploads = reopened.pendingSyncItems().map { $0.item.id }
+        precondition(uploads == [recovered[0].notebookID, recovered[0].id])
+    }
+
+    static func renameAndTrash(_ store: LibraryStore) throws {
+        let book = try store.createNotebook(title: "Original")
+        try acknowledgeAll(store)
+        var remote = store.data.items[book.id]!
+        try store.renameNotebook(id: book.id, title: "Renamed")
+        remote.fields["updated_time"] = String(remote.libraryUpdated + 2000)
+        remote.fields["deleted_time"] = String(remote.libraryUpdated - 1)
+        remote.fields["user_data"] = #"{"remote":{"example":1}}"#
+        try store.applyRemote(remote)
+        guard let next = store.pendingSyncItems().first(where: { $0.item.id == book.id })?.item else {
+            preconditionFailure("Concurrent folder rename lost")
+        }
+        precondition(next.title == "Renamed" && next.libraryDeleted == remote.libraryDeleted)
+        precondition(next.fields["user_data"] == remote.fields["user_data"])
+        precondition(store.pendingSyncItems().first?.baseDigest == remote.syncDigest)
+    }
+
+    static func parentFirst(_ store: LibraryStore) throws {
+        let parent = try store.createNotebook(title:"Root")
+        let child = try store.createNotebook(title:"Child",parentID:parent.id)
+        try acknowledgeAll(store)
+        let note = try store.createNote(notebookID:child.id,body:"Before restart")
+        try store.applySyncPage([.remove(parent.id)],cursor:"one",account:"test")
+        let reopened = try LibraryStore(directory:store.directory)
+        precondition(reopened.syncCursor(for:"test") == "one")
+        try reopened.applySyncPage([.remove(child.id), .remove(note.id)],cursor:"two",account:"test")
+        precondition(reopened.pendingSyncItems().isEmpty && reopened.syncIssues == 1)
+        precondition(reopened.notes.contains { $0.isConflict && $0.body == "Before restart" })
+    }
+
+    static func revokedShare(_ store: LibraryStore) throws {
+        let book = try store.createNotebook(title:"Shared")
+        let scope = LibraryStore.id()
+        try store.applySharedNotebook(id:book.id,shareID:scope)
+        try acknowledgeAll(store)
+        let note = try store.createNote(notebookID:book.id,body:"Restricted draft")
+        try store.applySharePermissions([:],owned:[])
+        try store.applySyncPage([.remove(book.id), .remove(note.id)],cursor:"two",account:"test")
+        precondition(store.pendingSyncItems().isEmpty && store.notes.isEmpty)
+        let conflicts = store.data.items.values.filter { $0.fields["is_conflict"] == "1" }
+        precondition(conflicts.count == 1 && conflicts[0].libraryShare == scope)
+    }
+
+    static func recoverAttachment(_ store: LibraryStore, _ image: URL) throws {
+        let book = try store.createNotebook(title: "Projects")
+        let note = try store.createNote(notebookID: book.id, title: "Draft")
+        try acknowledgeAll(store)
+        let file = try store.attachFile(image, to: note.id)
+        // Simulate the editor's recovery handler when the original save fails.
+        try store.preserveFailedEdit(id: note.id, title: "Recovered",
+                                     text: "<img src=\":/\(file.id)\">", format: 2)
+        guard let conflict = store.notes.first(where: { $0.isConflict }) else {
+            preconditionFailure("Missing recovery copy")
+        }
+        try store.moveNote(id: conflict.id, to: book.id)
+        let ids = Set(store.pendingSyncItems().map { $0.item.id })
+        precondition(ids.contains(conflict.id) && ids.contains(file.id))
+        precondition(store.data.settings.stagedFiles?[file.id] == nil)
+        let resource = store.data.items[file.id]!
+        try store.applyRemote(resource)
+        precondition(store.pendingSyncItems().contains { $0.item.id == file.id })
+        let reopened = try LibraryStore(directory: store.directory)
+        let bytes = try Data(contentsOf:reopened.localResourceURL(id:file.id,noteID:conflict.id)!)
+        let original = try Data(contentsOf:image)
+        precondition(bytes == original)
+        let receiver = try LibraryStore(directory:store.directory.appendingPathComponent("recipient"))
+        try receiver.applyRemote(store.data.items[book.id]!)
+        for change in reopened.pendingSyncItems() { try receiver.applyRemote(change.item) }
+        try receiver.storeDownloadedResource(resource, source:reopened.syncResourceURL(id:file.id)!)
+        let received = try Data(contentsOf:receiver.localResourceURL(id:file.id,noteID:conflict.id)!)
+        precondition(received == original)
+    }
+
+    static func invite(_ store: LibraryStore) throws {
+        let book = try store.createNotebook(title: "Shared")
+        let target = try store.createNote(notebookID: book.id, title: "Target")
+        _ = try store.createNote(notebookID: book.id, title: "Index", body: "<a href=\":/\(target.id)\">Target</a>")
+        let contents = try store.invitationContents(book.id)
+        precondition(contents.count == 3)
+        let privateBook = try store.createNotebook(title:"Unshared")
+        let privateNote = try store.createNote(notebookID: privateBook.id)
+        _ = try store.createNote(notebookID: book.id, title: "Other",
+            body: "<a href=\":/\(privateNote.id)#section\">Private</a>")
+        let updated = try store.invitationContents(book.id)
+        precondition(updated.count == 4 && updated[privateNote.id] == nil)
+    }
+
+    static func mergeAndRestart(_ store: LibraryStore, _ image: URL) throws {
+        let book = try store.createNotebook(title:"Private")
+        let note = try store.createNote(notebookID:book.id,title:"Original",body:"<p>Current text</p>")
+        let originalFile = try store.attachFile(image,to:note.id)
+        let body = note.body + "<img src=\":/\(originalFile.id)\">"
+        let current = try store.saveNote(id:note.id,title:note.title,body:body,expectedUpdatedAt:note.updatedAt)
+        try acknowledgeAll(store)
+        let file = try store.attachFile(image,to:current.id)
+        try store.preserveFailedEdit(id:current.id,title:"Draft",text:"Draft text\n\n![image](:/\(file.id))",
+                                     format:1)
+        let draft = store.notes.first(where:{ $0.isConflict })!
+        precondition(store.canMergeConflict(draft,current:current))
+        let merged = try store.mergeConflict(draft,current:current)
+        precondition(store.note(id:draft.id) == draft && store.note(id:current.id) == current)
+        precondition(merged.id != current.id && merged.id != draft.id && !merged.isConflict)
+        precondition(merged.body.contains("Draft text") && merged.body.contains("Current text"))
+        precondition(store.localResourceURL(id:file.id,noteID:merged.id) != nil)
+        precondition(store.localResourceURL(id:originalFile.id,noteID:merged.id) != nil)
+        precondition(store.revisions(noteID:current.id).contains { $0.body == current.body && $0.preserve == true })
+        precondition(store.revisions(noteID:draft.id).contains { $0.body == draft.body && $0.preserve == true })
+        let queue = store.pendingSyncItems()
+        precondition(queue.map { $0.item.id } == [file.id,merged.id])
+        try store.applyRemote(queue[1].item)
+        let restarted = try LibraryStore(directory:store.directory)
+        precondition(restarted.mergedConflictCopyID(draft.id) == merged.id && restarted.syncIssues == 1)
+        precondition(!restarted.canMergeConflict(draft,current:current))
+        precondition(restarted.note(id:draft.id) == draft)
+        try restarted.acknowledgeSync(token:queue[0].token)
+        let after = try LibraryStore(directory:store.directory)
+        precondition(after.syncIssues == 0 && after.mergedConflictCopyID(draft.id) == nil)
+        precondition(after.note(id:current.id) == current && after.note(id:merged.id) == merged)
+        precondition(after.note(id:draft.id)!.deletedAt > 0 && after.note(id:draft.id)?.body == draft.body)
+        try after.restoreNote(id:draft.id)
+        precondition(after.syncIssues == 1 && after.localResourceURL(id:file.id,noteID:draft.id) != nil)
+    }
+
+    static func mergeWhileChanged(_ store: LibraryStore) throws {
+        let book = try store.createNotebook(title:"Book")
+        let current = try store.createNote(notebookID:book.id,title:"Current",body:"Server")
+        let other = try store.createNote(notebookID:book.id,title:"Other")
+        try acknowledgeAll(store)
+        try store.preserveFailedEdit(id:current.id,title:"Draft",text:"Local",format:2)
+        let draft = store.notes.first(where:{ $0.isConflict })!
+        precondition(!store.canMergeConflict(draft,current:other))
+        let merged = try store.mergeConflict(draft,current:current)
+        var inbound = store.data.items[current.id]!
+        inbound.body = "Changed while merging"
+        try store.applyRemote(inbound)
+        try acknowledgeAll(store)
+        precondition(store.syncIssues == 1 && store.note(id:draft.id) == draft)
+        precondition(store.note(id:merged.id)?.body == merged.body)
+        precondition(store.mergedConflictCopyID(draft.id) == nil)
+        precondition(!store.canMergeConflict(draft,current:current))
+        precondition((try? store.mergeConflict(draft,current:current)) == nil)
+        let revised = store.note(id:current.id)!
+        let copy = try store.mergeConflict(draft,current:revised)
+        try store.saveNote(id:copy.id,title:"Updated merge",body:"Different body",expectedUpdatedAt:copy.updatedAt)
+        precondition(store.mergedConflictCopyID(draft.id) == nil)
+        try acknowledgeAll(store)
+        precondition(store.syncIssues == 1 && store.note(id:draft.id) == draft)
+        try store.setNotebookLocked(id:book.id,true)
+        precondition(!store.canMergeConflict(draft,current:revised))
+    }
+
+    static func purge(_ store: LibraryStore, _ image: URL) async throws {
+        let book = try store.createNotebook(title: "Projects")
+        let note = try store.createNote(notebookID: book.id, title: "Draft")
+        try acknowledgeAll(store)
+        let file = try store.attachFile(image, to: note.id)
+        // Abandon the insertion before the editor saves a reference.
+        try store.trashNote(id: note.id)
+        try store.emptyTrash(store.trashSelection(space: "personal"))
+        try acknowledgeAll(store)
+        _ = await store.offloadUnusedAttachments(now: Date().addingTimeInterval(400 * 86400))
+        precondition(store.syncResourceURL(id: file.id) == nil)
+        precondition(store.data.settings.stagedFiles?[file.id] == nil)
+        precondition(store.data.items[file.id] == nil)
+    }
+
+    static func copySharedImage(_ store: LibraryStore, _ image: URL) throws {
+        let book = try store.createNotebook(title: "To share")
+        let other = try store.createNotebook(title: "Private")
+        let note = try store.createNote(notebookID: book.id, title: "Index")
+        let file = try store.attachFile(image, to: note.id)
+        let body = "<img data-resource-id=\"\(file.id)\" src=\":/\(file.id)\">"
+        try store.saveNote(id: note.id, title: note.title, body: body,
+                           expectedUpdatedAt: note.updatedAt, markupLanguage: 2)
+        _ = try store.createNote(notebookID: other.id, title: "Private copy", body: body)
+        try acknowledgeAll(store)
+        try store.applySharedNotebook(id: book.id, shareID: LibraryStore.id())
+        let row = store.data.items[note.id]!
+        let ids = store.resourceIDs(in: row)
+        precondition(ids.count == 1 && !ids.contains(file.id) && !row.body.contains(file.id))
+        let newID = ids.first!
+        precondition(row.body == "<img data-resource-id=\"\(newID)\" src=\":/\(newID)\">")
+        precondition(store.localResourceURL(id:newID,noteID:note.id) != nil)
+        precondition(store.resource(id:file.id,noteID:note.id) == nil)
+        try acknowledgeAll(store)
+        try store.applySharedNotebook(id: book.id, shareID: "")
+        let restored = try store.shareTransitionItems(notebookID:book.id)
+        let files = restored.filter { $0.type == 4 }
+        precondition(files.count == 1 && files[0].id != newID && files[0].id != file.id)
+        precondition(files[0].libraryShare.isEmpty)
+    }
+    static func lockedChild(_ store: LibraryStore) throws {
+        let book = try store.createNotebook(title:"Parent")
+        let note = try store.createNote(notebookID:book.id, title:"Hidden child")
+        try acknowledgeAll(store)
+        var incoming = store.data.items[note.id]!
+        incoming.fields["is_locked"] = "1"
+        incoming.fields["updated_time"] = String(incoming.libraryUpdated + 1000)
+        try store.applyRemote(incoming)
+        store.setUnlocked(true)
+        precondition(store.note(id:note.id) == nil && !store.isDirectlyLocked(id:note.id))
+        do {
+            try store.trashNotebook(id:book.id)
+            preconditionFailure("Joplin lock bypass")
+        } catch {
+            precondition(error.localizedDescription.contains("Unlock in Joplin"))
+            precondition(!error.localizedDescription.contains("Hidden child"))
+        }
+    }
+
+    static func sameTime(_ store: LibraryStore) throws {
+        let book = try store.createNotebook(title:"Folder")
+        let note = try store.createNote(notebookID:book.id,title:"Note",body:"Original")
+        try acknowledgeAll(store)
+        var incoming = store.data.items[note.id]!
+        let saved = try store.saveNote(id:note.id,title:"Note",body:"First",expectedUpdatedAt:note.updatedAt)
+        try store.saveNote(id:note.id,title:"Note",body:"Second",expectedUpdatedAt:saved.updatedAt)
+        let reopened = try LibraryStore(directory:store.directory)
+        precondition(reopened.pendingSyncItems().first?.baseDigest == incoming.syncDigest)
+        try reopened.applyRemote(incoming)
+        precondition(reopened.note(id:note.id)?.body == "Second" && reopened.syncIssues == 0)
+        incoming.body = "Different content, unchanged timestamp"
+        try reopened.applyRemote(incoming)
+        precondition(reopened.pendingSyncItems().isEmpty)
+        precondition(reopened.note(id:note.id)?.body == incoming.body)
+        precondition(reopened.notes.contains { $0.isConflict && $0.body == "Second" })
+    }
+
+    static func sameField(_ store: LibraryStore) throws {
+        let book = try store.createNotebook(title:"Before")
+        try acknowledgeAll(store)
+        var remote = store.data.items[book.id]!
+        try store.renameNotebook(id:book.id,title:"Local name")
+        remote.title = "Other name"
+        try store.applyRemote(remote)
+        precondition(store.data.items[book.id]?.title == "Other name")
+        precondition(store.pendingSyncItems().isEmpty)
+        precondition(store.notes.contains { $0.isConflict && $0.body.contains("Local name") })
+    }
+
+    static func legacyQueue(_ store: LibraryStore) throws {
+        let book = try store.createNotebook(title:"Book")
+        let note = try store.createNote(notebookID:book.id,title:"Note")
+        try acknowledgeAll(store)
+        var remote = store.data.items[note.id]!
+        try store.saveNote(id:note.id,title:note.title,body:"Local",expectedUpdatedAt:note.updatedAt)
+        try store.transaction { state in
+            for token in state.pending.keys { state.pending[token]?.baseDigest = nil }
+        }
+        remote.body = "Server"
+        let restarted = try LibraryStore(directory: store.directory)
+        try restarted.applyRemote(remote)
+        precondition(restarted.note(id:note.id)?.body == "Server")
+        precondition(restarted.notes.contains { $0.isConflict && $0.body == "Local" })
+    }
+
+    static func lateAcknowledgment(_ store: LibraryStore) throws {
+        let book = try store.createNotebook(title:"Parent")
+        let note = try store.createNote(notebookID:book.id,title:"Note")
+        let first = store.pendingSyncItems().first(where:{ $0.item.id == note.id })!
+        try store.saveNote(id:note.id,title:"Note",body:"Later",expectedUpdatedAt:note.updatedAt)
+        try store.acknowledgeSync(token:first.token)
+        let reopened = try LibraryStore(directory:store.directory)
+        let second = reopened.pendingSyncItems().first(where:{ $0.item.id == note.id })!
+        precondition(second.baseDigest == first.item.syncDigest && second.baseUpdatedAt == first.item.libraryUpdated)
+        try acknowledgeAll(reopened)
+        var incoming = reopened.data.items[note.id]!
+        try reopened.trashNote(id:note.id)
+        try reopened.emptyTrash(reopened.trashSelection(space:"personal"))
+        incoming.body = "Fresher than the deletion"
+        try reopened.applyRemote(incoming)
+        precondition(reopened.pendingSyncItems().isEmpty && reopened.note(id:note.id)?.body == incoming.body)
+    }
+
+    static func draftDeletion(_ store: LibraryStore) throws {
+        let book = try store.createNotebook(title:"Protected")
+        let note = try store.createNote(notebookID:book.id, title:"Draft")
+        try acknowledgeAll(store)
+        try store.transaction(local:false) { state in
+            state.settings.sourceDrafts = [note.id: .init(body:"Markdown draft", baseUpdatedAt:note.updatedAt)]
+        }
+        precondition((try? store.invitationContents(book.id)) == nil)
+        try store.setNotebookLocked(id:book.id,true)
+        try store.applyRemoteDeletion(id:book.id,type:2)
+        precondition(store.notes.isEmpty && store.data.settings.sourceDrafts?[note.id] == nil)
+        store.setUnlocked(true)
+        precondition(store.notes.count == 1 && store.notes[0].isConflict && store.notes[0].body == "Markdown draft")
+        precondition(store.isDirectlyLocked(id:store.notes[0].id))
+    }
+
+    static func pin(_ store: LibraryStore, _ image: URL) async throws {
+        let book = try store.createNotebook(title:"Parent")
+        let other = try store.createNotebook(title:"Secondary")
+        let note = try store.createNote(notebookID:book.id,title:"Note")
+        let file = try store.attachFile(image,to:note.id)
+        try store.saveNote(id:note.id,title:note.title,body:"<img src=\":/\(file.id)\">",
+                           expectedUpdatedAt:note.updatedAt)
+        try store.setMembership(noteID:note.id,notebookID:other.id,included:true)
+        try store.setOffline(other.id,true)
+        try acknowledgeAll(store)
+        precondition(store.offlineResourceIDs(notebookID:other.id).contains(file.id))
+        _ = await store.offloadUnusedAttachments(now:Date().addingTimeInterval(400 * 86400),verify:{ _ in true })
+        precondition(store.syncResourceURL(id:file.id) != nil)
+    }
+
+    static func capture(_ store: LibraryStore) throws {
+        let space = try store.createSpace(title:"Work")
+        let workspace = try store.createNotebook(title:"Inbox",spaceID:space.id)
+        let captured = try store.importCapturedNote(sourceID:LibraryStore.id(),title:"Incoming",body:"",attachments:[])
+        precondition(captured.notebookID != workspace.id)
+        let chosen = try store.importCapturedNote(sourceID:LibraryStore.id(),notebookID:workspace.id,
+                                                   title:"Explicit",body:"",attachments:[])
+        precondition(chosen.notebookID == workspace.id)
+    }
+
+    static func referenceRewrite() throws {
+        let old = LibraryStore.id(), new = LibraryStore.id()
+        let markdown = "![label \(old)](:/\(old))\n\n\u{60}[link](:/\(old))\u{60}\n\n\(old)"
+        let row = LibraryStore.newRow(1,body:markdown,fields:["markup_language":"1"])
+        let result = try NoteReferences.remap(row,using:[old:new])
+        precondition(result == "![label \(old)](:/\(new))\n\n\u{60}[link](:/\(old))\u{60}\n\n\(old)")
+        let video = "<video src=\":/\(old)\"><source src=\":/\(old)\"></video>"
+        let movie = LibraryStore.newRow(1,body:video,fields:["markup_language":"2"])
+        let remapped = try NoteReferences.remap(movie,using:[old:new])
+        precondition(remapped == video.replacingOccurrences(of:old,with:new))
+    }
+}

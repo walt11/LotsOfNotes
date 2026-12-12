@@ -1,0 +1,80 @@
+// Rasterize one local image or PDF page. Input and output are pipes. The
+// renderer cannot supply a filesystem path, and PDF actions are never opened.
+import CoreGraphics
+import Foundation
+import ImageIO
+import Darwin
+
+let arguments = CommandLine.arguments
+let inputLimit = 24 * 1024 * 1024
+func reject() -> Never { exit(1) }
+guard arguments.count == 4, let pageNumber = Int(arguments[2]),
+      let maxSide = Int(arguments[3]), (128...1600).contains(maxSide),
+      (1...100000).contains(pageNumber) else { reject() }
+var data = Data()
+while true {
+    let part = FileHandle.standardInput.readData(ofLength: 65536)
+    if part.isEmpty { break }
+    guard part.count <= inputLimit - data.count else { reject() }
+    data.append(part)
+}
+guard !data.isEmpty else { reject() }
+var pageCount = 1
+let outputImage: CGImage
+
+switch arguments[1] {
+case "pdf":
+    guard let provider = CGDataProvider(data: data as CFData), let document = CGPDFDocument(provider),
+          document.isUnlocked, (1...100000).contains(document.numberOfPages),
+          let page = document.page(at: pageNumber) else { reject() }
+    pageCount = document.numberOfPages
+    let crop = page.getBoxRect(.cropBox).standardized.intersection(page.getBoxRect(.mediaBox).standardized)
+    let rotated = abs(Int(page.rotationAngle) % 180) == 90
+    let width = rotated ? crop.height : crop.width
+    let height = rotated ? crop.width : crop.height
+    guard crop.origin.x.isFinite, crop.origin.y.isFinite, width.isFinite, height.isFinite,
+          width > 0, height > 0 else { reject() }
+    let longest = max(width, height)
+    let w = max(1, Int((width / longest * CGFloat(maxSide)).rounded()))
+    let h = max(1, Int((height / longest * CGFloat(maxSide)).rounded()))
+    let target = CGRect(x: 0, y: 0, width: w, height: h)
+    guard let context = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                                  space: CGColorSpaceCreateDeviceRGB(),
+                                  bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { reject() }
+    context.setFillColor(gray: 1, alpha: 1)
+    context.fill(target)
+    // getDrawingTransform can center a page without enlarging it. Apply the
+    // point-to-pixel scale ourselves; Quartz places and rotates the crop box
+    // at its natural size, including a nonzero origin.
+    let scaleX = CGFloat(w) / width, scaleY = CGFloat(h) / height
+    guard scaleX.isFinite, scaleY.isFinite else { reject() }
+    context.scaleBy(x: scaleX, y: scaleY)
+    let pointRect = CGRect(x: 0, y: 0, width: width, height: height)
+    context.concatenate(page.getDrawingTransform(.cropBox, rect: pointRect, rotate: 0, preserveAspectRatio: true))
+    context.drawPDFPage(page)
+    guard let image = context.makeImage() else { reject() }
+    outputImage = image
+case "image":
+    let accepted = Set(["public.png", "public.jpeg", "com.compuserve.gif", "org.webmproject.webp",
+                        "com.microsoft.bmp", "public.bmp", "public.tiff", "public.avif", "public.heic", "public.heif"])
+    guard pageNumber == 1, let source = CGImageSourceCreateWithData(data as CFData, nil),
+          let type = CGImageSourceGetType(source) as String?, accepted.contains(type),
+          let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString:Any],
+          let width = properties[kCGImagePropertyPixelWidth] as? NSNumber,
+          let height = properties[kCGImagePropertyPixelHeight] as? NSNumber,
+          width.doubleValue > 0, height.doubleValue > 0, width.doubleValue * height.doubleValue <= 64000000 else { reject() }
+    let options: [CFString:Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true,
+                                    kCGImageSourceCreateThumbnailWithTransform: true,
+                                    kCGImageSourceShouldCacheImmediately: true,
+                                    kCGImageSourceThumbnailMaxPixelSize: maxSide]
+    guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { reject() }
+    outputImage = image
+ default: reject()
+}
+let bytes = NSMutableData()
+guard let destination = CGImageDestinationCreateWithData(bytes, "public.png" as CFString, 1, nil) else { reject() }
+CGImageDestinationAddImage(destination, outputImage, nil)
+guard CGImageDestinationFinalize(destination), bytes.length <= 11 * 1024 * 1024 else { reject() }
+var count = UInt32(pageCount).bigEndian
+FileHandle.standardOutput.write(Data(bytes: &count, count: 4))
+FileHandle.standardOutput.write(bytes as Data)
