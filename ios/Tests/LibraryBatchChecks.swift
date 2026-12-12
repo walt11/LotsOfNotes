@@ -11,7 +11,7 @@ private func rejects(_ work: () throws -> Void) throws {
 }
 
 @main struct LibraryBatchChecks {
-  @MainActor static func main() throws {
+  @MainActor static func main() async throws {
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent(
       "lots-batch-" + UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: directory) }
@@ -204,6 +204,10 @@ private func rejects(_ work: () throws -> Void) throws {
       store.note(id: merged.id)?.body == merged.body
         && store.localResourceURL(id: resource.id, noteID: merged.id) != nil,
       "Relaunch preserves merged note and attachment")
+    try checkSelection(
+      try LibraryStore(directory: directory.appendingPathComponent("selection")))
+    try checkTagsAndUndo(
+      try LibraryStore(directory: directory.appendingPathComponent("tags-and-undo")))
     let cold = try LibraryStore(directory: directory.appendingPathComponent("cold-shared-copy"))
     let inside = try cold.createNotebook(title: "Share")
     let outside = try cold.createNotebook(title: "Private")
@@ -229,8 +233,185 @@ private func rejects(_ work: () throws -> Void) throws {
       try cold.uncachedSharedCopySources(notebookID: inside.id, destinationShareID: "new-share")
         .isEmpty,
       "A recovered local source needs no download")
+    try await checkBackgroundCommit(directory.appendingPathComponent("batch"))
     print(
       "PASS: notebook-specific synchronized manual ordering, pinned and hidden rows, rich merge order, attachment preservation, legacy formatting, tags, retained originals, stale/permission/space guards, and durable protected results."
     )
+  }
+
+  @MainActor private static func checkBackgroundCommit(_ directory: URL) async throws {
+    let store = try LibraryStore(directory:directory)
+    let book = try store.createNotebook(title:"Records")
+    let rows = (1...300).map { LibraryStore.newRow(1, title: "Record \($0)",
+      fields: ["parent_id":book.id, "markup_language":"2"]) }
+    let ids = rows.map(\.id)
+    try store.transaction { state in
+      for row in rows { state.items[row.id] = row; state.baseline[row.id] = row.libraryUpdated }
+    }
+    // Keep the worker waiting for SQLite while the main actor updates the UI.
+    var lock: OpaquePointer?
+    try require(sqlite3_open(directory.appendingPathComponent("library.sqlite3").path, &lock) == SQLITE_OK,
+      "Open second writer")
+    defer { sqlite3_close(lock) }
+    try require(sqlite3_exec(lock, "BEGIN IMMEDIATE", nil, nil, nil) == SQLITE_OK, "Hold write lock")
+    let task = Task { try await store.applyTrashAction(.move(ids), background:true) }
+    for _ in 0..<100 where store.batchActivity == nil { try await Task.sleep(for:.milliseconds(2)) }
+    try require(store.batchActivity != nil && store.notes.allSatisfy { $0.deletedAt == 0 },
+      "UI can run while commit waits and cannot see a half-saved selection")
+    try rejects { try store.trashNote(id:ids[0]) }
+    try require(sqlite3_exec(lock, "ROLLBACK", nil, nil, nil) == SQLITE_OK, "Release second writer")
+    await store.waitForBatchWrite()
+    let versions = try await task.value
+    try require(versions.count == ids.count && store.batchActivity == nil &&
+      store.notes.allSatisfy { $0.deletedAt > 0 }, "Complete selection is visible after background write")
+    try await store.applyTrashAction(.undo(versions), background:true)
+    let reopened = try LibraryStore(directory:directory)
+    try require(reopened.notes.count == ids.count && reopened.notes.allSatisfy { $0.deletedAt == 0 } &&
+      reopened.waitingCount >= ids.count, "Undo and sync intents survive relaunch")
+    _ = try reopened.createNotebook(title:"Another writer")
+    do {
+      try await store.applyTrashAction(.move(ids), background:true)
+      throw CheckError.failed("Stale batch should fail")
+    } catch LibraryError.stale {}
+    try require(store.batchActivity == nil && store.notes.allSatisfy { $0.deletedAt == 0 } &&
+      store.notebooks.contains { $0.title == "Another writer" }, "Stale batch rolled back and reloaded")
+  }
+
+  @MainActor private static func checkSelection(_ store: LibraryStore) throws {
+    let book = try store.createNotebook(title: "Journal")
+    let other = try store.createNotebook(title: "Archive")
+    func add(_ title: String = "", _ body: String = "") throws -> LibraryNote {
+      try store.createNote(notebookID: book.id, title: title, body: body)
+    }
+    func tags(_ id: String) -> Int {
+      store.data.items.values.filter { $0.type == 6 && $0.fields["note_id"] == id }.count
+    }
+    func live(_ id: String) -> Bool { store.note(id: id).map { $0.deletedAt == 0 } ?? false }
+    let one = try add("One"), two = try add("Two"), locked = try add("Locked")
+    var row = store.data.items[locked.id]!
+    row.fields["is_read_only"] = "1"
+    try store.transaction { $0.items[locked.id] = row }
+    try rejects { try store.trashNotes(ids: [one.id, locked.id]) }
+    try rejects { try store.moveNotes(ids: [one.id, locked.id], to: other.id) }
+    try rejects { try store.addTags(noteIDs: [one.id, locked.id], titles: ["Plans"]) }
+    try require(
+      live(one.id) && store.note(id: one.id)?.notebookID == book.id
+        && tags(one.id) == 0, "A blocked note must leave the others unchanged")
+    try store.addTags(noteIDs: [one.id, two.id, one.id], titles: ["Plans", "plans", "Summer"])
+    try require(
+      tags(one.id) == 2 && tags(two.id) == 2,
+      "Tags reach each note once")
+    try store.moveNotes(ids: [one.id, two.id], to: other.id)
+    try require(
+      store.note(id: one.id)?.notebookID == other.id && store.note(id: two.id)?.notebookID == other.id,
+      "Move several notes")
+    try store.trashNotes(ids: [one.id, two.id])
+    try require(!live(one.id) && !live(two.id), "Trash several notes")
+    try store.restoreNotes(ids: [one.id, two.id])
+    try require(live(one.id) && live(two.id), "Undo restores every note")
+
+    let blank = try add()
+    try require(try store.discardUntouched(blank) && store.note(id: blank.id) == nil, "Discard an untouched note")
+    let pinned = try add(), moved = try add(), starred = try add()
+    let tagged = try add(), organized = try add(), linked = try add()
+    try store.setTags(noteID: tagged.id, titles: ["Plans"])
+    try store.setMembership(noteID: organized.id, notebookID: other.id, included: true)
+    store.trackDraft(id: linked.id)
+    store.keepDraft(id: linked.id)
+    try require(try !store.discardUntouched(id: linked.id) && live(linked.id), "Keep a copied app link valid")
+    let inTag = try add()
+    try store.setTags(noteID: inTag.id, titles: ["Plans"])
+    store.trackDraft(id: inTag.id)
+    try require(try store.discardUntouched(id: inTag.id) && tags(inTag.id) == 0,
+      "Discard a blank draft that has only the automatically assigned tag")
+    let removedTag = try add()
+    try store.setTags(noteID: removedTag.id, titles: ["Plans"])
+    store.trackDraft(id: removedTag.id)
+    try store.setTags(noteID: removedTag.id, titles: [])
+    try require(try !store.discardUntouched(id: removedTag.id) && live(removedTag.id),
+      "Removing the automatic tag is a deliberate edit")
+    try store.setNotePinned(id: pinned.id, true)
+    try store.setNoteShortcut(id: starred.id, true)
+    try store.moveNotes(ids: [moved.id], to: other.id)
+    let original = try add()
+    try store.saveNote(
+      id: original.id, title: "", body: "<p>Keep me</p>", expectedUpdatedAt: original.updatedAt)
+    for note in [pinned, moved, starred, original, tagged, organized] {
+      try require(try !store.discardUntouched(note) && live(note.id), "Keep a note that was used")
+    }
+
+    var named = original
+    named.body = "Buy stamps &amp; tape<div>Ask about the venue</div>"
+    try require(
+      MobileNoteText.title(named) == "Buy stamps & tape"
+        && MobileNoteText.rowPreview(named) == "Ask about the venue", "Name a note after its first line")
+    named.body = "<p><br></p>"
+    try require(MobileNoteText.title(named) == "Untitled", "Blank notes stay untitled")
+    named.title = "Trip"
+    named.body = "<p>Tripod and lens</p>"
+    try require(
+      MobileNoteText.title(named) == "Trip" && MobileNoteText.rowPreview(named) == "Tripod and lens",
+      "Only whole repeated titles are hidden")
+    let marks = MobileNoteText.marked("Café and cafe", words: ["cafe"]).runs.filter {
+      $0.inlinePresentationIntent == .stronglyEmphasized
+    }
+    try require(marks.count == 2, "Mark search words with or without accents")
+  }
+
+  @MainActor private static func checkTagsAndUndo(_ store: LibraryStore) throws {
+    let book = try store.createNotebook(title: "Work")
+    let old = LibraryStore.newRow(1, title: "Earlier", fields: [
+      "parent_id": book.id, "updated_time": "3000", "user_updated_time": "1000",
+    ])
+    let recent = LibraryStore.newRow(1, title: "Later", fields: [
+      "parent_id": book.id, "updated_time": "2000", "user_updated_time": "",
+    ])
+    try store.applySyncPage([.upsert(old), .upsert(recent)], cursor: "1", account: "batch")
+    func matches(_ query: String = "") -> [String] {
+      LibraryCatalog(store: store, space: "personal").notes(.all, query: query, preferences: .init()).map(\.id)
+    }
+    func sync() throws {
+      for change in store.pendingSyncItems() { try store.acknowledgeSync(token: change.token) }
+    }
+    try sync()
+    try require(matches() == [recent.id, old.id], "Use edit date and fall back to the sync revision for older notes")
+    try store.addTags(noteIDs: [old.id], titles: ["review"])
+    try require(matches("is:pending") == [old.id], "Pending tag links belong to their note")
+    try sync()
+    try require(matches("is:pending").isEmpty, "Synced tag links leave the filter")
+    try store.setTags(noteID: old.id, titles: [])
+    try require(matches("is:pending") == [old.id], "Pending link deletions also identify the note")
+    try sync()
+
+    let deleted = try store.trashNotes(ids: [old.id, recent.id, old.id])
+    let sent = store.pendingSyncItems()
+    try require(deleted.count == 2 && sent.count == 2, "One deletion per unique ID")
+    try store.undoTrash(deleted)
+    try require(matches() == [recent.id, old.id] && store.note(id: old.id)?.editedAt == 1000
+      && store.note(id: recent.id)?.editedAt == 2000, "Undo preserves both edit dates and row order")
+    for change in sent {
+      try require(store.data.pending[change.token] != nil, "An issued deletion survives the local Undo")
+      try store.acknowledgeSync(token: change.token)
+      let restored = store.data.pending.values.first { $0.item.id == change.item.id }
+      try require(restored?.baseUpdatedAt == change.item.libraryUpdated
+        && restored?.item.libraryDeleted == 0, "Late acknowledgment preserves and rebases Undo")
+    }
+    try sync()
+    let reopened = try LibraryStore(directory: store.directory)
+    try require(reopened.notes.map(\.id) == [recent.id, old.id] && reopened.note(id: old.id)?.editedAt == 1000,
+      "The original edit date and order survive reopening")
+    let removed = try store.trashNotes(ids: [old.id, recent.id])
+    try store.restoreNote(id: old.id)
+    let edited = try store.saveNote(id: old.id, title: "Rewritten", body: "Newer text",
+      expectedUpdatedAt: store.note(id: old.id)!.updatedAt)
+    try require(edited.editedAt == edited.updatedAt && edited.editedAt > 1000, "Real edits advance the visible date")
+    try store.trashNote(id: old.id)
+    try store.undoTrash(removed)
+    try require(matches() == [recent.id] && store.note(id: old.id)?.body == "Newer text",
+      "Undo skips a later deletion while restoring the rest of the selection")
+    try store.emptyTrash(store.trashSelection(space: "personal"))
+    try store.undoTrash(removed)
+    try require(store.note(id: old.id) == nil && matches() == [recent.id],
+      "Undo cannot recreate purged notes or touch already restored notes")
   }
 }

@@ -10,14 +10,14 @@ function run(){
  win.setContentView(view)
  const execute=code=>ObjC.unwrap(view.stringByEvaluatingJavaScriptFromString(code))
  const read=p=>ObjC.unwrap($.NSString.stringWithContentsOfFileEncodingError('app/'+p,$.NSUTF8StringEncoding,null))
- const css=read('style.css').replace(/@import[^;]+;/g,'')+read('writing-settings.css')
+ const css=read('covers.css')+read('style.css').replace(/@import[^;]+;/g,'')+read('writing-settings.css')
  view.mainFrame.loadHTMLStringBaseURL('<!doctype html><style>'+css+'</style><body>Test</body>',$())
  function wait(ms){const start=Date.now();while(Date.now()-start<ms)$.NSRunLoop.currentRunLoop.runUntilDate($.NSDate.dateWithTimeIntervalSinceNow(.03))}
  wait(140)
  execute(`window.results=[];window.onerror=(msg,url,line)=>{results.push('err '+msg+' '+line)};
  console.warn=(...args)=>results.push(args.join(' '));
  Object.defineProperty(window,'localStorage',{value:{length:0,setItem(){},getItem(){return null},removeItem(){}}});
- const F='1234abbcf', no=()=>{}, yes=()=>true,empty=()=>({}),stub=()=>({refresh:no,close:no,open:no,setStatus:no,clear:no});
+ const F='1234abbcf', no=()=>{}, yes=()=>true,empty=()=>({}),stub=()=>({refresh:no,close:no,open:no,setStatus:no,clear:no,focusTitle:no,showMatches:no});
  const notes=['one','two','three','four'].map((title,id)=>({id:'note'+id,title,body:title,markupLanguage:1,tags:[],notebookId:F,updatedAt:1000+id,createdAt:900,protected:id===3,readOnly:id===3||id===2,conflict:id===2}));
  window.notesAPI={ready:Promise.resolve(),snapshot:async()=>({sync:{configured:true},notebooks:[{id:F,title:'Fixture'}],notes}),viewAttachments:no,configureCache:no,saveNote:async(id,data)=>{results.push('saved '+id);return 1900},sync:async()=>results.push('synced')};
  window.LotsEditor={mount:(host,cb)=>{window.callbacks=cb;return stub()}};
@@ -27,7 +27,7 @@ function run(){
  window.LotsCovers={open:()=>({ready:Promise.resolve(),image:no})};window.LotsClipper={start:no};`)
  for (const script of ['tutorial.js','saved-searches.js','organization.js','library-state.js','popovers.js','find-replace.js','conflict-compare.js','writing-settings.js','app.js']) {
     let code=read(script)
-    if(script==='app.js') code=code.replace('  boot()','  window.testUI={modal,render,act,refresh,selectView,state,get prefs(){return prefs},findNote,openSavedSearch,starred,pinned};boot()')
+    if(script==='app.js') code=code.replace('  boot()','  window.testUI={modal,render,act,refresh,selectView,state,get prefs(){return prefs},findNote,openSavedSearch,starred,pinned,notify};boot()')
     const error=execute('try{(0,eval)('+JSON.stringify(code)+');"ok"}catch(e){String(e)}')
     if(error!=='ok')throw Error(script+': '+error)
  }
@@ -130,6 +130,76 @@ function run(){
  assert(!$('.ln-dialog [name="merge-copy"]'),'unavailable originals cannot be merged')
  assert($('.ln-comparison').textContent.includes('unavailable')&&!$('.ln-comparison').textContent.includes('four'),'protected original hidden')
  $('.ln-dialog [data-cancel]').click()
+ // A blank note must not be editable once discard has entered the write queue.
+ const api=window.notesAPI
+ api.textFromHtml=html=>new DOMParser().parseFromString(html,'text/html').body.textContent
+ const tick=()=>new Promise(done=>setTimeout(done,20))
+ let finishDiscard
+ api.createNote=async (notebookId,title,body)=>{
+   notes.push({id:'empty',notebookId,title,body,markupLanguage:2,tags:[],updatedAt:Date.now()})
+   return 'empty'
+ }
+ api.discardNote=async id=>new Promise(resolve=>{
+   finishDiscard=removed=>{
+     if(removed) notes.splice(notes.findIndex(n=>n.id===id),1)
+     resolve(removed)
+   }
+ })
+ selectView('book',F)
+ await act('new-note')
+ assert(state.selected==='empty','new blank selected')
+ testUI.findNote('note1')
+ assert(finishDiscard && !$('[data-note-id=empty]'),'queued cleanup immediately retires the row')
+ await testUI.refresh('empty')
+ testUI.findNote('empty')
+ assert(state.selected==='note1' && !state.linkSources.some(n=>n.id==='empty'),'refresh cannot reopen a retiring draft')
+ finishDiscard(true)
+ await tick()
+ selectView('book',F)
+ await act('new-note')
+ testUI.findNote('note1')
+ notes.find(n=>n.id==='empty').title='Saved elsewhere'
+ finishDiscard(false)
+ await tick()
+ assert($('[data-note-id=empty]').textContent.includes('Saved elsewhere'),'cancelled cleanup restores the latest note')
+ api.trashNote=async id=>{notes.find(n=>n.id===id).trashed=true}
+ api.restoreNote=async id=>{notes.find(n=>n.id===id).trashed=false}
+ testUI.findNote('note1')
+ await act('trash-note')
+ const restore=$('.ln-undo button')
+ restore.focus()
+ testUI.notify('Sync complete')
+ assert(document.activeElement===restore && $('.ln-notice').textContent==='Sync complete' &&
+   $('.ln-undo').textContent.includes('moved to Trash'),'sync notice preserves focused Undo and its description')
+ restore.click()
+ await tick()
+ assert(!notes[1].trashed && $('.ln-undo').hidden && !$('.ln-notice').hidden,'undo does not dismiss a separate notification')
+ testUI.findNote('note1')
+ await act('trash-note')
+ testUI.findNote('note0')
+ await act('trash-note')
+ await act('undo-toast')
+ assert(!notes[0].trashed && notes[1].trashed && !$('.ln-undo').hidden,'second deletion keeps earlier Undo available')
+ testUI.notify('Copied link')
+ window.dispatchEvent(new CustomEvent('lots-menu-action',{detail:'undo'}))
+ await tick()
+ assert(!notes[1].trashed && $('.ln-undo').hidden,'keyboard Undo survives unrelated notices')
+ const primary='a'.repeat(32), work='b'.repeat(32), elsewhere='c'.repeat(32), member='d'.repeat(32)
+ const record={id:member,title:'Appears twice',body:'',markupLanguage:2,notebookId:primary,tags:[],updatedAt:1000}
+ api.snapshot=async()=>({notes:[record],sync:{configured:true},notebooks:[
+   {id:primary,title:'Personal files'},{id:elsewhere,title:'Projects'},
+   {id:'catalog',title:'Catalog',organization:{catalog:{v:1,t:1},
+     ['space.'+work]:{v:'Work',t:1},['place.'+elsewhere]:{v:work,t:1},
+     ['member.'+member+'.'+elsewhere]:{v:'',t:1}}}]})
+ state.spaceId=testUI.prefs.spaceId=work
+ await testUI.refresh()
+ selectView('book',elsewhere)
+ await act('trash-note')
+ assert($('.ln-dialog')?.textContent.includes('Restore from Trash in Personal') &&
+   document.activeElement===$('.ln-dialog [data-cancel]'),'secondary space names the primary Trash and defaults to Cancel')
+ $('.ln-dialog [data-cancel]').click()
+ state.spaceId=testUI.prefs.spaceId='personal'
+ selectView('all')
  await runDesktopLibraryRegression(testUI,assert)
  results.push('finished')
  })().catch(e=>results.push(String(e)+' '+e.stack))`)

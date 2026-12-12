@@ -85,6 +85,9 @@ test('the private profile keeps its branded menu across startup, sync updates, a
     assert.equal(installed.at(-1), workspaceMenu);
     workspaceMenu.find(item => item.label === 'File').submenu[0].click();
     assert.deepEqual(clicked, [['lotsofnotes:menu-action', 'new-note']]);
+    const edit = workspaceMenu.find(item => item.label === 'Edit').submenu;
+    assert.deepEqual(['Find Next','Find Previous','Search Notes…'].map(label => edit.find(item => item.label === label).accelerator),
+      ['Command+G','Command+Shift+G','Command+Alt+F']);
     const history = menu => {
       const edit = menu.find(m => m.label === 'Edit').submenu;
       for (const [name, accelerator] of [['Undo','Command+Z'], ['Redo','Command+Shift+Z']]) {

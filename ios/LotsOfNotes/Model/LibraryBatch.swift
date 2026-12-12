@@ -139,9 +139,10 @@ extension LibraryStore {
         }
         files.insert(target)
       }
-      let heading = MergeHTML.escape(source.title.isEmpty ? "Untitled" : source.title)
+      guard let note = note(id: source.id) else { throw LibraryError.unavailable }
+      let heading = MergeHTML.escape(MobileNoteText.title(note))
       fragments.append("<h2>" + heading + "</h2>" + fragment)
-      allTags.formUnion(note(id: source.id)?.tagIDs ?? [])
+      allTags.formUnion(note.tagIDs)
     }
     let result = Self.newRow(
       1, title: cleanTitle.isEmpty ? "Merged note" : cleanTitle,

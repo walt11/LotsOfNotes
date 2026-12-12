@@ -20,6 +20,8 @@ const writer=LotsEditor.mount(document.querySelector('main'),{
 writerBridge.receive(data=>{
   if (data.action === 'writing-settings') return applyWriting(data.writing);
   if (data.action === 'undo' || data.action === 'redo') return LotsEditor.menuHistory(data.action);
+  if (data.action === 'find-next' || data.action === 'find-previous')
+    return document.querySelector('.ln-find').hidden ? finder.open(false) : finder.next(data.action === 'find-next' ? 1 : -1);
   if (data.action === 'find' || data.action === 'replace') return finder.open(data.action === 'replace');
   if(data.message){writer.setStatus(data.message);return;}
   applyWriting(data.writing);

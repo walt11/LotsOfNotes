@@ -78,7 +78,7 @@ extension LibraryStore {
     // Commit all local removals and the outbound deletion queue together.
     // Attachment resources may still be referenced by other notes.
     try transaction { state in
-      for row in items { enqueue(row, in: &state, deleted: true) }
+      enqueueBatch(items, in: &state, deleted: true)
       state.history = state.history.filter { !notes.contains($0.value.noteID) }
       state.settings.pinned.subtract(ids)
       state.settings.shortcuts.subtract(ids)
@@ -176,7 +176,7 @@ extension LibraryStore {
       : max(Self.now(), (data.items.values.map(\.libraryDeleted).max() ?? 0) + 1)
     guard !restoring || time > 0 else { return }
     if restoring && !book.libraryParent.isEmpty { _ = try writableNotebook(book.libraryParent) }
-    let descendants = data.items.values.filter { row in
+    var descendants = data.items.values.filter { row in
       let folder = row.type == 2 ? row.id : row.libraryParent
       return [1, 2].contains(row.type)
         && Self.ancestors(folder, in: data)?.contains(where: { $0.id == id }) == true
@@ -190,14 +190,14 @@ extension LibraryStore {
       }
     }
     try transaction { state in
-      for var row in descendants {
-        if row.type == 2 {
+      for index in descendants.indices {
+        if descendants[index].type == 2 {
           if state.settings.changedFields == nil { state.settings.changedFields = [:] }
-          state.settings.changedFields?[row.id,default:[]].insert("deleted_time")
+          state.settings.changedFields?[descendants[index].id,default:[]].insert("deleted_time")
         }
-        row.fields["deleted_time"] = String(restoring ? 0 : time)
-        enqueue(row, in: &state)
+        descendants[index].fields["deleted_time"] = String(restoring ? 0 : time)
       }
+      enqueueBatch(descendants, in: &state)
     }
   }
   func trashNotebook(id: String) throws { try setNotebookTrash(id, restoring: false) }
@@ -211,9 +211,7 @@ extension LibraryStore {
       Self.newRow(1, title:document.title, body:document.body,
         fields:["markup_language":"1","parent_id":destination.id,"share_id":destination.libraryShare])
     }
-    try transaction { state in
-      for row in rows { enqueue(row, in:&state) }
-    }
+    try transaction { enqueueBatch(rows, in: &$0) }
     return rows.compactMap { note(id:$0.id) }
   }
 
@@ -341,16 +339,127 @@ extension LibraryStore {
       enqueue(row,in:&state)
     }
   }
-  func trashNote(id: String) throws {
-    var row = try writableNote(id)
-    row.fields["deleted_time"] = String(Self.now())
-    try transaction { enqueue(row, in: &$0) }
+  func trashNote(id: String) throws { try trashNotes(ids: [id]) }
+  func restoreNote(id: String) throws { try restoreNotes(ids: [id]) }
+
+  // Check every note before changing any, then commit the selection together.
+  private func trashRows(_ ids: [String], restoring: Bool) throws -> [JoplinSyncItem] {
+    var rows = try Set(ids).map { try writableNote($0, trash: restoring) }
+    let time = restoring ? "0" : String(Self.now())
+    for index in rows.indices {
+      if restoring { _ = try writableNotebook(rows[index].libraryParent) }
+      rows[index].fields["deleted_time"] = time
+    }
+    return rows
   }
-  func restoreNote(id: String) throws {
-    var row = try writableNote(id, trash: true)
-    _ = try writableNotebook(row.libraryParent)
-    row.fields["deleted_time"] = "0"
-    try transaction { enqueue(row, in: &$0) }
+  private func trashRevisions(_ rows: [JoplinSyncItem]) -> [String: Int64] {
+    rows.reduce(into: [:]) { versions, row in
+      versions[row.id] = data.items[row.id]?.libraryUpdated
+    }
+  }
+  @discardableResult func trashNotes(ids: [String]) throws -> [String: Int64] {
+    let rows = try trashRows(ids, restoring: false)
+    try transaction { enqueueBatch(rows, in: &$0) }
+    return trashRevisions(rows)
+  }
+  func restoreNotes(ids: [String]) throws {
+    let rows = try trashRows(ids, restoring: true)
+    try transaction { enqueueBatch(rows, in: &$0) }
+  }
+  /// Never let an earlier Undo reverse a later deletion or edit.
+  private func undoableNotes(_ versions: [String: Int64]) -> [String] {
+    versions.compactMap { id, version -> String? in
+      guard let row = data.items[id], row.libraryDeleted != 0, row.libraryUpdated == version
+      else { return nil }
+      return id
+    }
+  }
+  func undoTrash(_ versions: [String: Int64]) throws {
+    let remaining = undoableNotes(versions)
+    if !remaining.isEmpty { try restoreNotes(ids: remaining) }
+  }
+  enum TrashAction {
+    case move([String]), restore([String]), undo([String: Int64])
+  }
+  @discardableResult func applyTrashAction(_ action: TrashAction, background: Bool) async throws -> [String: Int64] {
+    let ids: [String], restoring: Bool
+    switch action {
+    case .move(let selected): ids = selected; restoring = false
+    case .restore(let selected): ids = selected; restoring = true
+    case .undo(let versions): ids = undoableNotes(versions); restoring = true
+    }
+    let rows = try trashRows(ids, restoring: restoring)
+    let label = restoring ? "Restoring \(rows.count) notes…" : "Moving \(rows.count) notes to Trash…"
+    try await commitSelection(rows, activity: label, background: background)
+    return restoring ? [:] : trashRevisions(rows)
+  }
+  func moveNotes(ids: [String], to notebookID: String) throws {
+    let target = try writableNotebook(notebookID)
+    var rows = try Set(ids).map { try writableNote($0) }.filter { $0.libraryParent != target.id }
+    for index in rows.indices {
+      guard rows[index].fields["is_conflict"] != "1" else { throw LibraryError.unavailable }
+      guard rows[index].libraryShare == target.libraryShare else { throw LibraryError.scope }
+      rows[index].fields["parent_id"] = target.id
+    }
+    guard !rows.isEmpty else { return }
+    try transaction { enqueueBatch(rows, in: &$0) }
+  }
+  /// Adds tags and keeps every tag the notes already have.
+  func addTags(noteIDs: [String], titles: [String]) throws {
+    let names = Set(try titles.map { try Self.name($0).lowercased() })
+    let ids = Set(noteIDs)
+    for id in ids { _ = try writableNote(id) }
+    guard !names.isEmpty, !ids.isEmpty else { return }
+    try transaction { state in
+      var additions: [JoplinSyncItem] = []
+      for name in names.sorted() {
+        let tag: JoplinSyncItem
+        if let existing = state.items.values.first(where: {
+          $0.type == 5 && !$0.hiddenByEncryption && $0.libraryDeleted == 0 && $0.title.lowercased() == name
+        }) { tag = existing } else {
+          tag = Self.newRow(5, title: name)
+          additions.append(tag)
+        }
+        let tagged = Set(state.items.values.filter {
+          $0.type == 6 && $0.libraryDeleted == 0 && $0.fields["tag_id"] == tag.id
+        }.compactMap { $0.fields["note_id"] })
+        for id in ids where !tagged.contains(id) {
+          additions.append(Self.newRow(6, fields: ["note_id": id, "tag_id": tag.id]))
+        }
+      }
+      enqueueBatch(additions, in: &state)
+    }
+  }
+
+  /// Removes a note that was created here and never written in. Anything that
+  /// suggests it is wanted (text, organization, a lock or a link) keeps it.
+  @discardableResult func discardUntouched(_ created: LibraryNote) throws -> Bool {
+    guard created.title.isEmpty, let row = try? writableNote(created.id), let current = note(id: created.id),
+      current.title == created.title, current.body == created.body, current.notebookID == created.notebookID,
+      current.updatedAt == created.updatedAt, current.markupLanguage == created.markupLanguage,
+      current.tagIDs == created.tagIDs, current.notebookIDs == created.notebookIDs,
+      LibraryOrganization(data).memberships[created.id, default: [:]].isEmpty,
+      !current.pinned, !current.shortcut, !current.isConflict, !isDirectlyLocked(id: created.id),
+      data.settings.sourceDrafts?[created.id] == nil,
+      !data.history.values.contains(where: { $0.noteID == created.id }),
+      !data.items.values.contains(where: { $0.fields["conflict_original_id"] == created.id }),
+      backlinks(noteID: created.id).isEmpty
+    else { return false }
+    let joins = data.items.values.filter { $0.type == 6 && $0.fields["note_id"] == created.id }
+    // An unresolved or protected link can be absent from the visible tags.
+    guard joins.allSatisfy({
+      !$0.hiddenByEncryption && $0.libraryDeleted == 0 && $0.fields["is_read_only"] != "1"
+        && ($0.libraryShare.isEmpty || data.settings.shareAccess?[$0.libraryShare] == true)
+        && created.tagIDs.contains($0.fields["tag_id"] ?? "")
+    }) else { return false }
+    try transaction { state in
+      for join in joins {
+        enqueue(join, in: &state, deleted: true)
+      }
+      enqueue(row, in: &state, deleted: true)
+      state.settings.changedFields?.removeValue(forKey: created.id)
+    }
+    return true
   }
   func setNotePinned(id: String, _ value: Bool) throws {
     guard canRead(noteID: id) else { throw LibraryError.unavailable }

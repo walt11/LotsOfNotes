@@ -135,6 +135,37 @@ final class AttachmentWritingTests: XCTestCase {
         XCTAssertGreaterThan(ink.count, 35, "The attachment button is blank")
     }
 
+    func testTrashUndoSurvivesSyncAndCopyNotices() throws {
+        let routes = MobileRouteInbox()
+        var restored: [String] = []
+        routes.offerTrashUndo(["one", "two"]) { restored.append(contentsOf: $0) }
+        let earlier = try XCTUnwrap(routes.undo?.id)
+        routes.announce("Synced")
+        XCTAssertEqual(routes.notice, "Synced")
+        XCTAssertEqual(routes.undo?.id, earlier)
+        routes.restored(["one"])
+        XCTAssertEqual(routes.undo?.noteIDs, ["two"])
+        routes.offerTrashUndo(["three"]) { restored.append(contentsOf: $0) }
+        let latest = try XCTUnwrap(routes.undo?.id)
+        routes.announce("Note link copied")
+        routes.undoTrash(earlier)
+        XCTAssertTrue(restored.isEmpty)
+        routes.undoTrash(latest)
+        XCTAssertEqual(routes.notice, "Note link copied")
+        XCTAssertEqual(routes.undo?.id, earlier)
+        routes.undoTrash(earlier)
+        routes.undoTrash(earlier)
+        XCTAssertEqual(restored, ["three", "two"])
+        XCTAssertNil(routes.undo)
+        routes.offerTrashUndo(["four"]) { _ in XCTFail("An already restored note cannot be undone.") }
+        routes.restored(["four"])
+        XCTAssertNil(routes.undo)
+        routes.offerTrashUndo(["five"]) { _ in XCTFail("Locking the library must clear the undo action.") }
+        routes.dismissNotice()
+        XCTAssertNil(routes.undo)
+        XCTAssertNil(routes.notice)
+    }
+
     func testCopyAppLinksToPrivatePasteboard() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -246,6 +277,49 @@ final class AttachmentWritingTests: XCTestCase {
         let result = try await page.web.callAsyncJavaScript(script + "\nreturn await runAttachmentTailBrowserRegression();",
             arguments: [:], in: nil, contentWorld: .page)
         XCTAssertTrue((result as? String)?.contains("native undo/redo") == true)
+    }
+
+    func testLibrarySearchUpdatesMountedEditorWithoutReopeningIt() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString,isDirectory:true)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let suite = "search-tests." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName:suite))
+        defer { defaults.removePersistentDomain(forName:suite) }
+        let store = try LibraryStore(directory:root)
+        let folder = try store.createNotebook(title:"Fieldwork")
+        let note = try store.createNote(notebookID:folder.id,title:"Keep this title",body:"<p>Apple pear apple</p>")
+        let privacy = MobilePrivacy(store:store,defaults:defaults)
+        let writer = MobileWriter()
+        writer.store = store
+        writer.privacy = privacy
+        // A delayed request from the initial mount must not select an existing title.
+        writer.startsTyping = .title
+        let web = writer.makeWebView()
+        let window = WriterPage(scene:try await hostScene(),web:web)
+        defer { writer.detach(web); window.close() }
+        func checkMatches(_ words: [String], count: Int) async throws {
+            writer.update(note:note,settings:[:],matches:words)
+            let deadline = Date().addingTimeInterval(8)
+            while Date() < deadline {
+                let script = "window.CSS?.highlights?.get('lots-search-matches')?.size ?? 0"
+                if (try? await web.evaluateJavaScript(script)) as? Int == count { return }
+                try await Task.sleep(nanoseconds:20_000_000)
+            }
+            XCTFail("Expected \(count) matches for \(words)")
+        }
+        try await checkMatches(["apple"],count:2)
+        let session = writer.session
+        XCTAssertFalse(session.isEmpty)
+        XCTAssertNil(writer.startsTyping)
+        let selectedTitle = try await web.evaluateJavaScript("document.activeElement === document.querySelector('.lon-title')")
+        XCTAssertEqual(selectedTitle as? Bool, false)
+        try await checkMatches(["pear"],count:1)
+        try await checkMatches([],count:0)
+        XCTAssertEqual(writer.session,session)
+        XCTAssertEqual(store.note(id:note.id),note)
+        _ = try await web.evaluateJavaScript("document.querySelector('.lon-title').value = 'Final keyboard suggestion'")
+        try await MobileWriter.flushBeforeTrash([note.id], in:store)
+        XCTAssertEqual(store.note(id:note.id)?.title,"Final keyboard suggestion")
     }
 
     func testStaleNativeRefreshAndKeyboardFinalizationPreserveTitle() async throws {

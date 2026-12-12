@@ -243,9 +243,23 @@
             if(trackPosition && note.position && !note.anchor) requestAnimationFrame(()=>{
                 if(generation===note.generation && noteID===note.id) restorePosition(note.position);
             });
+            if(note.matches?.length && !note.anchor) editor.showMatches(note.matches);
+            if(note.focus && !note.position && !note.anchor && !note.title && !note.readOnly) this.focus(note.focus);
             if(note.anchor) requestAnimationFrame(()=>{
                 if (generation===note.generation) window.LotsEditor.revealHeading(article.querySelector('[data-lon-anchor="'+CSS.escape(note.anchor)+'"]'));
             });
+        },
+        showMatches(words, expected) {
+            if (noteID && generation===expected) editor.showMatches(words);
+        },
+        // A new note is ready to type in. A checklist starts in its first item.
+        focus(target) {
+            if(!noteID) return;
+            if(target!=='checklist') { editor.focusTitle(); return; }
+            editor.focusBody();
+            const row=article.querySelector('li');
+            if(row) { const range=document.createRange(); range.selectNodeContents(row); range.collapse(false);
+                getSelection().removeAllRanges(); getSelection().addRange(range); }
         },
         clear() {
             cancelReveal();

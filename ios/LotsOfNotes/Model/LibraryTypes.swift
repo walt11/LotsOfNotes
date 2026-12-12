@@ -2,12 +2,71 @@ import Foundation
 
 struct LibraryNote: Identifiable, Equatable {
   var id, title, body, notebookID, shareID: String
-  var createdAt, updatedAt, deletedAt: Int64
+  // updatedAt is the sync revision. Moving a note through Trash advances that
+  // revision but should not change the last edit shown to the user.
+  var createdAt, updatedAt, editedAt, deletedAt: Int64
   var markupLanguage: Int
   var tagIDs: Set<String>
   var notebookIDs: Set<String>
   var pinned, shortcut, locked, readOnly, isConflict: Bool
   var nativeTask = false
+}
+
+/// Shared, read-only labels for library rows, note pickers and merge headings.
+enum MobileNoteText {
+    private static let hidden = try! NSRegularExpression(pattern: #"(?is)<(script|style|head)\b[^>]*>.*?</\1\s*>"#)
+    private static let inlineTags = try! NSRegularExpression(
+        pattern: #"(?is)</?(?:a|abbr|b|bdi|bdo|cite|code|del|em|font|i|ins|kbd|mark|q|s|samp|small|span|strike|strong|sub|sup|time|u|var|wbr)\b(?:[^<>\"\x27]|\"[^\"]*\"|\x27[^\x27]*\x27)*>"#)
+    private static let tags = try! NSRegularExpression(pattern: #"(?is)<!--.*?(?:-->|$)|</?[a-z][\w:-]*(?:[^<>\"\x27]|\"[^\"]*\"|\x27[^\x27]*\x27)*>"#)
+    private static let links = try! NSRegularExpression(pattern: #"!?(?:\[([^\]]*)\])\([^)]*\)"#)
+    private static let markdownPrefix = try! NSRegularExpression(pattern: #"(?m)^\s{0,3}(?:#{1,6}\s+|[-*+]\s+|>\s?|\d+\.\s+)"#)
+    private static let entities = try! NSRegularExpression(pattern: #"&(#(?:x[\da-fA-F]+|\d+)|amp|lt|gt|quot|apos|nbsp);"#)
+    private static let entityText = ["amp": "&", "lt": "<", "gt": ">", "quot": "\"", "apos": "'", "nbsp": " "]
+
+    static func plain(_ value: String, markup: Int) -> String {
+        func replace(_ expr: NSRegularExpression, _ s: String, with replacement: String) -> String {
+            expr.stringByReplacingMatches(in: s, range: NSRange(s.startIndex..., in: s), withTemplate: replacement)
+        }
+        var text = replace(hidden, value, with: "")
+        // Inline styles can divide a single word into multiple text runs.
+        // Keep block boundaries as spaces so adjacent paragraphs stay separate.
+        text = replace(inlineTags, text, with: "")
+        text = replace(tags, text, with: " ")
+        if markup == 1 {
+            text = replace(markdownPrefix, replace(links, text, with: "$1"), with: "")
+            for mark in ["**", "__", "`", "~~"] { text = text.replacingOccurrences(of: mark, with: "") }
+        }
+        let raw = text as NSString
+        let decoded = NSMutableString(string: text)
+        for match in entities.matches(in: text, range: NSRange(location: 0, length: raw.length)).reversed() {
+            let key = raw.substring(with: match.range(at: 1))
+            let code = key.hasPrefix("#x") ? UInt32(key.dropFirst(2), radix: 16) : UInt32(key.dropFirst(), radix: 10)
+            if let replacement = entityText[key] ?? code.flatMap(Unicode.Scalar.init).map(String.init) {
+                decoded.replaceCharacters(in: match.range, with: replacement)
+            }
+        }
+        return (decoded as String).split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    }
+
+    private static let lineEnd = try! NSRegularExpression(
+        pattern: #"(?i)</?(?:p|div|ul|ol|li|h[1-6]|pre|blockquote|table|tr|summary)\b[^>]*>|<br\b[^>]*>"#)
+
+    /// The title, or the first line of text for a note without one.
+    static func title(_ note: LibraryNote) -> String {
+        title(note.title, body: note.body, markup: note.markupLanguage)
+    }
+
+    static func title(_ stored: String, body: String, markup: Int) -> String {
+        guard stored.isEmpty else { return stored }
+        let start = String(body.prefix(4000))
+        let lines = lineEnd.stringByReplacingMatches(in:start, range:NSRange(start.startIndex...,in:start), withTemplate:"\n")
+        for line in lines.split(whereSeparator:\.isNewline) {
+            // A cut-off tag at the end of the sample is not text.
+            let text = plain(String(line), markup:markup)
+            if !text.isEmpty && !text.hasPrefix("<") { return String(text.prefix(120)) }
+        }
+        return "Untitled"
+    }
 }
 
 struct LibraryNotebook: Identifiable, Equatable {
@@ -85,12 +144,14 @@ struct LibrarySyncChange: Codable, Identifiable, Sendable, Equatable {
 }
 
 enum LibraryError: LocalizedError {
+  case batchBusy
   case trashBlocked(String)
   case unavailable, readOnly, stale, invalidName, invalidID, cycle, scope, noLocalFile, destination,
     damaged, newerVersion
   case disk(String), trashChanged, trashContents
   var errorDescription: String? {
     switch self {
+    case .batchBusy: return "A group of notes is being saved. Try again when it finishes."
     case .trashBlocked(let details): return details
     case .unavailable: return "This item is unavailable or locked."
     case .readOnly: return "This notebook is read-only."
@@ -118,6 +179,10 @@ extension JoplinSyncItem {
             "deleted_time":String(libraryDeleted)]
   }
   var libraryUpdated: Int64 { Int64(fields["updated_time"] ?? "") ?? 0 }
+  var libraryEdited: Int64 {
+    guard let time = Int64(fields["user_updated_time"] ?? ""), time > 0 else { return libraryUpdated }
+    return time
+  }
   var libraryDeleted: Int64 { Int64(fields["deleted_time"] ?? "") ?? 0 }
   var libraryParent: String { fields["parent_id"] ?? "" }
   var libraryShare: String { fields["share_id"] ?? "" }

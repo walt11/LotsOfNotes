@@ -19,6 +19,10 @@ extension LibraryNote {
     }
 }
 
+enum NewNoteFocus: String {
+    case title, checklist
+}
+
 enum WriterKeyboardAction: String {
     case find, focus, escape
 }
@@ -28,6 +32,9 @@ enum WriterKeyboardAction: String {
 private final class WriterKeyboardWebView: WKWebView {
     var performShortcut: ((WriterKeyboardAction) -> Void)?
     var handlesEscape = false
+    // The editor has its own formatting bar with a Hide keyboard button. Leave
+    // out the system's second bar so more of the note stays visible.
+    override var inputAccessoryView: UIView? { nil }
     override var keyCommands: [UIKeyCommand]? {
         let find = UIKeyCommand(input: "f", modifierFlags: .command, action: #selector(showFind(_:)))
         let focus = UIKeyCommand(input: "f", modifierFlags: [.command, .shift], action: #selector(showFocus(_:)))
@@ -67,6 +74,12 @@ final class MobileWriter: NSObject, ObservableObject, WKNavigationDelegate, WKSc
     @Published var issue: String?
     @Published var linkedNote: String?
     var anchor = ""
+    /// On iPad, the library query can change while this editor stays mounted.
+    private var matches: [String] = []
+    /// Set for a note that was just created, so its first version opens ready to type.
+    var startsTyping: NewNoteFocus?
+    /// Called after the last edits have reached the library and the editor has closed.
+    var closed: ((String) -> Void)?
     var linkedAnchor = ""
     @Published var quickLook: URL?
     @Published var headings: [String] = []
@@ -116,7 +129,22 @@ final class MobileWriter: NSObject, ObservableObject, WKNavigationDelegate, WKSc
     private var preferenceValues: NSDictionary = [:]
     private var pickerReply: ((Any?, String?) -> Void)?
 
+    // A list command can also target the live iPad detail pane. Do not let
+    // Trash overtake pending WebKit input or an uncommitted keyboard suggestion.
+    private static let writers = NSHashTable<MobileWriter>.weakObjects()
+    static func flushBeforeTrash(_ ids: Set<String>, in store: LibraryStore) async throws {
+        for writer in writers.allObjects where writer.store === store && writer.ready && writer.permitted {
+            guard let current = writer.loaded, current.deletedAt == 0, !current.readOnly,
+                  ids.contains(current.id), let web = writer.web else { continue }
+            let session = writer.session
+            _ = try await web.callAsyncJavaScript("await phoneWriter.flush(); return true",
+                                                   arguments:[:],in:nil,contentWorld:.page)
+            guard writer.session == session, writer.permitted else { throw LibraryError.stale }
+        }
+    }
+
     func makeWebView() -> WKWebView {
+        Self.writers.add(self)
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
         config.userContentController.addScriptMessageHandler(self, contentWorld: .page, name: "lotsWriter")
@@ -130,7 +158,7 @@ final class MobileWriter: NSObject, ObservableObject, WKNavigationDelegate, WKSc
         view.scrollView.keyboardDismissMode = .interactive
         view.navigationDelegate = self
         view.isOpaque = false
-        view.backgroundColor = .systemBackground
+        view.backgroundColor = .editorPaper
         if let dark = preferenceValues["isDark"] as? Bool { view.overrideUserInterfaceStyle = dark ? .dark : .light }
         self.web = view
         retries = 0
@@ -195,7 +223,7 @@ final class MobileWriter: NSObject, ObservableObject, WKNavigationDelegate, WKSc
                         action.targetFrame?.isMainFrame == true ? .allow : .cancel)
     }
 
-    func update(note: LibraryNote?, settings: [String: Any]) {
+    func update(note: LibraryNote?, settings: [String: Any], matches: [String] = []) {
         if !preferenceValues.isEqual(to: settings) {
             preferenceValues = settings as NSDictionary
             if let dark = settings["isDark"] as? Bool {
@@ -209,16 +237,21 @@ final class MobileWriter: NSObject, ObservableObject, WKNavigationDelegate, WKSc
         let latest = note.flatMap { store?.note(id:$0.id) }
         permitted = latest.map { privacy?.allows(noteID:$0.id,notebookID:$0.notebookID) == true } ?? false
         current = permitted ? latest : nil
+        let changedQuery = self.matches != matches
+        self.matches = permitted ? matches : []
         store?.showAttachments(in: current?.id, viewer: attachmentViewer)
         guard ready else { return }
         guard let note = current else {
             if loaded != nil { clear() }
             return
         }
-        guard note != loaded else { return }
         if note.id == loaded?.id && note.body == loaded?.body && note.title == loaded?.title &&
             note.markupLanguage == loaded?.markupLanguage && note.readOnly == loaded?.readOnly && note.deletedAt == loaded?.deletedAt &&
             note.isConflict == loaded?.isConflict && note.shareID == loaded?.shareID {
+            if changedQuery {
+                // Change the displayed results without resetting edits or undo history.
+                invoke("phoneWriter.showMatches(arg.words, arg.generation)", argument: ["words": matches, "generation": session])
+            }
             loaded = note
             return
         }
@@ -242,12 +275,20 @@ final class MobileWriter: NSObject, ObservableObject, WKNavigationDelegate, WKSc
             }
             Self.lastCursor = nil
         }
+        if !matches.isEmpty { data["matches"] = matches }
+        if let startsTyping, note.editorReadOnlyInfo == nil, note.title.isEmpty,
+           startsTyping == .checklist || note.body.isEmpty, data["position"] == nil {
+            data["focus"] = startsTyping.rawValue
+            web?.becomeFirstResponder()
+        }
         anchor = ""
+        startsTyping = nil
         invoke("phoneWriter.open(arg)",argument:data)
     }
 
     func clear() {
         store?.showAttachments(in: nil, viewer: attachmentViewer)
+        matches = []
         session = ""
         retired = nil
         insertSession = nil
@@ -290,7 +331,11 @@ final class MobileWriter: NSObject, ObservableObject, WKNavigationDelegate, WKSc
               privacy?.allows(noteID:note.id,notebookID:note.notebookID) == true else { release(); return }
         // Keep the guarded message handler alive until already-committed edits
         // reach SQLite, including the final input immediately before Back.
-        view.callAsyncJavaScript("return await phoneWriter.flush()",arguments:[:],in:nil,in:.page) { _ in release() }
+        let closed = self.closed
+        view.callAsyncJavaScript("return await phoneWriter.flush()",arguments:[:],in:nil,in:.page) { result in
+            release()
+            if case .success = result { closed?(note.id) }
+        }
     }
 
     private func invoke(_ js: String, argument: Any = NSNull()) {
@@ -308,8 +353,17 @@ final class MobileWriter: NSObject, ObservableObject, WKNavigationDelegate, WKSc
             retries = 0
             needsReload = false
             invoke("phoneWriter.preferences(arg)",argument:preferenceValues)
-            update(note: current, settings: preferenceValues as? [String:Any] ?? [:])
+            update(note: current, settings: preferenceValues as? [String:Any] ?? [:], matches: matches)
             replyHandler(nil,nil)
+            return
+        }
+        // A change already in transit from a different editor must wait for
+        // the writer, then pass all the original generation and access checks.
+        if name == "change", let store, store.batchActivity != nil {
+            Task { @MainActor in
+                await store.waitForBatchWrite()
+                self.userContentController(userContentController, didReceive:message, replyHandler:replyHandler)
+            }
             return
         }
         let payload = body["payload"] as? [String:Any] ?? [:]
@@ -431,8 +485,12 @@ final class MobileWriter: NSObject, ObservableObject, WKNavigationDelegate, WKSc
         let callback = pickerReply
         pickerReply = nil
         guard let callback else { return }
-        if let chosen, privacy?.allows(noteID:chosen.id,notebookID:chosen.notebookID) == true {
-            callback(["id":chosen.id,"title":chosen.title],nil)
+        if let id = chosen?.id, let target = store?.note(id:id), target.deletedAt == 0,
+           privacy?.allows(noteID:target.id,notebookID:target.notebookID) == true {
+            // Do not turn private body text into a link label in a different share.
+            let canUseBody = !target.locked && loaded?.shareID == target.shareID
+            let title = canUseBody ? MobileNoteText.title(target) : target.title
+            callback(["id":target.id,"title":title],nil)
         } else { callback(NSNull(),nil) }
     }
 
@@ -646,11 +704,19 @@ final class MobileWriter: NSObject, ObservableObject, WKNavigationDelegate, WKSc
     }
 }
 
+extension UIColor {
+    /// Matches --paper in PhoneWriter.css, so the bars and the note read as one page.
+    static let editorPaper = UIColor { traits in
+        traits.userInterfaceStyle == .dark ? UIColor(red:0x19/255, green:0x1B/255, blue:0x1F/255, alpha:1) : .white
+    }
+}
+
 @MainActor
 struct WriterWebView: UIViewRepresentable {
     let writer: MobileWriter
     let note: LibraryNote?
     let settings: [String:Any]
+    let matches: [String]
     let store: LibraryStore
     let sync: JoplinSync
     let privacy: MobilePrivacy
@@ -659,7 +725,7 @@ struct WriterWebView: UIViewRepresentable {
         writer.store = store; writer.sync = sync; writer.privacy = privacy
         return writer.makeWebView()
     }
-    func updateUIView(_ web: WKWebView, context: Context) { writer.update(note:note,settings:settings) }
+    func updateUIView(_ web: WKWebView, context: Context) { writer.update(note:note,settings:settings,matches:matches) }
     func makeCoordinator() -> MobileWriter { writer }
     static func dismantleUIView(_ web: WKWebView, coordinator: MobileWriter) { coordinator.detach(web) }
 }

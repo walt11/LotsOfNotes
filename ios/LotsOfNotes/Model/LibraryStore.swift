@@ -5,6 +5,11 @@ import Foundation
   let directory: URL
   let resourceDirectory: URL
   private let database: LibraryDatabase
+  @Published private(set) var batchActivity: String?
+  private var batchWrite: Task<Void, Error>?
+  func waitForBatchWrite() async {
+    while let write = batchWrite { _ = await write.result }
+  }
   var data: LibraryState
   var issued: Set<String> = []
   private(set) var cachePolicyVersion: UInt64 = 0
@@ -12,9 +17,20 @@ import Foundation
   var referenceCache: [String: (body: String, language: String?, ids: Set<String>)] = [:]
   var picks: [String: (note: String, version: Int64)] = [:]
   var attachmentViewers: [UUID: String] = [:]
+  // Only new, open drafts can be removed automatically. Copying an app
+  // link claims the draft even if no other note links back to it yet.
+  private var openDrafts: [String: LibraryNote] = [:]
+  func trackDraft(id: String) { openDrafts[id] = note(id: id) }
+  func keepDraft(id: String) { openDrafts.removeValue(forKey: id) }
+  @discardableResult func discardUntouched(id: String) throws -> Bool {
+    guard let initial = openDrafts.removeValue(forKey: id) else { return false }
+    return try discardUntouched(initial)
+  }
   @Published private(set) var searches:[LibrarySearch] = []
   @Published private(set) var manualOrders: [String: [String]] = [:]
+  private(set) var notebookTrees: [String: LibraryNotebookTree] = [:]
   @Published private(set) var notes: [LibraryNote] = []
+  private var visibleByID: [String: LibraryNote] = [:]
   @Published private(set) var notebooks: [LibraryNotebook] = []
   @Published private(set) var tags: [LibraryTag] = []
   @Published private(set) var spaces: [LibrarySpace] = []
@@ -89,6 +105,7 @@ import Foundation
     local: Bool = true, project: Bool = true, changedBody: String? = nil,
     scope: LibraryDatabase.CommitScope = .full, _ update: (inout LibraryState) throws -> Void
   ) throws {
+    guard batchWrite == nil else { throw LibraryError.batchBusy }
     var next = data
     inTransactionFiles = []
     defer { inTransactionFiles = nil }
@@ -110,6 +127,43 @@ import Foundation
       }
       throw error
     }
+    publish(next, local: local, project: project, changedBody: changedBody, scope: scope)
+  }
+
+  // Large selections can spend hundreds of milliseconds encoding and writing
+  // SQLite records. Only this worker owns the connection while it commits.
+  // Keep the previous projection visible until the entire batch is durable.
+  func commitSelection(_ rows: [JoplinSyncItem], activity: String, background: Bool) async throws {
+    guard !rows.isEmpty else { return }
+    guard batchWrite == nil else { throw LibraryError.batchBusy }
+    guard background, rows.count >= 250 else {
+      return try transaction { enqueueBatch(rows, in: &$0) }
+    }
+    batchActivity = activity
+    let old = data
+    var next = old
+    enqueueBatch(rows, in: &next)
+    Self.finishConfirmedMerges(in: &next)
+    let write = Task { @MainActor [database, next] in
+      defer { batchWrite = nil; batchActivity = nil }
+      do {
+        try await Task.detached(priority: .userInitiated) {
+          try database.commit(from: old, to: next)
+        }.value
+      } catch LibraryError.stale {
+        data = try database.load()
+        cachePolicyVersion &+= 1
+        refresh()
+        throw LibraryError.stale
+      }
+      publish(next, local: true, project: true, changedBody: nil, scope: .full)
+    }
+    batchWrite = write
+    try await write.value
+  }
+
+  private func publish(_ next: LibraryState, local: Bool, project: Bool, changedBody: String?,
+                       scope: LibraryDatabase.CommitScope) {
     data = next
     issued.formIntersection(next.pending.keys)
     if !project {
@@ -127,12 +181,14 @@ import Foundation
       updated.title = row.title
       updated.body = row.body
       updated.updatedAt = row.libraryUpdated
+      updated.editedAt = row.libraryEdited
       updated.markupLanguage = Int(row.fields["markup_language"] ?? "") ?? 1
       let target = projection.firstIndex {
-        $0.updatedAt < updated.updatedAt
-          || ($0.updatedAt == updated.updatedAt && $0.id > updated.id)
+        $0.editedAt < updated.editedAt
+          || ($0.editedAt == updated.editedAt && $0.id > updated.id)
       }
       projection.insert(updated, at: target ?? projection.count)
+      visibleByID[id] = updated
       notes = projection
     } else {
       refresh()
@@ -158,28 +214,47 @@ import Foundation
     picks.removeAll()
     referenceCache.removeAll()
     attachmentViewers.removeAll()
+    openDrafts.removeAll()
     for file in try FileManager.default.contentsOfDirectory(
       at: resourceDirectory, includingPropertiesForKeys: nil)
     { try FileManager.default.removeItem(at: file) }
     try database.compact()
   }
+  /// Each row in a selection has a distinct ID. Index the original queue once
+  /// instead of rescanning it after every insertion.
+  func enqueueBatch(_ rows: [JoplinSyncItem], in next: inout LibraryState, deleted: Bool = false) {
+    guard rows.count > 1 else {
+      if let row = rows.first { enqueue(row, in: &next, deleted: deleted) }
+      return
+    }
+    let pending = Dictionary(grouping: next.pending.values, by: { $0.item.id })
+    for row in rows {
+      enqueue(row, in: &next, deleted: deleted, previous: pending[row.id] ?? [])
+    }
+  }
   /// Keep the sent token until acknowledged. An edit arriving during an upload
   /// has a separate token and cannot be cleared by the earlier response.
   func enqueue(
-    _ value: JoplinSyncItem, in next: inout LibraryState, deleted: Bool = false, touch: Bool = true
+    _ value: JoplinSyncItem, in next: inout LibraryState, deleted: Bool = false, touch: Bool = true,
+    previous: [LibrarySyncChange]? = nil
   ) {
     var item = value
     let prior = next.items[item.id]
     let baseline = next.baseline[item.id]
-    let priorChange = next.pending.values.first { $0.item.id == item.id }
+    let changes = previous ?? next.pending.values.filter { $0.item.id == item.id }
+    let priorChange = changes.first
     let baseDigest: String?
     if let priorChange { baseDigest = priorChange.baseDigest }
     else if let prior, prior.libraryUpdated == baseline { baseDigest = prior.syncDigest }
     else { baseDigest = nil }
     if touch {
-      let updated = max(Self.now(), (next.items[item.id]?.libraryUpdated ?? 0) + 1)
+      let updated = max(Self.now(), (prior?.libraryUpdated ?? 0) + 1)
       item.fields["updated_time"] = String(updated)
-      item.fields["user_updated_time"] = String(updated)
+      if let prior, item.type == 1, prior.libraryDeleted != item.libraryDeleted {
+        item.fields["user_updated_time"] = String(prior.libraryEdited)
+      } else {
+        item.fields["user_updated_time"] = String(updated)
+      }
     }
     if deleted { next.items.removeValue(forKey: item.id) }
     else {
@@ -187,11 +262,10 @@ import Foundation
       next.items[item.id] = item
     }
     if item.fields["is_conflict"] == "1" { return }
-    for (token, change) in next.pending where change.item.id == item.id && !issued.contains(token) {
-      next.pending.removeValue(forKey: token)
+    for change in changes where !issued.contains(change.token) {
+      next.pending.removeValue(forKey: change.token)
     }
-    if deleted && next.baseline[item.id] == nil
-      && !next.pending.values.contains(where: { $0.item.id == item.id })
+    if deleted && baseline == nil && !changes.contains(where: { issued.contains($0.token) })
     {
       return
     }
@@ -277,7 +351,7 @@ import Foundation
     guard row.fields["is_read_only"] != "1" else { throw LibraryError.readOnly }
     return row
   }
-  func note(id: String) -> LibraryNote? { notes.first { $0.id == id } }
+  func note(id: String) -> LibraryNote? { visibleByID[id] }
   func setUnlocked(_ value: Bool) {
     if !value {
       picks.removeAll()
@@ -313,7 +387,9 @@ import Foundation
 
   func refresh() {
     if applicationLocked {
+      visibleByID.removeAll()
       manualOrders = [:]
+      notebookTrees = [:]
       searches = []
       notes = []
       notebooks = []
@@ -352,6 +428,14 @@ import Foundation
         })
     }
     let byID = Dictionary(uniqueKeysWithValues: books.map { ($0.id, $0) })
+    let live = books.filter { book in
+      book.deletedAt == 0 && state.items[book.id].map(Self.isTemplates) != true
+    }
+    let booksBySpace = Dictionary(grouping: live) { $0.spaceID ?? "personal" }
+    notebookTrees = booksBySpace.reduce(into: [:]) { result, group in
+      result[group.key] = LibraryNotebookTree(
+        spaceID: group.key, books: group.value, orders: organization.treeOrders)
+    }
     let joins = Dictionary(
       grouping: items.filter { $0.type == 6 && !$0.hiddenByEncryption && $0.libraryDeleted == 0 },
       by: { $0.fields["note_id"] ?? "" })
@@ -371,6 +455,7 @@ import Foundation
         shareID: row.libraryShare,
         createdAt: Int64(row.fields["user_created_time"] ?? row.fields["created_time"] ?? "") ?? 0,
         updatedAt: row.libraryUpdated,
+        editedAt: row.libraryEdited,
         deletedAt: max(row.libraryDeleted, book.deletedAt),
         markupLanguage: Int(row.fields["markup_language"] ?? "") ?? 1,
         tagIDs: Set((joins[row.id] ?? []).compactMap { $0.fields["tag_id"] }),
@@ -380,11 +465,12 @@ import Foundation
         readOnly: row.fields["is_conflict"] == "1" || book.readOnly || row.fields["is_read_only"] == "1",
         isConflict: row.fields["is_conflict"] == "1", nativeTask: row.fields["is_todo"] == "1" && (Int64(row.fields["todo_completed"] ?? "") ?? 0) == 0)
     }
-    let visibleIDs = Dictionary(uniqueKeysWithValues: visible.map { ($0.id, $0) })
+    // Reuse the visible index for selection sheets, which resolve many IDs.
+    visibleByID = Dictionary(uniqueKeysWithValues: visible.map { ($0.id, $0) })
     manualOrders = organization.orders.reduce(into: [:]) { result, entry in
       guard byID[entry.key] != nil else { return }
       result[entry.key] = entry.value.filter { id in
-        guard let n = visibleIDs[id], n.deletedAt == 0 else { return false }
+        guard let n = visibleByID[id], n.deletedAt == 0 else { return false }
         return n.notebookID == entry.key || n.notebookIDs.contains(entry.key)
       }
     }
@@ -393,7 +479,7 @@ import Foundation
       $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending
     }
     notes = visible.sorted {
-      $0.updatedAt == $1.updatedAt ? $0.id < $1.id : $0.updatedAt > $1.updatedAt
+      $0.editedAt == $1.editedAt ? $0.id < $1.id : $0.editedAt > $1.editedAt
     }
     tags = items.filter { $0.type == 5 && !$0.hiddenByEncryption && $0.libraryDeleted == 0 && visibleTags.contains($0.id) }
       .map { LibraryTag(id: $0.id, title: $0.title) }.sorted { $0.title < $1.title }

@@ -42,9 +42,12 @@ function run() {
             rich.querySelector('strong') && rich.querySelector('math') && rich.querySelector('table') && rich.querySelector('input[type=checkbox]'),
             'Phone Markdown render or writable state');
         const tools = document.querySelector('.lon-tools');
+        const hideKeyboard = document.querySelector('.lon-hide-keyboard');
         const buttons = Array.from(tools.querySelectorAll('button'), b=>b.dataset.writerAction);
-        assert(buttons.slice(0,4).join(',')==='bullets,numbers,checklist,attach','List and attachment grouping');
-        assert(tools.querySelector('.lon-attach').getBoundingClientRect().right <= 320,'Paperclip must fit without scrolling');
+        assert(buttons.slice(0,7).join(',')==='bold,italic,bullets,checklist,attach,undo,redo','Everyday formatting comes first');
+        assert(tools.querySelector('.lon-attach').getBoundingClientRect().right <= 390 - 44,'Paperclip must fit beside the keyboard button');
+        assert(hideKeyboard.hidden && buttons.filter(name=>name==='table').length===1,'Keyboard button or repeated Table');
+        assert(![...tools.querySelectorAll('button')].some(b=>/[⌘⇧]/.test(b.title+b.getAttribute('aria-label'))),'Key hints on a phone');
         for (const action of ['undo','redo']) {
             const icon = tools.querySelector('[data-writer-action="'+action+'"] svg');
             assert(icon?.getBoundingClientRect().width===20 && icon.querySelector('path').getTotalLength()>35 &&
@@ -127,6 +130,74 @@ function run() {
             phoneWriter.open({...cleanNote,body:'<p><a href="'+url+'?bad=1">bad</a></p>'});
             assert(!rich.querySelector('[data-lon-href]'),'Unexpected app URL arguments accepted');
         }
+        const long='<p>Opening</p>'+'<p>Filler line</p>'.repeat(90)+'<details><summary>More</summary><p>The Café is open</p></details>';
+        // This offscreen view draws no frames.
+        const drawFrame=window.requestAnimationFrame;
+        window.requestAnimationFrame=fn=>setTimeout(fn,10);
+        phoneWriter.open({id,title:'Search',body:long,markupLanguage:2,readOnly:false,generation:'search',matches:['cafe']});
+        await new Promise(done=>setTimeout(done,60));
+        assert(CSS.highlights.get('lots-search-matches')?.size===1 && rich.querySelector('details').open &&
+            document.querySelector('.lon-page-scroll').scrollTop>200,'Search match was not revealed');
+        const firstRow=rich.firstChild.firstChild;
+        getSelection().collapse(firstRow,2);
+        phoneWriter.showMatches(['Filler'],'search');
+        assert(CSS.highlights.get('lots-search-matches')?.size===90 && getSelection().anchorNode===firstRow &&
+            getSelection().anchorOffset===2,'A new search on the open note missed results or reset the caret');
+        phoneWriter.showMatches([],'older-note');
+        assert(CSS.highlights.get('lots-search-matches')?.size===90,'A stale library query cleared current matches');
+        phoneWriter.showMatches([],'search');
+        assert(!CSS.highlights.get('lots-search-matches')?.size,'Clearing library search left highlights');
+        phoneWriter.showMatches(['cafe'],'search');
+        assert(CSS.highlights.get('lots-search-matches')?.size===1,'Could not reapply the active search');
+        window.requestAnimationFrame=drawFrame;
+        assert(!events.some(e=>e.name==='change' && e.generation==='search'),'Showing a match changed the note');
+        rich.focus();getSelection().setPosition(rich.firstChild.firstChild,1);document.execCommand('insertText',false,'!');
+        assert(!CSS.highlights.get('lots-search-matches'),'Typing must clear search marks');
+        await phoneWriter.flush();
+        rich.focus();
+        const hit = button=>{
+            const rect = button.getBoundingClientRect();
+            return button.contains(document.elementFromPoint(rect.left+rect.width/2, rect.top+rect.height/2));
+        };
+        assert(hit(hideKeyboard) && tools.getBoundingClientRect().right <= hideKeyboard.getBoundingClientRect().left,
+            'Hide keyboard overlaps the scrolling controls');
+        for (const button of tools.querySelectorAll('button')) {
+            button.scrollIntoView({block:'nearest',inline:'nearest'});
+            assert(hit(button) && hit(hideKeyboard),'Button covered by Hide keyboard: '+button.title);
+        }
+        hideKeyboard.click();
+        assert(!rich.contains(document.activeElement),'Keyboard button did not leave the note');
+        phoneWriter.open({id,title:'',body:'',markupLanguage:2,readOnly:false,generation:'new',focus:'title'});
+        await new Promise(done=>setTimeout(done,30));
+        assert(document.activeElement===title && !events.some(e=>e.name==='change' && e.generation==='new'),'New note must be ready for a title');
+        assert(hit(hideKeyboard),'Title lost keyboard dismissal');
+        hideKeyboard.click();
+        assert(hideKeyboard.hidden && document.activeElement!==title,'Keyboard stayed open on the title');
+        phoneWriter.open({id,title:'Existing title',body:'<p>Text</p>',markupLanguage:2,generation:'remount',focus:'title'});
+        assert(document.activeElement!==title && title.value==='Existing title','Remount reselected an existing title');
+        window.requestAnimationFrame=fn=>setTimeout(fn,10);
+        const searchRanges=()=>Array.from(CSS.highlights.get('lots-search-matches') || []);
+        const source='Filler paragraph\\n\\n'.repeat(75)+'**ÉCL**AIR with [draft]';
+        phoneWriter.open({id,title:'Markdown',body:source,markupLanguage:1,generation:'markdown-match',matches:['eclair']});
+        await new Promise(done=>setTimeout(done,60));
+        assert(searchRanges()[0]?.toString()==='ÉCLAIR' && document.querySelector('.lon-page-scroll').scrollTop>200,
+            'Markdown search missed a word split by formatting or did not wait for rendering');
+        assert(!events.some(e=>e.generation==='markdown-match' && e.name==='change'),'Markdown search rewrote the note');
+        phoneWriter.open({id,title:'Replacement',body:source,markupLanguage:1,generation:'latest-match',matches:['eclair']});
+        phoneWriter.showMatches(['[draft]'],'latest-match');
+        await new Promise(done=>setTimeout(done,60));
+        assert(searchRanges().length===1 && searchRanges()[0].toString()==='[draft]','Old query beat the newest Markdown search');
+        const wide='<p>br</p><p>eak</p><table><tr>'+'<td>ColumnHead</td>'.repeat(14)+'<td>Tar<em>get</em></td></tr></table>';
+        phoneWriter.open({id,title:'Table',body:wide,markupLanguage:2,generation:'table-match',matches:['break','target']});
+        await new Promise(done=>setTimeout(done,60));
+        const foundTable=rich.querySelector('table'), box=foundTable.getBoundingClientRect();
+        const hitRect=searchRanges()[0]?.getBoundingClientRect();
+        assert(searchRanges().length===1 && foundTable.scrollLeft>0 && hitRect.left>=box.left && hitRect.right<=box.right,
+            'Search crossed a paragraph or the matching column was still offscreen');
+        phoneWriter.open({id,title:'Log',body:'<pre>'+'abc '.repeat(9500)+'</pre>',markupLanguage:2,
+            generation:'many-matches',matches:['a']});
+        assert(searchRanges().length===2000,'A single long text node exceeded the search range limit');
+        window.requestAnimationFrame=drawFrame;
         const fenced = '~~~py\\n# Fenced example\\nprint(42)\\n~~~';
         phoneWriter.open({id,title:'Code',body:fenced,markupLanguage:1,readOnly:false,generation:'code'});
         await new Promise(done=>setTimeout(done,20));

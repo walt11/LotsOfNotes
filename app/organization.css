@@ -21,7 +21,7 @@
 #lots-app .ln-menu {border-radius:11px; padding:5px; min-width:min(218px,var(--lots-popover-width,100vw));}
 #lots-app .ln-menu button {min-height:32px; padding:6px 11px; border-radius:6px; gap:10px; line-height:1.35;}
 #lots-app .ln-menu button .ln-i {width:15px; height:15px; color:var(--dim);}
-#lots-app .ln-menu button .ln-i-chevron {width:12px; height:12px; margin-left:auto;}
+#lots-app .ln-menu button span ~ .ln-i-chevron {width:12px; height:12px; margin-left:auto;}
 #lots-app .ln-menu button:is([data-action="trash-note"],[data-action="trash-book"],[data-action="publish"]) {
   position:relative; border:none; margin-top:9px;
 }

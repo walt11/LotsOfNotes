@@ -242,7 +242,8 @@ final class LibraryFlowUITests: XCTestCase {
             XCTAssertTrue(checklist.waitForExistence(timeout: 5))
             let left = app.coordinate(withNormalizedOffset: .zero)
                 .withOffset(CGVector(dx: web.frame.minX + 20, dy: checklist.frame.midY))
-            let right = left.withOffset(CGVector(dx: web.frame.width - 50, dy: 0))
+            // Stay clear of the fixed hide-keyboard button at the trailing edge.
+            let right = left.withOffset(CGVector(dx: web.frame.width - 90, dy: 0))
             for _ in 0..<2 where !more.isHittable {
                 right.press(forDuration: 0.05, thenDragTo: left)
             }
@@ -306,6 +307,200 @@ final class LibraryFlowUITests: XCTestCase {
         app.buttons["Delete Permanently"].tap()
         XCTAssertTrue(restore.waitForNonExistence(timeout: 5))
         XCTAssertFalse(empty.isEnabled)
+    }
+
+    @MainActor
+    private func createNestedNotebook(in app: XCUIApplication) -> XCUIElement {
+        let options = app.buttons["library.listOptions"]
+        let field = app.textFields["Notebook name"]
+        func book(_ title: String) -> XCUIElement {
+            app.buttons.matching(NSPredicate(format:
+                "identifier BEGINSWITH %@ AND label CONTAINS %@", "library.book.", title)).firstMatch
+        }
+        XCTAssertTrue(options.waitForExistence(timeout: 12))
+        options.tap()
+        app.buttons["New notebook"].tap()
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        field.tap()
+        field.typeText("Fieldwork")
+        app.buttons["Save"].tap()
+        XCTAssertTrue(waitForNotebook("Fieldwork", in: app))
+        navigateBack(app)
+        XCTAssertTrue(book("Fieldwork").waitForExistence(timeout: 5))
+        book("Fieldwork").press(forDuration: 1)
+        app.buttons["New subnotebook"].tap()
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        field.tap()
+        field.typeText("Soil samples")
+        app.buttons["Save"].tap()
+        XCTAssertTrue(waitForNotebook("Soil samples", in: app))
+        return book("Soil samples")
+    }
+
+    @MainActor
+    func testClosedNotebooksStayClosedAfterRelaunch() {
+        let app = newLibrary()
+        let child = createNestedNotebook(in: app)
+        navigateBack(app)
+        XCTAssertTrue(child.waitForExistence(timeout: 5))
+        app.buttons["Collapse Fieldwork"].tap()
+        XCTAssertTrue(child.waitForNonExistence(timeout: 5))
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(app.buttons["library.listOptions"].waitForExistence(timeout: 12))
+        navigateBack(app)
+        let expand = app.buttons["Expand Fieldwork"]
+        XCTAssertTrue(expand.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertFalse(child.exists)
+        expand.tap()
+        XCTAssertTrue(child.waitForExistence(timeout: 5))
+    }
+
+    /// Rows low on the Library screen once ignored touches when it was opened soon after launch.
+    @MainActor
+    func testLibraryRowsRespondSoonAfterLaunch() throws {
+        let app = newLibrary()
+        for id in ["templates", "trash", "trash"] {
+            XCTAssertTrue(app.buttons["library.listOptions"].waitForExistence(timeout: 12))
+            try XCTSkipUnless(app.buttons["BackButton"].exists, "Requires compact library navigation.")
+            navigateBack(app)
+            let row = app.buttons["library.scope." + id]
+            XCTAssertTrue(row.waitForExistence(timeout: 5))
+            row.tap()
+            XCTAssertTrue(app.buttons["Settings"].waitForNonExistence(timeout: 3), id + " did not open.")
+            app.terminate()
+            app.launch()
+        }
+    }
+
+    @MainActor
+    func testNotebookFilterAndLinkReveal() {
+        let app = newLibrary()
+        let child = createNestedNotebook(in: app)
+        navigateBack(app)
+        XCTAssertTrue(child.waitForExistence(timeout: 5))
+        let childID = child.identifier.dropFirst("library.book.".count)
+        app.buttons["Collapse Fieldwork"].tap()
+        XCTAssertTrue(child.waitForNonExistence(timeout: 5))
+        let filter = app.textFields["library.notebookFilter"]
+        XCTAssertFalse(filter.exists, "The filter should stay hidden until it is opened.")
+        let open = app.buttons["library.filterNotebooks"]
+        if open.exists { open.tap() } else {
+            app.buttons["library.notebookOptions"].tap()
+            app.buttons["Filter notebooks"].tap()
+        }
+        XCTAssertTrue(filter.waitForExistence(timeout: 5))
+        filter.tap()
+        filter.typeText("soil")
+        XCTAssertTrue(child.waitForExistence(timeout: 5))
+        child.tap()
+        XCTAssertTrue(waitForNotebook("Soil samples", in: app))
+        navigateBack(app)
+        XCTAssertTrue(filter.waitForExistence(timeout: 5))
+        XCTAssertEqual(filter.value as? String, "soil")
+        app.buttons["library.clearNotebookFilter"].tap()
+        XCTAssertTrue(child.waitForNonExistence(timeout: 5), "Filtering must not permanently open a branch.")
+        app.open(URL(string: "lotsofnotes://notebook/\(childID)")!)
+        XCTAssertTrue(waitForNotebook("Soil samples", in: app))
+        navigateBack(app)
+        XCTAssertTrue(child.waitForExistence(timeout: 5), "Opening a notebook link should reveal its path.")
+    }
+
+    @MainActor
+    func testOpeningSearchResultRevealsNotebookAndKeepsQuery() throws {
+        let app = newLibrary()
+        let child = createNestedNotebook(in: app)
+        app.buttons["library.newNote"].tap()
+        let title = app.webViews.descendants(matching: .any)
+            .matching(NSPredicate(format: "label == %@", "Note title")).firstMatch
+        XCTAssertTrue(title.waitForExistence(timeout: 12))
+        title.tap()
+        title.typeText("Sediment profile")
+        showList(app)
+        navigateBack(app)
+        XCTAssertTrue(child.waitForExistence(timeout: 5))
+        app.buttons["Collapse Fieldwork"].tap()
+        XCTAssertTrue(child.waitForNonExistence(timeout: 5))
+        let start = app.buttons["library.home.search"]
+        try XCTSkipUnless(start.exists, "Requires compact library navigation.")
+        start.tap()
+        let search = app.searchFields.firstMatch
+        XCTAssertTrue(search.waitForExistence(timeout: 5))
+        search.tap()
+        search.typeText("Sediment")
+        let hit = app.buttons.matching(NSPredicate(format:
+            "identifier BEGINSWITH %@ AND label CONTAINS %@", "library.note.", "Sediment profile")).firstMatch
+        XCTAssertTrue(hit.waitForExistence(timeout: 5))
+        hit.tap()
+        XCTAssertTrue(title.waitForExistence(timeout: 10))
+        navigateBack(app)
+        XCTAssertTrue(hit.waitForExistence(timeout: 5))
+        XCTAssertEqual(search.value as? String, "Sediment")
+        // The search field's dismiss button is named Cancel or Close, depending on the iOS version.
+        for name in ["Cancel", "Close"] where app.buttons[name].exists { app.buttons[name].tap(); break }
+        navigateBack(app)
+        XCTAssertTrue(child.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Collapse Fieldwork"].exists)
+    }
+
+    @MainActor
+    func testNotebookTreeControlsAndManualOrder() {
+        let app = newLibrary()
+        let child = createNestedNotebook(in: app)
+        app.buttons["library.listOptions"].tap()
+        app.buttons["New notebook"].tap()
+        let field = app.textFields["Notebook name"]
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        field.tap()
+        field.typeText("Wildlife")
+        app.buttons["Save"].tap()
+        XCTAssertTrue(waitForNotebook("Wildlife", in: app))
+        navigateBack(app)
+        let options = app.buttons["library.notebookOptions"]
+        XCTAssertTrue(options.waitForExistence(timeout: 5))
+        func option(_ title: String) {
+            options.tap()
+            let item = app.buttons[title]
+            XCTAssertTrue(item.waitForExistence(timeout: 5))
+            item.tap()
+        }
+        func notebook(_ name: String) -> XCUIElement {
+            app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label CONTAINS %@",
+                                              "library.book.", name)).firstMatch
+        }
+        option("Collapse all")
+        XCTAssertTrue(child.waitForNonExistence(timeout: 5))
+        option("Expand all")
+        XCTAssertTrue(child.waitForExistence(timeout: 5))
+        option("Manual order")
+        let first = notebook("Fieldwork"), last = notebook("Wildlife")
+        let firstID = first.identifier.dropFirst("library.book.".count)
+        let lastID = last.identifier.dropFirst("library.book.".count)
+        let arrange = app.buttons["library.arrangeNotebooks"]
+        XCTAssertTrue(arrange.waitForExistence(timeout: 5))
+        arrange.tap()
+        let all = app.descendants(matching: .any)
+        let source = all["library.arrangeBook." + lastID]
+        let target = all["library.arrangeBook." + firstID]
+        XCTAssertTrue(source.waitForExistence(timeout: 5))
+        XCTAssertTrue(target.exists)
+        // Drag the native reorder handle, aligned with the trailing edge of the list.
+        let screen = app.coordinate(withNormalizedOffset: .zero)
+        let list = app.collectionViews.containing(.any, identifier: source.identifier).firstMatch
+        let right = (list.exists ? list.frame.maxX : app.frame.maxX) - 26
+        let handle = screen.withOffset(CGVector(dx: right, dy: source.frame.midY))
+        handle.press(forDuration: 0.5, thenDragTo: screen.withOffset(CGVector(dx: right, dy: target.frame.minY + 5)))
+        app.buttons["library.arrangeBooksDone"].tap()
+        XCTAssertTrue(last.waitForExistence(timeout: 5))
+        XCTAssertLessThan(last.frame.midY, first.frame.midY)
+        XCTAssertGreaterThan(child.frame.midY, first.frame.midY)
+        option("Alphabetical")
+        XCTAssertTrue(arrange.waitForNonExistence(timeout: 5))
+        XCTAssertLessThan(first.frame.midY, last.frame.midY)
+        option("Manual order")
+        XCTAssertTrue(arrange.waitForExistence(timeout: 5))
+        XCTAssertLessThan(last.frame.midY, first.frame.midY)
+        option("Alphabetical")
     }
 
     @MainActor
@@ -459,4 +654,87 @@ final class LibraryFlowUITests: XCTestCase {
         XCTAssertFalse(leave.exists)
     }
 
+    @MainActor
+    func testBulkRestoreSwitchesIPadTrashDetail() throws {
+        let app = newLibrary()
+        let compose = app.buttons["library.newNote"]
+        XCTAssertTrue(compose.waitForExistence(timeout: 15))
+        let title = app.webViews.descendants(matching: .any)
+            .matching(NSPredicate(format:"label == %@", "Note title")).firstMatch
+        func row(_ text: String) -> XCUIElement {
+            app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label BEGINSWITH %@",
+                                             "library.note.", text)).firstMatch
+        }
+        func selectNotes() {
+            app.buttons["library.listOptions"].tap()
+            app.buttons["Select notes"].tap()
+            XCTAssertTrue(app.buttons["library.selectDone"].waitForExistence(timeout: 5))
+        }
+        func waitForTitle(_ text: String) {
+            let titleChanged = expectation(for: NSPredicate(format: "value == %@", text), evaluatedWith: title)
+            wait(for: [titleChanged], timeout: 8)
+        }
+        for text in ["Draft one", "Draft two", "Draft three"] {
+            compose.tap()
+            XCTAssertTrue(title.waitForExistence(timeout: 12))
+            try XCTSkipUnless(compose.exists && compose.isHittable,
+                              "Requires the iPad list and detail panes side by side.")
+            title.tap()
+            title.typeText(text)
+            XCTAssertTrue(row(text).waitForExistence(timeout: 6))
+        }
+        selectNotes()
+        app.buttons["Select all"].tap()
+        app.buttons["library.trashSelected"].tap()
+        XCTAssertTrue(row("Draft one").waitForNonExistence(timeout: 6))
+        showScope("trash", in: app)
+        XCTAssertTrue(row("Draft one").waitForExistence(timeout: 6))
+        row("Draft one").tap()
+        waitForTitle("Draft one")
+        selectNotes()
+        row("Draft one").tap()
+        row("Draft two").tap()
+        app.buttons["Restore"].tap()
+        XCTAssertTrue(row("Draft one").waitForNonExistence(timeout: 6))
+        XCTAssertFalse(row("Draft two").exists)
+        waitForTitle("Draft three")
+        XCTAssertFalse(app.staticTexts["Note unavailable"].exists)
+    }
+
+    @MainActor
+    func testSelectTrashAndUndoNotes() {
+        let app = newLibrary()
+        let compose = app.buttons["library.newNote"]
+        let web = app.webViews.descendants(matching: .any)
+        let title = web.matching(NSPredicate(format: "label == %@", "Note title")).firstMatch
+        let body = web.matching(NSPredicate(format: "label == %@", "Note contents")).firstMatch
+        let rows = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "library.note."))
+        XCTAssertTrue(compose.waitForExistence(timeout: 15))
+        compose.tap()
+        XCTAssertTrue(title.waitForExistence(timeout: 12))
+        // A note nobody wrote in leaves nothing behind.
+        showList(app)
+        XCTAssertTrue(compose.waitForExistence(timeout: 6))
+        XCTAssertTrue(rows.firstMatch.waitForNonExistence(timeout: 6))
+        for text in ["Buy stamps", "Call the venue"] {
+            compose.tap()
+            XCTAssertTrue(body.waitForExistence(timeout: 12))
+            body.tap()
+            body.typeText(text)
+            showList(app)
+            let named = rows.matching(NSPredicate(format: "label BEGINSWITH %@", text)).firstMatch
+            XCTAssertTrue(named.waitForExistence(timeout: 8), app.debugDescription)
+        }
+        app.buttons["library.listOptions"].tap()
+        app.buttons["Select notes"].tap()
+        XCTAssertTrue(app.buttons["library.selectDone"].waitForExistence(timeout: 5))
+        app.buttons["Select all"].tap()
+        app.buttons["Move to Trash"].tap()
+        XCTAssertTrue(rows.firstMatch.waitForNonExistence(timeout: 5))
+        let undo = app.buttons["Undo"]
+        XCTAssertTrue(undo.waitForExistence(timeout: 4))
+        undo.tap()
+        XCTAssertTrue(rows.firstMatch.waitForExistence(timeout: 5))
+        XCTAssertEqual(rows.count, 2)
+    }
 }

@@ -64,7 +64,7 @@ function run() {
     settings.open();
     assert(q('[aria-current=page]').dataset.page==='import','last category retained');
     page('writing');q('[data-reset]').click();
-    assert(prefs.autoWidth&&prefs.font==='system'&&prefs.theme==='sage','reset leaves appearance alone');
+    assert(prefs.lineLength===6&&!prefs.autoWidth&&root.style.getPropertyValue('--writing-max')==='720px'&&prefs.font==='system'&&prefs.theme==='sage','reset leaves appearance alone');
     page('sync');await settle();
     window.dispatchEvent(new Event('lots-privacy-change'));
     assert(!q('.ln-settings-panel')&&!q('input[type=password]'),'privacy cleanup');

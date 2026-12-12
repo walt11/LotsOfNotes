@@ -102,8 +102,25 @@ extension LibraryAppLink {
     }
 }
 
+extension LibraryStore {
+    /// Disambiguate matching display titles using only visible parent names.
+    func noteLocation(_ target: LibraryNote) -> String {
+        var cursor: String? = target.notebookID
+        var seen = Set<String>(), parts = [String]()
+        var space = "Personal"
+        while let id = cursor, seen.insert(id).inserted,
+              let book = visibleNotebooks.first(where: { $0.id == id }) {
+            if let name = spaces.first(where: { $0.id == book.spaceID })?.title { space = name }
+            parts.append(book.title)
+            cursor = book.parentID
+        }
+        return ([space] + parts.reversed()).joined(separator:" › ")
+    }
+}
+
 struct LibraryCatalog {
     private let spaceID: String
+    private let tree: LibraryNotebookTree?
     let books: [LibraryNotebook]
     let allLiveBooks: [LibraryNotebook]
     let trashedBooks: [LibraryNotebook]
@@ -120,6 +137,7 @@ struct LibraryCatalog {
 
     @MainActor init(store: LibraryStore, space: String, appLocked: Bool = false) {
         spaceID = space
+        tree = appLocked ? nil : store.notebookTrees[space]
         manualOrders = appLocked ? [:] : store.manualOrders
         let templateFolders = store.templateNotebookIDs
         let safeBooks = appLocked ? [] : store.visibleNotebooks
@@ -136,13 +154,24 @@ struct LibraryCatalog {
         let templateIDs = Set(store.templates.map(\.id))
         self.active = readable.filter { $0.deletedAt == 0 && !templateIDs.contains($0.id) }
         self.templates = readable.filter { $0.deletedAt == 0 && templateIDs.contains($0.id) }
-        self.trash = readable.filter { $0.deletedAt > 0 && inSpace.contains($0.notebookID) }
+        // A note can be restored in any space where it appeared. Only the
+        // primary notebook's space can permanently remove it via Empty Trash.
+        self.trash = readable.filter {
+            $0.deletedAt > 0 && (inSpace.contains($0.notebookID) || !$0.notebookIDs.isDisjoint(with: inSpace))
+        }
         var count = [String: Int](), usedTags = Set<String>()
         for note in active {
             for id in note.notebookIDs.union([note.notebookID]) { count[id, default: 0] += 1 }
             usedTags.formUnion(note.tagIDs)
         }
-        pendingIDs = appLocked ? [] : Set(store.data.pending.values.map(\.item.id))
+        // A tag edit queues a link (including a link deletion), not a note edit.
+        pendingIDs = appLocked ? [] : Set(store.data.pending.values.compactMap { change -> String? in
+            switch change.item.type {
+            case 1: return change.item.id
+            case 6: return change.item.fields["note_id"]
+            default: return nil
+            }
+        })
         self.store = store
         self.counts = count
         self.tags = store.tags.filter { usedTags.contains($0.id) }.sorted {
@@ -150,6 +179,14 @@ struct LibraryCatalog {
         }
         // Trash and template notes may have tags unused by any active note.
         self.tagNames = Dictionary(uniqueKeysWithValues: (appLocked ? [] : store.tags).map { ($0.id, $0.title) })
+    }
+
+    func inOtherTrash(_ note: LibraryNote) -> Bool {
+        (byID[note.notebookID]?.spaceID ?? "personal") != spaceID
+    }
+
+    var canEmptyTrash: Bool {
+        !trashedBooks.isEmpty || trash.contains { !inOtherTrash($0) }
     }
 
     func title(_ scope: LibraryScope) -> String {
@@ -164,6 +201,20 @@ struct LibraryCatalog {
         case .notebook(let id): return byID[id]?.title ?? "Notebook"
         case .tag(let id): return tagNames[id].map { "#" + $0 } ?? "Tag"
         }
+    }
+
+    /// Resolve against readable notebooks in this space. An additional
+    /// membership must never switch spaces or disclose a hidden parent.
+    @MainActor func revealTarget(noteID: String, scope: LibraryScope) -> String? {
+        guard let tree, scope != .trash, scope != .templates, store.canRead(noteID: noteID),
+              let note = store.note(id: noteID), note.deletedAt == 0 else { return nil }
+        func available(_ id: String) -> Bool {
+            tree.byID[id] != nil && store.canRead(notebookID: id)
+        }
+        if case .notebook(let id) = scope, id == note.notebookID || note.notebookIDs.contains(id),
+           available(id) { return id }
+        if available(note.notebookID) { return note.notebookID }
+        return books.first { note.notebookIDs.contains($0.id) && store.canRead(notebookID: $0.id) }?.id
     }
 
     @MainActor func filenames(_ note: LibraryNote) -> [String] {
@@ -204,6 +255,16 @@ struct LibraryCatalog {
         }
         let parsed = LibraryQuery(query)
         let filters = parsed.filters, words = parsed.words
+        // A title sort compares each row many times. Derive each first line
+        // only once and keep the cache local to this visible snapshot.
+        var names: [String: String] = [:]
+        func name(_ note: LibraryNote) -> String {
+            if !note.title.isEmpty { return note.title }
+            if let cached = names[note.id] { return cached }
+            let value = MobileNoteText.title(note)
+            names[note.id] = value
+            return value
+        }
         return candidates.filter { note in
             if filters.contains(.conflict) && !note.isConflict { return false }
             if filters.contains(.pending) && !pendingIDs.contains(note.id) { return false }
@@ -213,24 +274,25 @@ struct LibraryCatalog {
             let files = filters.contains(.attachment) ? filenames(note) : nil
             if files?.isEmpty == true { return false }
             if words.isEmpty { return true }
-            let searchable = ([note.title, MobileNoteText.plain(note.body, markup: note.markupLanguage)] +
+            let searchable = ([name(note), MobileNoteText.plain(note.body, markup: note.markupLanguage)] +
                 note.tagIDs.compactMap { tagNames[$0] }).joined(separator: " ")
             let missing = words.filter { searchable.range(of:$0, options:[.diacriticInsensitive,.caseInsensitive], locale:.current) == nil }
             guard !missing.isEmpty else { return true }
             let names = files ?? filenames(note)
             return missing.allSatisfy { word in names.contains { $0.localizedStandardContains(word) } }
         }.sorted { a, b in
+            if scope == .trash, inOtherTrash(a) != inOtherTrash(b) { return !inOtherTrash(a) }
             if a.pinned != b.pinned { return a.pinned }
             let left = manualRanks[a.id] ?? Int.max, right = manualRanks[b.id] ?? Int.max
             if left != right { return left < right }
             switch sorting.sort {
             case .title:
-                let result = a.title.localizedStandardCompare(b.title)
+                let result = name(a).localizedStandardCompare(name(b))
                 if result != .orderedSame { return sorting.descending ? result == .orderedDescending : result == .orderedAscending }
             case .created:
                 if a.createdAt != b.createdAt { return sorting.descending ? a.createdAt > b.createdAt : a.createdAt < b.createdAt }
             case .updated:
-                if a.updatedAt != b.updatedAt { return sorting.descending ? a.updatedAt > b.updatedAt : a.updatedAt < b.updatedAt }
+                if a.editedAt != b.editedAt { return sorting.descending ? a.editedAt > b.editedAt : a.editedAt < b.editedAt }
             }
             return a.id < b.id
         }
@@ -290,21 +352,51 @@ struct LibraryCatalog {
         }
     }
 
-    func rows(collapsed: Set<String>) -> [(book: LibraryNotebook, depth: Int, hasChildren: Bool)] {
-        let ids = Set(books.map(\.id))
-        let children = Dictionary(grouping: books) { book -> String in
-            guard let parent = book.parentID, ids.contains(parent) else { return "" }
-            return parent
+    func visibleParentID(of id: String) -> String? { tree?.parentID(of: id) }
+
+    func ancestorIDs(of id: String) -> Set<String> {
+        var ancestors = Set<String>(), cursor = id
+        while let parent = visibleParentID(of: cursor), parent != id, ancestors.insert(parent).inserted {
+            cursor = parent
         }
-        var seen = Set<String>(), result: [(LibraryNotebook, Int, Bool)] = []
-        func walk(_ parent: String, depth: Int) {
-            for book in children[parent] ?? [] where seen.insert(book.id).inserted {
-                let hasChildren = !(children[book.id] ?? []).isEmpty
-                result.append((book, depth, hasChildren))
-                if hasChildren && !collapsed.contains(book.id) { walk(book.id, depth: depth + 1) }
+        return ancestors
+    }
+
+    func siblings(of id: String, manual: Bool = false) -> [LibraryNotebook] {
+        guard let tree, tree.byID[id] != nil else { return [] }
+        return tree.children(of: tree.parentID(of: id), manual: manual)
+    }
+
+    @MainActor func arrangeNotebooks(parentID: String?, orderedIDs: [String]) throws {
+        guard let tree else { throw LibraryBatchError.changed }
+        try store.arrangeNotebooks(in: tree, parentID: parentID, orderedIDs: orderedIDs)
+    }
+
+    func rows(collapsed: Set<String>, query: String = "", manual: Bool = false)
+        -> [(book: LibraryNotebook, depth: Int, hasChildren: Bool)] {
+        guard let tree else { return [] }
+        let words = query.split(whereSeparator: \.isWhitespace).map(String.init)
+        var included = Set<String>()
+        if !words.isEmpty {
+            // Reveal only matching paths without changing the user's collapsed state.
+            for book in books where words.allSatisfy({ book.title.localizedStandardContains($0) }) {
+                var cursor: String? = book.id
+                while let id = cursor, included.insert(id).inserted { cursor = tree.parentID(of: id) }
             }
         }
-        walk("", depth: 0)
+        func children(_ parent: String?) -> [LibraryNotebook] {
+            let siblings = tree.children(of: parent, manual: manual)
+            return words.isEmpty ? siblings : siblings.filter { included.contains($0.id) }
+        }
+        var stack = children(nil).reversed().map { ($0, 0) }
+        var result: [(LibraryNotebook, Int, Bool)] = []
+        while let (book, depth) = stack.popLast() {
+            let nested = children(book.id)
+            result.append((book, depth, !nested.isEmpty))
+            if !words.isEmpty || !collapsed.contains(book.id) {
+                for child in nested.reversed() { stack.append((child, depth + 1)) }
+            }
+        }
         return result
     }
 
@@ -317,7 +409,7 @@ struct LibraryCatalog {
             note.deletedAt == 0 && !note.isConflict && !note.readOnly && !note.locked &&
             !store.isProtected(noteID:note.id) && !templates.contains(note.notebookID) &&
             nestedUnder(note.notebookID,parent:root) && (try? store.writableNote(note.id)) != nil
-        }.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+        }.sorted { MobileNoteText.title($0).localizedStandardCompare(MobileNoteText.title($1)) == .orderedAscending }
     }
 
     @MainActor func moveEligibleNote(_ note: LibraryNote, from root:String, to book: LibraryNotebook) throws {
@@ -337,14 +429,8 @@ struct LibraryCatalog {
     }
 }
 
-enum MobileNoteText {
-    private static let hidden = try! NSRegularExpression(pattern: #"(?is)<(script|style|head)\b[^>]*>.*?</\1\s*>"#)
-    private static let tags = try! NSRegularExpression(pattern: #"(?is)<!--.*?(?:-->|$)|</?[a-z][\w:-]*(?:[^<>\"\x27]|\"[^\"]*\"|\x27[^\x27]*\x27)*>"#)
-    private static let links = try! NSRegularExpression(pattern: #"!?(?:\[([^\]]*)\])\([^)]*\)"#)
+extension MobileNoteText {
     private static let markdownPhoto = try! NSRegularExpression(pattern: #"!\[(?:\\.|[^\]\\])*\]\((?:\\.|[^)\\])*\)"#)
-    private static let markdownPrefix = try! NSRegularExpression(pattern: #"(?m)^\s{0,3}(?:#{1,6}\s+|[-*+]\s+|>\s?|\d+\.\s+)"#)
-    private static let entities = try! NSRegularExpression(pattern: #"&(#(?:x[\da-fA-F]+|\d+)|amp|lt|gt|quot|apos|nbsp);"#)
-    private static let entityText = ["amp": "&", "lt": "<", "gt": ">", "quot": "\"", "apos": "'", "nbsp": " "]
 
     struct TaskRow: Identifiable, Equatable {
         let id: Int, title: String, marker: NSRange
@@ -502,26 +588,30 @@ enum MobileNoteText {
         }
     }
 
-    static func plain(_ value: String, markup: Int) -> String {
-        func replace(_ expr: NSRegularExpression, _ s: String, with replacement: String) -> String {
-            expr.stringByReplacingMatches(in: s, range: NSRange(s.startIndex..., in: s), withTemplate: replacement)
-        }
-        var text = replace(hidden, value, with: "")
-        text = replace(tags, text, with: " ")
-        if markup == 1 {
-            text = replace(markdownPrefix, replace(links, text, with: "$1"), with: "")
-            for mark in ["**", "__", "`", "~~"] { text = text.replacingOccurrences(of: mark, with: "") }
-        }
-        let raw = text as NSString
-        let decoded = NSMutableString(string: text)
-        for match in entities.matches(in: text, range: NSRange(location: 0, length: raw.length)).reversed() {
-            let key = raw.substring(with: match.range(at: 1))
-            let code = key.hasPrefix("#x") ? UInt32(key.dropFirst(2), radix: 16) : UInt32(key.dropFirst(), radix: 10)
-            if let replacement = entityText[key] ?? code.flatMap(Unicode.Scalar.init).map(String.init) {
-                decoded.replaceCharacters(in: match.range, with: replacement)
+    /// List text below the title, without repeating a title the note starts with.
+    static func rowPreview(_ note: LibraryNote) -> String {
+        let text = preview(note), heading = title(note)
+        guard text.count >= heading.count, text.lowercased().hasPrefix(heading.lowercased()) else { return text }
+        let rest = text.dropFirst(heading.count)
+        guard rest.first?.isLetter != true, rest.first?.isNumber != true else { return text }
+        return rest.trimmingCharacters(in:.whitespaces)
+    }
+
+    /// Marks search words the same way the search finds them.
+    static func marked(_ text: String, words: [String]) -> AttributedString {
+        var result = AttributedString(text)
+        for word in words where !word.isEmpty {
+            var from = text.startIndex
+            while from < text.endIndex,
+                  let hit = text.range(of:word, options:[.caseInsensitive,.diacriticInsensitive], range:from..<text.endIndex, locale:.current) {
+                if let start = AttributedString.Index(hit.lowerBound, within:result),
+                   let end = AttributedString.Index(hit.upperBound, within:result) {
+                    result[start..<end].inlinePresentationIntent = .stronglyEmphasized
+                }
+                from = hit.upperBound > from ? hit.upperBound : text.index(after:from)
             }
         }
-        return (decoded as String).split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        return result
     }
 
     static func preview(_ note: LibraryNote) -> String {

@@ -90,7 +90,7 @@
     return groups.flat().filter(n => usableNote(n) && canUseNote(n, parents)).map(n => ({
       id: n.id, title: n.title || '', notebookId: n.parent_id, body: n.body || '',
       markupLanguage: n.markup_language, updatedAt: n.updated_time
-    })).sort((a,b) => a.title.localeCompare(b.title) || a.id.localeCompare(b.id));
+    })).sort((a,b) => window.LotsSearches.noteName(a).localeCompare(window.LotsSearches.noteName(b)) || a.id.localeCompare(b.id));
   }
   const referencePattern = /:\/([0-9a-f]{32})(?![0-9a-f])/gi;
   async function copyBody(body, sourceAccess, destinationAccess, sourceNote) {
@@ -191,7 +191,7 @@
       while (folder) { parts.unshift(folder.title || 'Untitled notebook'); folder = allById.get(folder.parent_id); }
       return parts.join(' / ');
     }
-    for (const t of templates) select.add(new Option(t.title || 'Untitled',t.id));
+    for (const t of templates) select.add(new Option(window.LotsSearches.noteName(t),t.id));
     for (const f of folders.sort((a,b) => path(a).localeCompare(path(b)))) where.add(new Option(path(f),f.id));
     if (!folders.length) where.add(new Option('My Notebook',''));
     if (folders.some(f => f.id === preferredDestination)) where.value = preferredDestination;

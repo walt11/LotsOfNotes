@@ -82,6 +82,7 @@
 .lon-editor .lon-rich pre {white-space:pre-wrap;overflow-wrap:anywhere;tab-size:4;background:var(--hover,#f4f6f8);padding:12px 16px;border-radius:7px;font:.9em/1.6 ui-monospace,Menlo,monospace;}
 .lon-editor .lon-rich pre code {font:inherit;background:transparent;padding:0;}
 /* Text ranges only. Selection, Find and Replace, and the note's HTML remain independent. */
+::highlight(lots-search-matches) {background-color:#fae5a0;color:#232321;}
 ::highlight(lots-code-keyword) {color:#8132a0;color:light-dark(#8132a0,#dcb1ff);}
 ::highlight(lots-code-string) {color:#066444;color:light-dark(#066444,#91dfb1);}
 ::highlight(lots-code-number) {color:#0754a2;color:light-dark(#0754a2,#94caff);}
@@ -109,7 +110,11 @@
 .lon-editor .lon-tools .lon-style {
   appearance:auto; width:110px;padding-inline:6px;margin-inline-end:4px;font-size:13px;
 }
-.lon-editor .lon-tools :is(button:enabled,select:enabled):hover,.lon-editor .lon-tools button[aria-pressed=true] {background:var(--active,#eaf3fa);color:var(--le-accent);}
+.lon-editor .lon-tools button[aria-pressed=true] {background:var(--active,#eaf3fa);color:var(--le-accent);}
+/* Touch leaves hover behind on whatever was tapped, which looks like an active style. */
+@media (hover:hover) {
+  .lon-editor .lon-tools :is(button:enabled,select:enabled):hover {background:var(--active,#eaf3fa);color:var(--le-accent);}
+}
 .lon-editor .lon-tools :disabled {opacity:.4;cursor:default;}
 .lon-editor .lon-tools .lon-redo svg {transform:scaleX(-1);}
 .lon-editor .lon-tools .lon-bold {font-weight:730;}
@@ -145,9 +150,19 @@
 @container formatting (width < 146px) {
   .lon-desktop .lon-tools .lon-style-field {display:none;}
 }
+.lon-touch .lon-tool-row {display:flex;}
 .lon-editor.lon-touch .lon-tools {
+  flex:1;
   min-height:44px;min-width:0;padding:0;overflow-x:auto;overflow-y:hidden;
   overscroll-behavior-x:contain;scrollbar-width:none;touch-action:pan-x pinch-zoom;
+  /* The paper covers move with the row, uncovering a shadow only on
+     edges where a swipe can reveal additional commands. */
+  background:
+    linear-gradient(to right,var(--le-paper) 50%,transparent) left / 28px 100% local,
+    linear-gradient(to left,var(--le-paper) 50%,transparent) right / 28px 100% local,
+    linear-gradient(to right,color-mix(in srgb,var(--le-ink) 14%,transparent),transparent) left / 12px 100% scroll,
+    linear-gradient(to left,color-mix(in srgb,var(--le-ink) 14%,transparent),transparent) right / 12px 100% scroll;
+  background-repeat:no-repeat;
 }
 .lon-touch .lon-tools::-webkit-scrollbar {display:none;}
 /* Auto margins share spare space on iPad and collapse to zero on phones.
@@ -155,12 +170,20 @@
 .lon-touch .lon-tools > * {margin-inline:auto;}
 .lon-touch .lon-tools :is(button,select) {height:44px;min-width:44px;}
 .lon-touch .lon-tools .lon-style {font-size:15px;margin:0;width:110px;padding-inline:4px;}
-.lon-touch .lon-tools svg {width:20px;height:20px;}
+.lon-touch .lon-tool-row svg {width:20px;height:20px;pointer-events:none;}
 .lon-touch .lon-tools :is(.lon-highlight,.lon-ink)::after {bottom:9px;}
 .lon-touch .lon-tools button:active {background:var(--active);}
+.lon-touch .lon-hide-keyboard {
+  flex:0 0 44px;display:grid;place-items:center;height:44px;padding:0;
+  border:0;border-inline-start:1px solid var(--le-line);background:var(--le-paper);
+  color:var(--le-muted);cursor:pointer;
+}
+.lon-touch .lon-tools[hidden] + .lon-hide-keyboard {display:none;}
+.lon-touch .lon-hide-keyboard:active {background:var(--active);}
 @container formatting (width < 752px) {
   .lon-touch .lon-tools .lon-divider {display:none;}
   .lon-touch .lon-tools .lon-style {width:clamp(56px,calc(100cqw - 308px),110px);}
+  .lon-tool-row:has(.lon-hide-keyboard:not([hidden])) .lon-tools .lon-style {width:clamp(56px,calc(100cqw - 264px),110px);}
 }
 @container formatting (width < 422px) {
   .lon-touch .lon-tools .lon-style {opacity:0;}
@@ -175,7 +198,7 @@
   }
 }
 
-.lon-editor .lon-foot {display:flex;align-items:center;justify-content:space-between;line-height:1.5;color:var(--le-muted);padding:0 19px 6px;font-size:11.5px;}
+.lon-editor .lon-foot {display:flex;align-items:center;justify-content:space-between;line-height:1.5;color:var(--le-muted);padding:0 19px 6px;font-size:12.5px;}
 .lon-editor .lon-link-dialog {position:fixed;z-index:5;width:min(285px,var(--lots-popover-width,90vw));overflow:auto;overscroll-behavior:contain;display:flex;flex-wrap:wrap;justify-content:flex-end;align-items:center;gap:7px;background:var(--le-paper);border:1px solid var(--le-line);border-radius:10px;box-shadow:0 4px 20px #19262e22;padding:13px;}
 .lon-editor .lon-link-dialog label {display:block;width:100%;color:var(--le-muted);font-size:12px;}
 .lon-editor .lon-link-dialog input {display:block;width:100%;margin-top:2px;border:1px solid var(--le-line);color:var(--le-ink);background:var(--le-paper);border-radius:5px;padding:5px 7px;font:13px -apple-system,sans-serif;}

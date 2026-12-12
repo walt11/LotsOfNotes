@@ -195,6 +195,7 @@ import Foundation
     checkingAccess?.cancel()
     cancelPass()
     await passFinished()
+    await store.waitForBatchWrite()
     try deleteCredentials()
     credentials = nil
     personalKey = nil
@@ -230,6 +231,7 @@ import Foundation
     guard isConnected, !requiresEncryptionPassword else { return }
     // A running pass may have read the queue before the last edit.
     await passFinished()
+    await store.waitForBatchWrite()
     guard !Task.isCancelled, !foreground, isConnected, store.waitingCount > 0 else { return }
     _ = try? await sync()
   }
@@ -250,6 +252,7 @@ import Foundation
     }
   }
   func sync() async throws {
+    await store.waitForBatchWrite()
     if let inFlight { return try await inFlight.value }
     let session = try requireSession()
     isSyncing = true
@@ -948,8 +951,10 @@ import Foundation
           throw JoplinFault.message(
             "The decrypted file does not match the attachment's authenticated size.")
         }
+        await self.store.waitForBatchWrite()
         try self.store.storeDownloadedResource(resource, source: clear)
       } else {
+        await self.store.waitForBatchWrite()
         try self.store.storeDownloadedResource(resource, source: file)
       }
       guard let url = self.store.syncResourceURL(id: id) else {

@@ -7,6 +7,9 @@ const query = preferences.parse('IS:STARRED is:pinned is:pinned Files');
 assert.deepEqual([...query.keys],['is:starred','is:pinned']);
 assert.deepEqual(query.words,['files']);
 assert.equal(preferences.toggle('IS:STARRED is:pinned report','is:starred'),'is:pinned report');
+assert.equal(preferences.marked('Café <b> & cafe',preferences.parse('cafe').words),'<mark>Café</mark> &#60;b&#62; &#38; <mark>cafe</mark>');
+assert.equal(preferences.marked('One "two"',[]),'One &#34;two&#34;');
+assert.equal(preferences.marked('banana',['ana','nan']),'b<mark>anan</mark>a');
 const all = {view:'all', spaceId:'personal'};
 const firstBook = {view:'book', book:'one', spaceId:'personal'};
 const secondBook = {...firstBook, book:'two'};
@@ -47,6 +50,17 @@ assert.deepEqual(sorted('title','asc'), ['one','three','two']);
 assert.deepEqual(sorted('created','desc'), ['three','two','one']);
 assert.deepEqual(sorted('updated','asc'), ['three','two','one']);
 assert.deepEqual(sorted('title','desc',['one']), ['one','two','three']);
+
+const bodyOnly = {id:'first-line', title:'', markupLanguage:1, body:'\n# Apricot\nDetails'};
+notes.push(bodyOnly);
+assert.equal(preferences.noteName(bodyOnly), 'Apricot');
+assert.deepEqual(sorted('title','asc'), ['one','first-line','three','two']);
+bodyOnly.body = '# Zulu';
+assert.deepEqual(sorted('title','desc',['one']), ['one','first-line','two','three']);
+assert.equal(bodyOnly.title, '');
+bodyOnly.privacyLocked = true;
+assert.equal(preferences.noteName(bodyOnly), 'Untitled');
+assert.equal(preferences.noteName({...bodyOnly,privacyLocked:false,protected:true}), 'Untitled');
 
 const first = preferences.put(restored,'personal',null,'  Project notes  ','  launch plan  ');
 assert.equal(first.name,'Project notes');

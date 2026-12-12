@@ -3,6 +3,12 @@
 const assert = require('node:assert/strict');
 const fixture = {};
 const view = async api => window.LotsOrganization.index(await api.snapshot());
+function orderedIds(listing,space,parent = '') {
+  const items = listing.notebooksIn(space);
+  const ids = new Set(items.map(b => b.id));
+  return listing.treeSiblings(space,parent,
+    items.filter(b => (ids.has(b.parentId) ? b.parentId : '') === parent)).map(b => b.id);
+}
 async function verifyOrganization(core, api) {
   const {organization: data} = api;
   const parent = await api.createNotebook('Organization test primary');
@@ -21,6 +27,38 @@ async function verifyOrganization(core, api) {
   assert.equal((await view(api)).spaceId(child), 'personal');
   await data.assignNotebook(child, null);
   assert.equal((await view(api)).spaceId(child), work);
+  // The visible root also includes an explicitly assigned subnotebook whose
+  // physical parent is in another space. Reordering never reparents it.
+  const left = await api.createNotebook('Organization test alpha');
+  const right = await api.createNotebook('Organization test zulu', secondary);
+  const nested = await api.createNotebook('Organization test zulu child', parent);
+  await data.assignNotebook(left,work);
+  await data.assignNotebook(right,work);
+  const roots = [left,parent,right], manual = [parent,right,left];
+  const original = await core.Folder.load(right);
+  assert.deepEqual(orderedIds(await view(api),work),roots);
+  await data.reorderNotebooks(work,'',roots,manual);
+  await data.reorderNotebooks(work,parent,[child,nested],[nested,child]);
+  assert.deepEqual(orderedIds(await view(api),work),manual);
+  assert.deepEqual(orderedIds(await view(api),work,parent),[nested,child]);
+  assert.deepEqual(await core.Folder.load(right),original);
+  await assert.rejects(data.reorderNotebooks(work,'',roots,manual), /list changed/);
+  await assert.rejects(data.reorderNotebooks(work,'',manual,[left,left,parent]), /list changed/);
+  await assert.rejects(data.reorderNotebooks(work,'',manual,[left,child,parent]), /list changed/);
+  window.LotsPrivacy = {canAccessFolder:id => id !== right};
+  try {
+    await assert.rejects(data.reorderNotebooks(work,'',manual,roots), /list changed/);
+    await data.reorderNotebooks(work,'',[parent,left],[left,parent]);
+  } finally { delete window.LotsPrivacy; }
+  assert.deepEqual(orderedIds(await view(api),work),[left,right,parent],'the hidden sibling retained its slot');
+  const added = await api.createNotebook('Organization test aardvark');
+  await data.assignNotebook(added,work);
+  const expected = [left,right,parent,added];
+  assert.deepEqual(orderedIds(await view(api),work),expected,'new notebooks follow ranked siblings');
+  const pending = data.reorderNotebooks(work,'',expected,expected.slice().reverse());
+  window.dispatchEvent(new Event('lots-privacy-change'));
+  await assert.rejects(pending,/Privacy settings changed/);
+  Object.assign(fixture,{expected,nested});
   const before = await core.Note.load(noteId);
   await Promise.all([data.setMembership(noteId, secondary, true), data.setMembership(noteId, third, true)]);
   await data.setMembership(noteId, secondary, true);
@@ -82,6 +120,9 @@ async function verifySyncedOrganization(core, api) {
   const index = await view(api);
   assert.deepEqual(index.spaces.filter(s => s.id === fixture.work), [{id: fixture.work, title: 'Studio'}]);
   assert.equal(index.spaceId(fixture.child), fixture.work);
+  assert.deepEqual(orderedIds(index,fixture.work),fixture.expected);
+  assert.deepEqual(orderedIds(index,fixture.work,fixture.parent),[fixture.nested,fixture.child]);
+  await api.organization.reorderNotebooks(fixture.work,'',fixture.expected,fixture.expected.slice().reverse());
   const original = await core.Note.load(fixture.noteId);
   assert.equal(original.parent_id, fixture.child);
   assert.deepEqual(
@@ -96,6 +137,8 @@ async function verifyReturnedOrganization(api) {
   const snapshot = await api.snapshot();
   const index = window.LotsOrganization.index(snapshot);
   assert.equal(index.spaceId(fixture.third), fixture.off);
+  assert.deepEqual(orderedIds(index,fixture.work),fixture.expected.slice().reverse());
+  assert.deepEqual(orderedIds(index,fixture.work,fixture.parent),[fixture.nested,fixture.child]);
   assert.equal(index.spaces.find(s => s.id === fixture.work).title, 'Design studio');
   assert.deepEqual(index.notebookIds(snapshot.notes.find(n => n.id === fixture.noteId)), [fixture.child]);
   assert.equal(snapshot.notebooks.filter(b => b.organization?.catalog).length, 2);
@@ -104,7 +147,7 @@ async function verifyReturnedOrganization(api) {
         !index.notebooks.includes(catalog), 'Each private metadata notebook stays out of the listing.');
   }
   console.log(
-      'PASS: native Joplin space and membership sync, divergent offline changes, share and privacy boundaries.');
+      'PASS: native Joplin space, sibling order and membership sync, divergent offline changes, share and privacy boundaries.');
 }
 module.exports = {
   verifyOrganization,

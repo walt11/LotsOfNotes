@@ -246,7 +246,7 @@
         row.onclick = async () => {
           let verified = null;
           await ui.run(async () => {
-            verified = await api.linkTarget(note.id);
+            verified = await api.linkTarget(note.id, excludeId);
           });
           if (verified && ui.active()) {
             ui.result(verified);

@@ -617,7 +617,7 @@ struct RecoveryPanel: View {
                     Text("Changes show how each draft differs from the current version. Reviewing leaves both unchanged.")
                         .font(.footnote).foregroundStyle(.secondary)
                     ForEach(conflicts) { note in
-                        DisclosureGroup(note.title.isEmpty ? "Untitled draft" : note.title) {
+                        DisclosureGroup(MobileNoteText.title(note)) {
                             ConflictReview(note:note)
                             resolutionActions(note)
                         }
@@ -627,7 +627,7 @@ struct RecoveryPanel: View {
             let queued = store.visibleNotes.filter { pending.contains($0.id) }
             if !queued.isEmpty {
                 Section("Waiting to upload") {
-                    ForEach(queued) { note in Label(note.title.isEmpty ? "Untitled" : note.title,systemImage:"doc.text") }
+                    ForEach(queued) { note in Label(MobileNoteText.title(note),systemImage:"doc.text") }
                 }
             }
         }.navigationTitle("Sync and recovery").navigationBarTitleDisplayMode(.inline)
@@ -764,8 +764,8 @@ private struct ConflictReview: View {
                          edits: [Int:ConflictComparison.Change], active: ConflictComparison.Change?) -> some View {
         VStack(alignment:.leading,spacing:6) {
             Text(caption).font(.headline)
-            Text(note.title.isEmpty ? "Untitled" : note.title).font(.subheadline.weight(.semibold))
-            Text(Date(timeIntervalSince1970:Double(note.updatedAt)/1000).formatted(date:.abbreviated,time:.shortened)).font(.caption).foregroundStyle(.secondary)
+            Text(MobileNoteText.title(note)).font(.subheadline.weight(.semibold))
+            Text(Date(timeIntervalSince1970:Double(note.editedAt)/1000).formatted(date:.abbreviated,time:.shortened)).font(.caption).foregroundStyle(.secondary)
             if text.isEmpty { Text("No text").foregroundStyle(.secondary) }
             ForEach(text.indices,id:\.self) { i in
                 if let edit = edits[i] {

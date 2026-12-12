@@ -52,7 +52,7 @@ async function runVisualWriterRegression() {
           assert(!control('next') && [...tools.querySelectorAll('button')].every(b=>b.offsetWidth>=44),
             'Touch toolbar hid a command or shrank its tap target at '+width);
           assert(q('.lon-style-field').getBoundingClientRect().left>=bar.left-1 &&
-              control(width>=320?'redo':'attach').getBoundingClientRect().right<=bar.right+1,'first tools clipped at '+width);
+              control(width>=390?'redo':width>=320?'attach':'checklist').getBoundingClientRect().right<=bar.right+1,'first tools clipped at '+width);
           if (width<700) {
             assert(getComputedStyle(tools).overflowX==='auto' && tools.scrollWidth>tools.clientWidth,
               'toolbar does not allow a swipe at '+width);
@@ -60,13 +60,30 @@ async function runVisualWriterRegression() {
             assert(tools.scrollLeft>0 && control('more').getBoundingClientRect().right<=bar.right+1 &&
               control('highlight').getBoundingClientRect().left>=bar.left-1, 'cannot reach trailing tools at '+width);
           }
+          rich.focus();
+          const dismiss = q('.lon-hide-keyboard'), edge = dismiss.getBoundingClientRect();
+          assert(edge.width>=44 && edge.height>=44 && tools.getBoundingClientRect().right<=edge.left,
+            'Keyboard dismissal overlaps touch controls at '+width);
+          tools.scrollLeft=0;
+          assert(control(width>=320?'attach':'checklist').getBoundingClientRect().right<=edge.left+1,
+            'First commands inaccessible when typing at '+width);
+          tools.scrollLeft=tools.scrollWidth;
+          assert(control('more').getBoundingClientRect().right<=edge.left+1 && dismiss.getBoundingClientRect().left===edge.left,
+            'Scrolling moved dismissal or hid More at '+width);
+          rich.blur();
         }
         if (!compactToolbar || width>=752) assert(tools.scrollWidth<=tools.clientWidth+1,'toolbar clipped at '+width);
       }
       host.style.width='390px';
+      open('<p>Plan 🎯 <strong>Cafe\u0301</strong>teria reservations</p>');
+      assert(editor.showMatches(['reservations','cafeteria']), 'formatted search returned no matches');
+      const matches=Array.from(CSS.highlights.get('lots-search-matches') || [], range=>range.toString());
+      assert(matches.join('|')==='Cafe\u0301teria|reservations' && !changes.length,
+        'accented search missed a character, reordered results or changed the note');
       host.style.setProperty('--writing-size','30px');
       open('<table><tbody><tr>'+'<td>Item</td>'.repeat(7)+'</tr></tbody></table><p>https://example.org/'+'X'.repeat(150)+'</p><pre>Code</pre>');
       await tick();
+      assert(!CSS.highlights.has('lots-search-matches'), 'search highlights leaked into the next note');
       const scroll=q('.lon-page-scroll'), table=q('table');
       assert(scroll.scrollWidth<=scroll.clientWidth+1 && table.scrollWidth>table.clientWidth,'table stretched the entire page');
       assert(title.scrollWidth<=title.clientWidth+1 && title.scrollHeight<=title.clientHeight+1 && title.offsetHeight>70,'long title clipped');
@@ -79,8 +96,9 @@ async function runVisualWriterRegression() {
         assert(tools.scrollLeft===0,'new note did not reset the toolbar');
         tools.scrollLeft=tools.scrollWidth;
         control('more').click();
-        const tableAction=q('.lon-format-menu [data-writer-action="table"]');
-        assert(tableAction?.offsetWidth && getSelection().toString()==='Write' && document.activeElement===rich,'lost selection on toolbar scroll');
+        assert(!q('.lon-format-menu [data-writer-action="table"]'),'More repeated a toolbar command');
+        const tableAction=control('table');
+        assert(tableAction.offsetWidth && getSelection().toString()==='Write' && document.activeElement===rich,'lost selection on toolbar scroll');
         tableAction.click();
         assert(q('table') && control('table').title==='Table options','scrolled toolbar did not insert a table');
         control('table').click();

@@ -7,6 +7,7 @@ struct LibraryOrganization {
   var placements: [String: String] = [:]
   var memberships: [String: [String: String]] = [:]
   var orders: [String: [String]] = [:]
+  var treeOrders: [String: [String]] = [:]
   var flags = [String:Bool]()
   var searches = [String:LibrarySearch]()
   var times: [String: Int64] = [:]
@@ -25,6 +26,16 @@ struct LibraryOrganization {
       && item.fields["is_shared"] != "1" && !item.hiddenByEncryption && item.libraryDeleted == 0
       && marker?["v"] as? Int == 1 && marker?["d"] as? Int != 1
   }
+  static func treeKey(spaceID: String, parentID: String?) -> String {
+    "tree." + spaceID + "." + (parentID ?? "root")
+  }
+  private static func orderedIDs(_ value: String?) -> [String]? {
+    guard let value else { return nil }
+    var seen = Set<String>()
+    return value.split(separator: ",").map(String.init).filter {
+      JoplinWire.validID($0) && seen.insert($0).inserted
+    }
+  }
   init(_ state: LibraryState) {
     for item in state.items.values.sorted(by: { $0.id < $1.id }) where Self.isCatalog(item) {
       for (key, entry) in Self.entries(item) {
@@ -38,14 +49,13 @@ struct LibraryOrganization {
         }
         if parts.count == 2 && parts[0] == "space" { spaces[parts[1]] = value }
         if parts.count == 2 && parts[0] == "order", JoplinWire.validID(parts[1]) {
-          if let value {
-            var seen = Set<String>()
-            orders[parts[1]] = value.split(separator: ",").map(String.init).filter {
-              JoplinWire.validID($0) && seen.insert($0).inserted
-            }
-          } else {
-            orders[parts[1]] = nil
-          }
+          orders[parts[1]] = Self.orderedIDs(value)
+        }
+        if parts.count == 3 && parts[0] == "tree",
+          parts[1] == "personal" || JoplinWire.validID(parts[1]),
+          parts[2] == "root" || JoplinWire.validID(parts[2])
+        {
+          treeOrders[key] = Self.orderedIDs(value)
         }
         if parts.count == 2 && parts[0] == "place" { placements[parts[1]] = value }
         if parts.count == 3 && parts[0] == "member" {
@@ -56,7 +66,71 @@ struct LibraryOrganization {
   }
 }
 
+/// A notebook whose parent is in another space appears at the root here.
+/// Only visible siblings are exposed, even when the synced order includes
+/// hidden notebooks or items still arriving from another device.
+struct LibraryNotebookTree {
+  let spaceID: String
+  let byID: [String: LibraryNotebook]
+  private let groups: [String?: [LibraryNotebook]]
+  private var arranged: [String?: [LibraryNotebook]] = [:]
+
+  init(spaceID: String, books: [LibraryNotebook], orders: [String: [String]]) {
+    self.spaceID = spaceID
+    let index = Dictionary(uniqueKeysWithValues: books.map { ($0.id, $0) })
+    byID = index
+    groups = Dictionary(grouping: books) { book in
+      book.parentID.flatMap { index[$0]?.id }
+    }.mapValues { siblings in
+      siblings.sorted {
+        let order = $0.title.localizedStandardCompare($1.title)
+        return order == .orderedSame ? $0.id < $1.id : order == .orderedAscending
+      }
+    }
+    for (parent, siblings) in groups {
+      let key = LibraryOrganization.treeKey(spaceID: spaceID, parentID: parent)
+      guard let ids = orders[key] else { continue }
+      let visible = Dictionary(uniqueKeysWithValues: siblings.map { ($0.id, $0) })
+      let ranked = ids.compactMap { visible[$0] }
+      let known = Set(ranked.map(\.id))
+      arranged[parent] = ranked + siblings.filter { !known.contains($0.id) }
+    }
+  }
+
+  func parentID(of id: String) -> String? {
+    byID[id]?.parentID.flatMap { byID[$0]?.id }
+  }
+  func children(of parentID: String?, manual: Bool) -> [LibraryNotebook] {
+    if manual, let ordered = arranged[parentID] { return ordered }
+    return groups[parentID] ?? []
+  }
+}
+
 extension LibraryStore {
+  func arrangeNotebooks(in snapshot: LibraryNotebookTree, parentID: String?, orderedIDs: [String]) throws {
+    guard !applicationLocked, let current = notebookTrees[snapshot.spaceID],
+      parentID.flatMap({ current.byID[$0] }) == parentID.flatMap({ snapshot.byID[$0] })
+    else { throw LibraryBatchError.changed }
+    let siblings = current.children(of: parentID, manual: true)
+    let visible = Set(siblings.map(\.id))
+    guard !siblings.isEmpty, siblings == snapshot.children(of: parentID, manual: true),
+      orderedIDs.count == visible.count, Set(orderedIDs) == visible
+    else { throw LibraryBatchError.changed }
+    guard orderedIDs != siblings.map(\.id) else { return }
+    // Do not copy private positions from an inaccessible device catalog.
+    guard !data.items.values.contains(where: {
+      $0.type == 2 && LibraryOrganization.isCatalog($0) && !canRead(notebookID: $0.id)
+    }) else { throw LibraryError.unavailable }
+    // Only the private catalog changes. A shared or read-only notebook's
+    // actual parent, permissions and content remain untouched.
+    let key = LibraryOrganization.treeKey(spaceID: current.spaceID, parentID: parentID)
+    let raw = LibraryOrganization(data).treeOrders[key] ?? []
+    var requested = orderedIDs.makeIterator()
+    var merged = raw.compactMap { visible.contains($0) ? requested.next() : $0 }
+    while let id = requested.next() { merged.append(id) }
+    try setOrganization(key, merged.joined(separator: ","))
+  }
+
   func setOrganization(_ key: String, _ value: String?) throws {
     try transaction { try setOrganization(key, value, in: &$0) }
   }

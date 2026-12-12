@@ -475,6 +475,77 @@
     b.title = label;
     return b;
   }
+  // Collect matches in reading order across adjacent inline styles, without
+  // crossing paragraphs, line breaks, table cells, or attachment controls.
+  const searchBoundaries = new Set('p div h1 h2 h3 h4 h5 h6 li br hr blockquote pre caption td th dt dd details summary'.split(' '));
+  function searchRanges(visual, words) {
+    const limit = 2000;
+    const fold = value => value.normalize('NFD').replace(/\p{M}+/gu,'').toLowerCase();
+    const wanted = [...new Set(words.map(word => fold(String(word))).filter(Boolean))];
+    if (!wanted.length) return [];
+    const pattern = new RegExp(wanted.sort((a,b) => b.length - a.length)
+      .map(word => word.replace(/[.*+?^$()|[\]\\{}]/g,'\\$&')).join('|'), 'gu');
+    const ranges = [];
+    let nodes = [], source = '';
+    function flush() {
+      if (!source || ranges.length >= limit) return;
+      const text = fold(source);
+      // Often the folded and original strings have exactly the same offsets.
+      // If accents took up separate code units, map back to the original DOM.
+      let offsets;
+      if (text.length !== source.length) {
+        offsets = [];
+        let start = 0;
+        for (const char of source) {
+          const part = fold(char);
+          for (let i = 0; i < part.length; i++) offsets.push(start);
+          start += char.length;
+        }
+        offsets.push(start);
+      }
+      let first = 0, last = 0;
+      for (const hit of text.matchAll(pattern)) {
+        const start = offsets?.[hit.index] ?? hit.index;
+        const after = hit.index + hit[0].length;
+        const end = offsets?.[after] ?? after;
+        while (nodes[first].end <= start) first++;
+        last = Math.max(first, last);
+        while (nodes[last].end < end) last++;
+        const range = document.createRange();
+        range.setStart(nodes[first].node, start - nodes[first].start);
+        range.setEnd(nodes[last].node, end - nodes[last].start);
+        ranges.push(range);
+        if (ranges.length === limit) break;
+      }
+      nodes = [];
+      source = '';
+    }
+    function visit(node) {
+      if (node.nodeType === Node.TEXT_NODE) {
+        if (node.length) {
+          nodes.push({node, start:source.length, end:source.length + node.length});
+          source += node.data;
+        }
+        return;
+      }
+      if (node.nodeType !== Node.ELEMENT_NODE) return;
+      if (node.matches('img,input,[data-lon-attachment-ui],[data-lon-formula],[hidden],.katex')) {
+        flush();
+        return;
+      }
+      const boundary = searchBoundaries.has(node.localName);
+      if (boundary) flush();
+      for (const child of node.childNodes) {
+        if (ranges.length === limit) break;
+        visit(child);
+      }
+      if (boundary) flush();
+    }
+    visit(visual);
+    flush();
+    return ranges;
+  }
+
   function mount(host, callbacks = {}) {
     const capabilities = callbacks.capabilities || {};
     const compact = !!callbacks.compactToolbar;
@@ -533,7 +604,8 @@
       table:'M5 4h14q2 0 2 2v12q0 2-2 2H5q-2 0-2-2V6q0-2 2-2ZM3 10h18M3 15h18M10 4v16',
       link:'M10 13a5 5 0 0 0 7.5.5L21 10a5 5 0 1 0-7-7l-2 2m2 6a5 5 0 0 0-7.5-.5L3 14a5 5 0 1 0 7 7l2-2',
       undo:'M9 14 3.5 8.5 9 3M4 8.5h10a6 6 0 1 1 0 12h-3',
-      more:'M3 12h1M11.5 12h1M20 12h1'
+      more:'M3 12h1M11.5 12h1M20 12h1',
+      'hide-keyboard':'M5 3h14q2 0 2 2v8q0 2-2 2H5q-2 0-2-2V5q0-2 2-2ZM7 7h.5M12 7h.5M17 7h.5M8 11h8M9 19l3 3 3-3'
     };
     const allowed = action => capabilities[action === 'internal-link' ? 'internalLink' : action] !== false;
     function addTool(action, label, group, glyph = '') {
@@ -542,7 +614,7 @@
       if (action === 'undo' || action === 'redo') {
         b.classList.add('lon-history');
         b.setAttribute('aria-keyshortcuts', action === 'undo' ? 'Meta+Z Control+Z' : 'Meta+Shift+Z Control+Shift+Z Control+Y');
-        b.title = label + (action === 'undo' ? ' (⌘Z)' : ' (⇧⌘Z)');
+        if (!compact) b.title = label + (action === 'undo' ? ' (⌘Z)' : ' (⇧⌘Z)');
       }
       if (!glyph) draw(b,paths[action === 'redo' ? 'undo' : action]);
       if (action === 'attach' && compact) b.setAttribute('aria-haspopup','dialog');
@@ -564,21 +636,49 @@
     }
     reflectStyle();
     divider();
+    // Touch labels leave out key commands. A phone shows about seven controls
+    // before scrolling, so the most common formatting comes first there.
+    const keyed = (label, keys) => compact ? label : label + ' (' + keys + ')';
+    if (compact) {
+      addTool('bold','Bold','secondary','B');
+      addTool('italic','Italic','secondary','I');
+    }
     addTool('bullets','Bulleted list','primary');
-    addTool('numbers','Numbered list','primary');
+    if (!compact) addTool('numbers','Numbered list','primary');
     addTool('checklist','Checklist','primary');
     addTool('attach',compact ? 'Insert file, photo, scan or drawing' : 'Attach file','primary');
     const undoButton = addTool('undo','Undo','primary');
     const redoButton = addTool('redo','Redo','primary');
     divider();
-    addTool('bold','Bold (⌘B)','secondary','B');
-    addTool('italic','Italic (⌘I)','secondary','I');
-    addTool('underline','Underline (⌘U)','secondary','U');
+    if (compact) addTool('numbers','Numbered list','primary');
+    else {
+      addTool('bold','Bold (⌘B)','secondary','B');
+      addTool('italic','Italic (⌘I)','secondary','I');
+    }
+    addTool('underline',keyed('Underline','⌘U'),'secondary','U');
     const highlightButton = addTool('highlight','Highlight color','secondary','A');
     const inkButton = addTool('ink','Text color','secondary','A');
     addTool('table','Insert table','secondary');
-    addTool('link','Insert link (⌘K)','secondary');
+    addTool('link',keyed('Insert link','⌘K'),'secondary');
     const more = addTool('more','More formatting','secondary');
+    const toolRow = compact ? plain('div', 'lon-tool-row') : tools;
+    if (compact) {
+      // Keep dismissal outside the scrolling region so its hit target never
+      // covers a formatting tool, even while the row is moving.
+      const hide = tool('hide-keyboard', 'Hide keyboard', '', 'lon-hide-keyboard');
+      draw(hide, paths['hide-keyboard']);
+      hide.hidden = true;
+      for (const field of [title, visual]) {
+        field.addEventListener('focus', () => { hide.hidden = false; });
+        field.addEventListener('blur', () => { hide.hidden = true; });
+      }
+      hide.onpointerdown = event => event.preventDefault();
+      hide.onclick = () => {
+        closeDialog();
+        if (root.contains(document.activeElement)) document.activeElement.blur();
+      };
+      toolRow.append(tools, hide);
+    }
     function colorsAtSelection() {
       let el = getSelection()?.anchorNode;
       if (el?.nodeType === 3) el = el.parentElement;
@@ -683,7 +783,7 @@
       e.preventDefault();
     };
     formatToggle.onclick = toggleToolbar;
-    editBar.append(tools, footer);
+    editBar.append(toolRow, footer);
     page.append(heading, notice, visual);
     scroll.append(page);
     root.append(scroll, editBar);
@@ -839,6 +939,7 @@
       sizeTitle();
       const rewrite = nativeField === visual ? storedHTML(visual) !== target.html : current.html !== target.html;
       if (rewrite) {
+        clearMatches();
         ++rev;
         ++hydrationEpoch;
         tableEditor?.reset();
@@ -1119,6 +1220,7 @@
       updateWritingTail();
       const html = storedHTML(visual);
       if (html !== renderedBody) {
+        clearMatches();
         renderedBody = html;
         body = html;
         language = 2;
@@ -1129,6 +1231,51 @@
         before = null;
       }
       wordCount();
+    }
+    // A search may arrive before Markdown renders. Keep only the latest
+    // query for the current note, including when a search is cleared.
+    let pendingMatches = null, matchFrame = 0, searchLayer = null;
+    function clearMatches() {
+      pendingMatches = null;
+      if (matchFrame) cancelAnimationFrame(matchFrame);
+      matchFrame = 0;
+      if (searchLayer && window.CSS?.highlights?.get('lots-search-matches') === searchLayer)
+        CSS.highlights.delete('lots-search-matches');
+      searchLayer = null;
+    }
+    function showMatches(words) {
+      clearMatches();
+      if (!note || !words?.length) return false;
+      if (!loaded) {
+        pendingMatches = words;
+        return false;
+      }
+      const ranges = searchRanges(visual, words);
+      if (!ranges.length) return false;
+      if (window.CSS?.highlights && typeof Highlight === 'function') {
+        searchLayer = new Highlight(...ranges);
+        CSS.highlights.set('lots-search-matches', searchLayer);
+      }
+      const first = ranges[0];
+      for (let group = first.startContainer.parentElement.closest('details'); group; group = group.parentElement.closest('details')) {
+        if (!group.open) { revealed.add(group); group.open = true; }
+      }
+      const generation = rev;
+      matchFrame = requestAnimationFrame(() => {
+        matchFrame = 0;
+        if (generation !== rev || !visual.contains(first.startContainer)) return;
+        for (let table = first.startContainer.parentElement.closest('table'); table; table = table.parentElement.closest('table')) {
+          if (table.scrollWidth <= table.clientWidth) continue;
+          const box = table.getBoundingClientRect(), hit = first.getBoundingClientRect();
+          if (hit.left < box.left || hit.width > box.width) table.scrollLeft += hit.left - box.left - 4;
+          else if (hit.right > box.right) table.scrollLeft += hit.right - box.right + 4;
+        }
+        const rect = first.getBoundingClientRect(), pane = scroll.getBoundingClientRect();
+        // Leave the title in view when the first match is already on screen.
+        if (rect.top < pane.top || rect.bottom > pane.bottom - 20)
+          scroll.scrollTop += rect.top - pane.top - pane.height / 3;
+      });
+      return true;
     }
     function remember() {
       const selection = window.getSelection();
@@ -1210,6 +1357,7 @@
       notice.hidden = false;
     }
     function clear() {
+      clearMatches();
       syntax?.clear();
       themeObserver.disconnect();
       titleObserver.disconnect();
@@ -1237,6 +1385,7 @@
     function open(value, opts = {}) {
       if (!value)
         return clear();
+      clearMatches();
       syntax?.clear();
       attachments?.clear();
       document.addEventListener('selectionchange', selectionChanged);
@@ -1319,6 +1468,7 @@
         updateWritingTail();
         wordCount();
         hydrate();
+        if (pendingMatches) showMatches(pendingMatches);
       };
       if (language === 2 || !body) {
         show(body);
@@ -1673,9 +1823,11 @@
           if (b.offsetWidth || ['more','table'].includes(action)) continue;
           commands.push([action, b.getAttribute('aria-label')]);
         }
-        commands.push(['strike', 'Strikethrough'],
-          ['table', tools.querySelector('[data-writer-action="table"]').title], ['divider', 'Divider'],
-          ['section', 'Collapsible section'], ['formula', 'TeX formula (⇧⌘M)'], ['code', 'Code block'],
+        commands.push(['strike', 'Strikethrough']);
+        // Every touch control stays in the scrolling bar, so don't list Table twice.
+        if (!compact) commands.push(['table', tools.querySelector('[data-writer-action="table"]').title]);
+        commands.push(['divider', 'Divider'],
+          ['section', 'Collapsible section'], ['formula', keyed('TeX formula','⇧⌘M')], ['code', 'Code block'],
           ['datetime', 'Date and time'], ['internal-link', 'Link to note…'], ['clear-format', 'Clear formatting']);
         for (const [action,label] of commands) {
           if (!allowed(action)) continue;
@@ -2507,6 +2659,7 @@
       restoreSelection() { if (editable && !guarded) restoreSelection(); },
       refreshAttachments() { attachments?.refresh(true); },
       toggleToolbar,
+      showMatches,
       insertMarkdown,
       focusTitle() {
         title.focus();

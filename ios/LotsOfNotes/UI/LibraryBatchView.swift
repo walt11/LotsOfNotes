@@ -55,7 +55,7 @@ struct LibraryBatchView: View {
                       } label: {
                         Image(systemName: "minus.circle.fill").foregroundStyle(.red)
                       }.buttonStyle(.borderless).accessibilityLabel("Remove " + name(note))
-                      Text(name(note))
+                      mergeLabel(note)
                     }
                   }.onMove { from, to in
                     var values = selected.map(\.id)
@@ -74,7 +74,7 @@ struct LibraryBatchView: View {
                     HStack {
                       Image(systemName: "plus.circle").foregroundStyle(
                         eligible ? Color.accentColor : .secondary)
-                      Text(name(note)).foregroundStyle(eligible ? Color.primary : .secondary)
+                      mergeLabel(note).foregroundStyle(eligible ? Color.primary : .secondary)
                       if !eligible {
                         Spacer()
                         Image(systemName: "person.2.slash").foregroundStyle(.secondary)
@@ -128,7 +128,13 @@ struct LibraryBatchView: View {
     }
   }
 
-  private func name(_ note: LibraryNote) -> String { note.title.isEmpty ? "Untitled" : note.title }
+  private func name(_ note: LibraryNote) -> String { MobileNoteText.title(note) }
+  private func mergeLabel(_ note: LibraryNote) -> some View {
+    VStack(alignment: .leading) {
+      Text(name(note))
+      Text(store.noteLocation(note)).font(.caption).foregroundStyle(.secondary)
+    }
+  }
   private func deselect(_ id: String) {
     ordered.removeAll { $0 == id }
     versions[id] = nil

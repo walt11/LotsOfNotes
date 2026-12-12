@@ -125,6 +125,17 @@ final class MobileRouteInbox: ObservableObject {
     @Published private(set) var notice: String?
     private var dismissal: Task<Void, Never>?
 
+    // Keep each reversible action available for its own lifetime. A temporary
+    // sync or clipboard message should never consume the user's Undo action.
+    struct TrashUndo: Identifiable {
+        let id = UUID()
+        var noteIDs: Set<String>
+        let action: (Set<String>) -> Void
+        var label: String { noteIDs.count == 1 ? "Moved to Trash" : "\(noteIDs.count) notes moved to Trash" }
+    }
+    @Published private var undos: [TrashUndo] = []
+    var undo: TrashUndo? { undos.last }
+
     func announce(_ text: String) {
         dismissal?.cancel()
         notice = text
@@ -135,8 +146,43 @@ final class MobileRouteInbox: ObservableObject {
         }
     }
 
+    func offerTrashUndo(_ ids: [String], action: @escaping (Set<String>) -> Void) {
+        guard !ids.isEmpty else { return }
+        let entry = TrashUndo(noteIDs: Set(ids), action: action)
+        undos.append(entry)
+        UIAccessibility.post(notification: .announcement, argument: entry.label + ". Undo available.")
+        let assisted = UIAccessibility.isVoiceOverRunning || UIAccessibility.isSwitchControlRunning
+        Task { [weak self, id = entry.id] in
+            try? await Task.sleep(for: .seconds(assisted ? 20 : 6))
+            self?.undos.removeAll { $0.id == id }
+        }
+    }
+
+    func undoTrash(_ id: UUID) {
+        guard undos.last?.id == id else { return }
+        let entry = undos.removeLast()
+        entry.action(entry.noteIDs)
+    }
+
+    func restored(_ ids: [String]) {
+        guard !undos.isEmpty else { return }
+        let removed = Set(ids)
+        undos = undos.compactMap { entry in
+            var entry = entry
+            entry.noteIDs.subtract(removed)
+            return entry.noteIDs.isEmpty ? nil : entry
+        }
+    }
+
+    func dismissNotice() {
+        dismissal?.cancel()
+        undos.removeAll()
+        notice = nil
+    }
+
     func copy(_ kind: LibraryAppLink.Kind, id: String, from store: LibraryStore, to pasteboard: UIPasteboard? = nil) {
         guard let link = LibraryAppLink(kind, id: id), link.destination(in: store) != nil else { return }
+        if kind == .note { store.keepDraft(id: id) }
         (pasteboard ?? .general).setItems([[
             UTType.url.identifier: link.url as NSURL,
             UTType.utf8PlainText.identifier: link.url.absoluteString

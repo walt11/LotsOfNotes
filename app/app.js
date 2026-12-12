@@ -137,6 +137,7 @@
     return '<time datetime="'+date.toISOString()+'" title="'+full+'" aria-label="'+full+'">'+escape(formatter.format(date))+'</time>';
   }
   const pretty = value => value || 'Untitled';
+  const {noteName, plainMarkdown} = window.LotsSearches;
   const previews = new Map();
   // Derive search text, pictures, and tasks from content. Never put a note’s
   // original HTML into the live window merely to generate a list preview.
@@ -149,11 +150,7 @@
     // Preserve the spelling of attachment labels for search. The Markdown
     // preview strips images and formatting characters, including underscores.
     const labels = rich ? [] : Array.from(body.matchAll(/!?\[([^\[\]\n]+)\]\(:\/[a-f0-9]{32}\)/gi), match => match[1]);
-    const text = rich ? api.textFromHtml(body) :
-                        body.replace(/!\[[^\]]*\]\([^)]*\)/g, '')
-                            .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
-                            .replace(/(^|\n)\s{0,3}[#>*-]+\s?/g, ' ')
-                            .replace(/[*_`~]/g, '');
+    const text = rich ? api.textFromHtml(body) : plainMarkdown(body);
     let imageId, hasTask;
     if (rich) {
       const template = document.createElement('template');
@@ -210,7 +207,11 @@
   const narrow = window.matchMedia('(max-width: 939px)');
   const searches = window.LotsSearches;
   const PAGE_SIZE = 140;
-  let searchStart = null, editedSelection = '';
+  let searchStart = null, editedSelection = '', shownMatches = '';
+  // Notes chosen for a group action, and the list they were chosen in.
+  const picked = new Set();
+  const discarding = new Set();
+  let pickedIn = '', pickRange = null, fresh = null;
   let historyIndex = -1;
   let visitingHistory = false;
   const root = document.createElement('main');
@@ -231,6 +232,9 @@
       '<button class="ln-space-switch" data-action="spaces" aria-label="Switch space (⌘J)" title="Switch space (⌘J)">' +
       '<span class="clip" data-space-label>Personal</span>' + icon('down') + '</button>' +
       button('library-menu', 'more', 'Library actions') + '</div>' +
+      '<div class="ln-tree-search" hidden>' + icon('search') +
+      '<input type="search" placeholder="Filter notebooks" aria-label="Filter notebooks" data-action="tree-filter" autocomplete="off" spellcheck="false">' +
+      button('close-tree-filter','close','Close notebook filter') + '</div>' +
       '<nav class="ln-side-scroll" aria-label="Notebooks and shortcuts"></nav>' +
       '<div class="ln-resizer" data-resize="sidebar" tabindex="0" role="separator" aria-orientation="vertical" aria-label="Resize notebook pane"></div></aside>' +
       '<section class="ln-list" aria-label="Note list"><div class="ln-listbar"><span class="ln-list-title clip">All Notes</span>' +
@@ -240,12 +244,14 @@
       '<div class="ln-chips" role="group" aria-label="Search filters" hidden></div>' +
       '<div class="ln-outside" hidden><span role="status">Outside these results</span>' +
       '<button type="button" data-action="show-notebook">Show in notebook</button></div>' +
+      '<div class="ln-picked" role="group" aria-label="Selected notes" hidden></div>' +
       '<div class="ln-results" tabindex="-1"></div><div class="ln-listfoot"></div><div class="ln-resizer" data-resize="list" tabindex="0" role="separator" aria-orientation="vertical" aria-label="Resize notes list"></div></section>' +
       '<section class="ln-editorpane" aria-label="Note editor"><div class="ln-editorbar"><div class="ln-actions"></div></div>' +
       '<div class="ln-find" hidden></div>' +
       '<div class="ln-write" hidden></div><div class="ln-empty"><strong>Opening your notebooks…</strong></div></section>' +
       '<section class="ln-shelf" aria-label="Notebook gallery" hidden></section>' +
-      '<div class="ln-toast" role="status" hidden></div>';
+      '<div class="ln-toast" hidden><div class="ln-notice" role="status" hidden></div>' +
+      '<div class="ln-undo" role="status" hidden></div></div>';
   document.body.append(root);
   document.getElementById('react-root')?.setAttribute('inert', '');
   window.lotsSetShellActive?.(true);
@@ -285,13 +291,67 @@
   });
   window.addEventListener("lots-privacy-change",dismissPane);
   document.title = 'Lots of Notes';
+  // Short-lived Trash actions are independent of clipboard and sync notices.
+  // Each entry keeps only the note IDs and deletion versions, never note text.
+  const trashUndos = [];
+  function renderUndo() {
+    const entry = trashUndos.at(-1);
+    const action = $('.ln-undo');
+    action.hidden = !entry;
+    $('.ln-toast').hidden = !entry && $('.ln-notice').hidden;
+    if (!entry) return action.replaceChildren();
+    const control = document.createElement('button');
+    control.type = 'button'; control.dataset.action = 'undo-toast'; control.textContent = 'Undo';
+    action.replaceChildren(notesLabel(entry.rows.length) + ' moved to Trash' + entry.suffix, control);
+  }
+  function offerTrashUndo(notes, suffix) {
+    const deleted = new Map([...state.linkSources, ...state.notes]
+      .filter(n => n.trashed && !n.privacyLocked).map(n => [n.id,n.deletedAt]));
+    const rows = notes.filter(n => deleted.has(n.id)).map(n => ({id:n.id, deletedAt:deleted.get(n.id)}));
+    if (!rows.length) return notify(notesLabel(notes.length) + ' moved to Trash' + suffix);
+    clearTimeout(toastTimer);
+    $('.ln-notice').hidden = true;
+    $('.ln-notice').replaceChildren();
+    const entry = {rows, suffix};
+    trashUndos.push(entry);
+    renderUndo();
+    function expire() {
+      const index = trashUndos.indexOf(entry);
+      if (index < 0) return;
+      const current = entry === trashUndos.at(-1);
+      if (current && $('.ln-undo').matches(':hover,:focus-within')) {
+        entry.timer = setTimeout(expire,1500);
+        return;
+      }
+      trashUndos.splice(index,1);
+      if (current) renderUndo();
+    }
+    entry.timer = setTimeout(expire,8000);
+  }
+  function reconcileUndo(notes) {
+    if (!trashUndos.length) return;
+    const deleted = new Map(notes.filter(n => n.trashed && !n.privacyLocked).map(n => [n.id,n.deletedAt]));
+    const before = trashUndos.at(-1), count = before.rows.length;
+    for (let i=trashUndos.length-1; i>=0; i--) {
+      const entry = trashUndos[i];
+      entry.rows = entry.rows.filter(n => deleted.has(n.id) && deleted.get(n.id) === n.deletedAt);
+      if (!entry.rows.length) {
+        clearTimeout(entry.timer);
+        trashUndos.splice(i,1);
+      }
+    }
+    if (before !== trashUndos.at(-1) || count !== before.rows.length) renderUndo();
+  }
   function notify(message) {
     const toast = $('.ln-toast');
-    toast.textContent = String(message);
+    const notice = $('.ln-notice');
     toast.hidden = false;
     clearTimeout(toastTimer);
+    notice.textContent = String(message);
+    notice.hidden = false;
     toastTimer = setTimeout(() => {
-      toast.hidden = true;
+      notice.hidden = true;
+      toast.hidden = !trashUndos.length;
     }, 4700);
   }
   function report(error) {
@@ -345,7 +405,7 @@
     if (keys.has('has:attachment') && !hasAttachment(n)) return false;
     if (!words.length) return true;
     const {text,labels} = preview(n);
-    return searches.includes(words,[n.title,text,...labels,...(n.tags || []),path]);
+    return searches.includes(words,[noteName(n),text,...labels,...(n.tags || []),path]);
   }
   function visibleNotes(query = searches.parse(state.query)) {
     if (isShelf() || state.view === 'unavailable')
@@ -374,8 +434,8 @@
         .sort((a,b)=>pinned.has(a.id)!==pinned.has(b.id)?compare(a,b):((ranks.get(a.id)??Infinity)-(ranks.get(b.id)??Infinity))||compare(a,b));
   }
   const disclosure = (id, label) => '<button class="ln-fold" data-section="'+escape(id)+
-      '" aria-label="'+escape((state.closed.has(id)?'Expand ':'Collapse ')+label)+'" aria-expanded="'+!state.closed.has(id)+'">'+
-      icon(state.closed.has(id)?'chevron':'down')+'</button>';
+      '" aria-label="'+escape((branchSet(id).has(id)?'Expand ':'Collapse ')+label)+'" aria-expanded="'+!branchSet(id).has(id)+'">'+
+      icon(branchSet(id).has(id)?'chevron':'down')+'</button>';
   function notebookIds(note) {
     return organization?.notebookIds(note) || [note.notebookId];
   }
@@ -397,11 +457,154 @@
       (replacement || host.querySelector('.selected,button') || host).focus({preventScroll:true});
     };
   }
+  // Filtering has its own disclosure state. Searching never rewrites a user's
+  // collapsed branches or changes the scope of the open note search.
+  let treeQuery = '', treeSpace = '', revealedNote = '', pendingBook = '';
+  const filterClosed = new Set();
+  function manualTree() {
+    return prefs.manualTrees?.[state.spaceId] === true;
+  }
+  function branchSet(id) {
+    return treeQuery && (id === 'notebooks' || pathIndex.has(id)) ? filterClosed : state.closed;
+  }
+  function saveBranches() {
+    prefs.closed = [...state.closed];
+    stored();
+  }
+  function resetTreeFilter() {
+    treeQuery = '';
+    filterClosed.clear();
+    $('[data-action="tree-filter"]').value = '';
+    $('.ln-tree-search').hidden = true;
+  }
+  function closeTreeFilter() {
+    resetTreeFilter();
+    renderSidebar();
+    $('[data-action="filter-books"]').focus();
+  }
+  function expandBooks(expand) {
+    const closed = treeQuery ? filterClosed : state.closed;
+    closed.delete('notebooks');
+    for (const b of state.notebooks) {
+      if (!b.parentId) continue;
+      if (expand) closed.delete(b.parentId);
+      else closed.add(b.parentId);
+    }
+    if (!treeQuery) saveBranches();
+    renderSidebar();
+  }
+  function noteNotebook() {
+    const n = rawNote();
+    if (!n || n.privacyLocked || n.trashed || state.templateFolders.has(n.notebookId)) return '';
+    const ids = notebookIds(n);
+    if (state.view === 'book' && ids.includes(state.book)) return state.book;
+    return ids.find(id => { const b = book(id); return b && !b.privacyLocked; }) || '';
+  }
+  function revealNotebook(id) {
+    pendingBook = '';
+    const item = book(id);
+    if (!item || item.privacyLocked) return;
+    resetTreeFilter();
+    pendingBook = id;
+    const seen = new Set([id]);
+    let changed = state.closed.delete('notebooks');
+    for (let p = book(item.parentId); p && !seen.has(p.id); p = book(p.parentId)) {
+      seen.add(p.id);
+      if (state.closed.delete(p.id)) changed = true;
+    }
+    if (changed) saveBranches();
+  }
+  function revealNoteNotebook() {
+    // Opening another note inside the active notebook should respect a
+    // branch the reader just collapsed. Searches can still reveal it.
+    if (state.view === 'book' && !state.query) return;
+    revealedNote = state.selected;
+    revealNotebook(noteNotebook());
+  }
+  function scrollToNotebook() {
+    if (!pendingBook || root.classList.contains('no-sidebar')) return;
+    const row = $('.ln-bookrow [data-book-id="' + CSS.escape(pendingBook) + '"]');
+    if (row && row.offsetWidth) row.scrollIntoView({block:'nearest'});
+    pendingBook = '';
+  }
+  function notebookTreeMarkup() {
+    const counts = prefs.showNotebookCounts === false ? null : noteCounts();
+    const groups = new Map(), items = new Map(state.notebooks.map(b => [b.id,b]));
+    const visible = new Set(), matches = new Set();
+    const words = treeQuery.toLocaleLowerCase().normalize('NFD').replace(/\p{M}+/gu,'').split(/\s+/).filter(Boolean);
+    if (treeQuery) {
+      for (const b of state.notebooks) {
+        if (b.privacyLocked || !searches.includes(words,[pretty(b.title)])) continue;
+        matches.add(b.id);
+        for (let p = b; p && !visible.has(p.id); p = items.get(p.parentId)) visible.add(p.id);
+      }
+      if (!matches.size) return '<div class="ln-tree-empty" role="status">No matching notebooks</div>';
+    }
+    for (const item of state.notebooks) {
+      if (treeQuery && !visible.has(item.id)) continue;
+      const parent = items.has(item.parentId) ? item.parentId : '';
+      if (!groups.has(parent)) groups.set(parent, []);
+      groups.get(parent).push(item);
+    }
+    const revealed = revealedNote && revealedNote === state.selected ? noteNotebook() : '';
+    const visited = new Set(), closed = treeQuery ? filterClosed : state.closed;
+    const rows = [], stack = [];
+    // Push siblings in reverse for depth-first display, carrying only the
+    // guides that continue past this row. Don't recurse on imported trees.
+    function pushChildren(parent, depth, guides) {
+      const siblings = treeSiblings(parent, groups.get(parent) || []);
+      const draggable = manualTree() && !treeQuery && siblings.filter(b=>!b.privacyLocked).length > 1;
+      for (let i = siblings.length-1; i >= 0; i--) {
+        stack.push({b:siblings[i], parent, depth, guides, draggable, last:i === siblings.length-1});
+      }
+    }
+    pushChildren('',0,'');
+    while (stack.length) {
+      const {b,parent,depth,guides,draggable,last} = stack.pop();
+      if (visited.has(b.id)) continue;
+      visited.add(b.id);
+      const child = groups.has(b.id), collapsed = closed.has(b.id);
+      const color = prefs.colors?.[b.id];
+      const photo = b.privacyLocked ? '' : covers?.image(b.id);
+      const selected = state.view === 'book' && b.id === state.book;
+      const title = pretty(b.title);
+      const cover = b.privacyLocked ? icon('lock') : !color && !photo ? icon('book') : coverMarkup(color, photo);
+      const context = parent ? '<span class="ln-tree-parent" aria-hidden="true">' + (depth+1) + ' · ' +
+        escape(pretty(items.get(parent).title)) + '</span>' : '';
+      const match = matches.has(b.id);
+      const drag = draggable && !b.privacyLocked ? ' draggable="true" aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"' : '';
+      // CSS clips the guides to the available width, with at most 11 steps.
+      const line = depth && depth <= 11 ? '<i style="left:' + ((depth-1)*14) + 'px"></i>' : '';
+      const continuation = guides + (last ? '' : line);
+      const lines = depth ? '<span class="ln-tree-lines" aria-hidden="true">' + continuation + '</span>' : '';
+      rows.push('<div class="ln-bookrow" data-parent="' + escape(parent) + '" style="--depth:' + depth + '">' + lines +
+        (child ? '<button class="disclose" data-section="' + escape(b.id) +
+          '" aria-label="' + (collapsed ? 'Expand ' : 'Collapse ') + escape(title) + '" aria-expanded="' + !collapsed + '">' +
+          icon(collapsed ? 'chevron' : 'down') + '</button>' : '<span class="ln-tree-spacer"></span>') +
+        '<button class="ln-nav' + (selected ? ' selected' : b.id === revealed ? ' ln-revealed' : '') +
+        (treeQuery ? match ? ' ln-tree-match' : ' ln-tree-ancestor' : '') +
+        '" aria-current="' + (selected ? 'page' : 'false') + '"' + drag +
+        ' data-book-id="' + escape(b.id) + '" title="' + escape(notebookPath(b.id) || title) + '">' +
+        cover + '<span class="ln-tree-label">' + context + '<span class="clip">' +
+        (match ? searches.marked(title,words) : escape(title)) + '</span></span>' +
+        (b.shared ? icon('people') : '') +
+        (!selected && counts?.get(b.id) ? '<span class="count">' + counts.get(b.id) + '</span>' : '') + '</button>' +
+        (selected && !b.privacyLocked ? button('book-actions','more','Notebook actions','ln-book-options') : '') +
+        '</div>');
+      if (child && !collapsed) pushChildren(b.id, depth + 1, continuation);
+    }
+    return rows.join('');
+  }
   function renderSidebar() {
+    if (treeSpace !== state.spaceId) {
+      treeSpace = state.spaceId;
+      resetTreeFilter();
+      revealedNote = pendingBook = '';
+    }
     const restore = preserveRowFocus($('.ln-side-scroll'));
     const search = $('[data-action="search"]');
     search.placeholder = 'Search in ' + searchScope();
-    search.title = search.placeholder + ' (⌘G)';
+    search.title = search.placeholder + ' (⌥⌘F)';
     search.setAttribute('aria-label',search.placeholder);
     $('[data-space-label]').textContent = state.spaceTitle || 'Personal';
     const nav = (action, symbol, label, count, selected = state.view === action) => '<button class="ln-nav ' +
@@ -410,55 +613,14 @@
         '</span>' + (count ? '<span class="count">' + count + '</span>' : '') + '</button>';
     const group = (id, label, main, add = '') => '<div class="ln-group">' +
         disclosure(id,label) + main + add + '</div>';
-    const counts = noteCounts();
-    const groups = new Map();
-    const ids = new Set(state.notebooks.map(b => b.id));
-    for (const item of state.notebooks) {
-      const parent = ids.has(item.parentId) ? item.parentId : '';
-      if (!groups.has(parent))
-        groups.set(parent, []);
-      groups.get(parent).push(item);
-    }
-    const visited = new Set();
-    function tree(parent, depth) {
-      return (groups.get(parent) || [])
-          .slice()
-          .sort((a, b) => a.title.localeCompare(b.title))
-          .map(b => {
-            if (visited.has(b.id))
-              return '';
-            visited.add(b.id);
-            const child = groups.has(b.id), closed = state.closed.has(b.id);
-            const color = prefs.colors?.[b.id];
-            const photo = b.privacyLocked ? '' : covers?.image(b.id);
-            const selected = state.view === 'book' && b.id === state.book;
-            const cover = b.privacyLocked ? icon('lock') : !color && !photo ? icon('book') :
-                coverMarkup(color, photo);
-            return '<div class="ln-bookrow" style="--depth:' + Math.min(depth, 9) + '">' +
-                (child ? '<button class="disclose" data-section="' + escape(b.id) +
-                         '" aria-label="Toggle subnotebooks in ' + escape(pretty(b.title)) + '" aria-expanded="' + !closed + '">' +
-                         icon(closed ? 'chevron' : 'down') + '</button>' :
-                         '') +
-                '<button class="ln-nav ' + (selected ? 'selected' : '') +
-                '" aria-current="' + (selected ? 'page' : 'false') +
-                '" data-book-id="' + escape(b.id) + '" title="' + escape(notebookPath(b.id) || b.title) + '">' +
-                cover + '<span class="clip">' + escape(pretty(b.title)) + '</span>' +
-                (b.shared ? icon('people') : '') +
-                (selected || !counts.get(b.id) ? '' : '<span class="count">' + counts.get(b.id) + '</span>') + '</button>' +
-                (selected && !b.privacyLocked ?
-                  button('book-actions','more','Notebook actions','ln-book-options') : '') +
-                '</div>' + (!closed ? tree(b.id, depth + 1) : '');
-          })
-          .join('');
-    }
     const tags = [...new Set(state.notes.filter(n => !n.trashed && !n.privacyLocked && !state.templateFolders.has(n.notebookId)).flatMap(n => n.tags || []))].sort();
     const quickLinks = state.notes.filter(n => starred.has(n.id) && !n.trashed && !n.privacyLocked && !state.templateFolders.has(n.notebookId))
                            .sort((a, b) => a.title.localeCompare(b.title));
     const shortcuts =
         quickLinks.slice(0, 8)
             .map(
-                n => '<button class="ln-nav ln-subnav" data-quick-note="' + escape(n.id) + '" title="' + escape(pretty(n.title)) + '">' +
-                    icon('notes') + '<span class="clip">' + escape(pretty(n.title)) + '</span></button>')
+                n => '<button class="ln-nav ln-subnav" data-quick-note="' + escape(n.id) + '" title="' + escape(noteName(n)) + '">' +
+                    icon('notes') + '<span class="clip">' + escape(noteName(n)) + '</span></button>')
             .join('');
     const tagLinks = tags.map(t => '<button class="ln-nav ln-subnav ' +
         (state.view === 'tag' && state.tag === t ? 'selected' : '') + '" data-tag="' + escape(t) + '">' +
@@ -475,14 +637,19 @@
           nav('tasks','tasks','To-do').replace('class="ln-nav ', 'class="ln-nav ln-subnav ') + shortcutsByQuery) +
         group('shortcuts','Quick Access',quick) + (state.closed.has('shortcuts') ? '' : shortcuts) +
         group('notebooks','Notebooks',nav('shelf','books','Notebooks'),
-          button('new-book','new-book','New notebook (⇧⌘N)','ln-group-add')) +
-        (state.closed.has('notebooks') ? '' : tree('',0)) +
+          button('filter-books','search','Filter notebooks','ln-tree-control') +
+          button('new-book','new-book','New notebook (⇧⌘N)','ln-group-add') +
+          button('tree-menu','more','Notebook list options','ln-tree-control')) +
+        (branchSet('notebooks').has('notebooks') ? '' : '<div class="ln-tree">' + notebookTreeMarkup() + '</div>') +
         (tags.length ? '<div class="ln-group">' + disclosure('tags','Tags') + '<button class="ln-nav" data-section="tags" aria-expanded="' +
         !state.closed.has('tags')+'">'+icon('tags')+'<span>Tags</span></button></div>' + (state.closed.has('tags') ? '' : tagLinks) : '') +
         nav('shared','shared','Shared Notebooks') +
         (state.sync.pendingInvitations ? nav('invitations','envelope','Invitations',state.sync.pendingInvitations) : '') +
         (state.conflictCount ? nav('conflicts','copy','Conflict copies',state.conflictCount) : '') +
         nav('templates','copy','Templates') + nav('trash','trash','Trash');
+    const filterButton = $('[data-action="filter-books"]');
+    filterButton.setAttribute('aria-expanded', String(!$('.ln-tree-search').hidden));
+    $('[data-action="tree-menu"]').setAttribute('aria-haspopup','menu');
     restore();
     renderSyncButton();
     updateSidebar();
@@ -494,6 +661,7 @@
     toggle.title = visible ? 'Hide sidebar' : 'Show sidebar';
     toggle.setAttribute('aria-label', toggle.title);
     toggle.setAttribute('aria-expanded', String(visible));
+    if (visible) scrollToNotebook();
   }
   function syncSummary() {
     const list = drafts ? accessibleDrafts() : [];
@@ -664,6 +832,7 @@
     const results = $('.ln-results');
     const restore = preserveRowFocus(results);
     const scroll = results.scrollTop;
+    prunePicked(visible);
     const batch = pageContaining(visible);
     const created = searches.sort(prefs,state).field === 'created';
     const now = new Date();
@@ -682,12 +851,16 @@
               if (hasPinned && index === 0) heading = 'Pinned';
               else if (index && pinned.has(batch[index - 1].id) && !pinned.has(n.id)) heading = 'Notes';
               const {text, imageId} = preview(n);
-              const summary = searching ? searches.excerpt(query.words,text,n.tags || []) : text.slice(0,260);
+              const name = noteName(n);
+              // A note named after its first line does not repeat it below.
+              const rest = !n.title && text.startsWith(name) ? text.slice(name.length).trim() : text;
+              const summary = searching ? searches.excerpt(query.words,text,n.tags || []) : rest.slice(0,260);
+              const chosen = picked.size ? picked.has(n.id) : n.id === state.selected;
               const sameBook = state.view === 'book' && n.notebookId === state.book;
               const path = (searching && !sameBook) || state.view === 'conflicts' ? notebookPath(n.notebookId,true) : '';
               const status = n.privacyLocked || n.protected ? 'Locked' : n.conflict ? 'Conflict copy' :
                   n.readOnly && !n.trashed ? 'Read only' : '';
-              const label = [pretty(n.title),status,pinned.has(n.id) && 'Pinned',starred.has(n.id) && 'Quick Access',path].filter(Boolean).join(' · ');
+              const label = [name,status,pinned.has(n.id) && 'Pinned',starred.has(n.id) && 'Quick Access',path].filter(Boolean).join(' · ');
               let tasks = '';
               if (state.view==='tasks' && !n.privacyLocked) {
                 const fragment=window.LotsEditor.previewFragment(n.markupLanguage===1?api.renderMarkdown(n.body):n.body);
@@ -699,11 +872,11 @@
               const thumbnail =
                   imageId ? '<img class="ln-thumb" data-resource-id="' + imageId + '" alt="" hidden>' : '';
               return (heading ? '<h2 class="ln-list-group">' + heading + '</h2>' : '') +
-                  '<button class="ln-row ' + (n.id === state.selected ? 'selected' : '') +
-                  '" draggable="' + (!n.readOnly && !n.trashed && !n.privacyLocked) + '" data-note-id="' + escape(n.id) + '" aria-pressed="' + (n.id === state.selected) + '">' +
-                  thumbnail + '<strong title="' + escape(label) + '">' + escape(pretty(n.title)) + '</strong>' +
+                  '<button class="ln-row ' + (n.id === state.selected ? 'selected' : '') + (picked.has(n.id) ? ' picked' : '') +
+                  '" draggable="' + canMove(n) + '" data-note-id="' + escape(n.id) + '" aria-pressed="' + chosen + '">' +
+                  thumbnail + '<strong title="' + escape(label) + '">' + searches.marked(name,query.words) + '</strong>' +
                   (path ? '<span class="ln-path" title="' + escape(path) + '">' + escape(path) + '</span>' : '') +
-                  (summary ? '<div class="excerpt' + (searching ? ' match' : '') + '">' + escape(summary) + '</div>' : '') +
+                  (summary ? '<div class="excerpt' + (searching ? ' match' : '') + '">' + searches.marked(summary,query.words) + '</div>' : '') +
                   '<div class="ln-meta">' +
                   (pinned.has(n.id) ? '<span role="img" aria-label="Pinned" title="Pinned">' + icon('pinned') + '</span>' : '') +
                   (starred.has(n.id) ? '<span role="img" aria-label="Quick Access" title="Quick Access">' + icon('starred') + '</span>' : '') +
@@ -812,7 +985,8 @@
         (!n.trashed && n.conflict ? '<button class="ln-button" data-action="keep-both">Compare</button>' : button('find', 'search', 'Find in note (⌘F)')) +
         button('note-menu', 'more', 'More note actions') +
         button('focus', state.focus ? 'unfocus' : 'focus', state.focus ? 'Exit focus mode (⇧⌘F)' : 'Focus mode (⇧⌘F)');
-    if (force || openedVersion !== n.id) {
+    const reopened = force || openedVersion !== n.id;
+    if (reopened) {
       editor.open(
           {
             id: n.id,
@@ -830,6 +1004,12 @@
               n.conflict       ? 'Local sync conflict · Read only' :
               n.readOnly       ? 'Read only' :
                                  'Saved on this Mac');
+    }
+    const words = searches.parse(state.query).words;
+    const marks = JSON.stringify([n.id,words]);
+    if (reopened || marks !== shownMatches) {
+      if (words.length || !reopened) editor.showMatches?.(words);
+      shownMatches = marks;
     }
     finder?.refresh();
   }
@@ -914,6 +1094,7 @@
     return true;
   }
   function restoreLocation(target) {
+    resetPicked();
     resetPages(target);
     const {view,book,tag,selected,query,scroll} = target;
     Object.assign(state,{view,book,tag,selected,query});
@@ -925,6 +1106,8 @@
       if (selected) notify('This note is unavailable, locked or outside the current results.');
       state.selected=visible[0]?.id || '';
     }
+    if (view === 'book') revealNotebook(book);
+    else revealNoteNotebook();
     render();
     $('.ln-results').scrollTop=scroll;
     revealSelection();
@@ -945,6 +1128,7 @@
   function render(force = false) {
     rememberPosition();
     if (!state.query) searchStart=null;
+    discardFresh();
     renderSidebar();
     renderList();
     renderEditor(force);
@@ -982,6 +1166,7 @@
     state.noteIds = new Set(snapshot.notes.map(n=>n.id));
     const before = rawNote();
     const accessible = window.LotsPrivacy.filterSnapshot(snapshot);
+    if (discarding.size) accessible.notes = accessible.notes.filter(n => !discarding.has(n.id));
     if (paneNote && !accessible.notes.some(n=>n.id===paneNote.id && n.notebookId===paneNote.notebookId &&
           !n.privacyLocked && !n.shareId && !n.trashed && !n.readOnly)) dismissPane();
     if (!prefs.writing?.showTutorials) {
@@ -1022,6 +1207,7 @@
       }
     }
     state.notebooks = organization.notebooksIn(state.spaceId).filter(b => !state.templateFolders.has(b.id));
+    reconcileUndo(accessible.notes);
     state.linkSources = accessible.notes.filter(n=>!n.privacyLocked && !state.templateFolders.has(n.notebookId));
     const trash = accessible.trashedNotebooks || [];
     const trashIndex = trash.length ? window.LotsOrganization.index({
@@ -1085,14 +1271,18 @@
   function selectView(view, id = '') {
     if (state.busy)
       return;
+    resetPicked();
     if (isShelf(view) && state.focus)
       focusMode();
     state.view = view;
     state.query = '';
     resetPages();
     $('[data-action="search"]').value = '';
-    if (view === 'book')
+    revealedNote = pendingBook = '';
+    if (view === 'book') {
       state.book = id;
+      revealNotebook(id);
+    }
     if (view === 'tag')
       state.tag = id;
     const visible = visibleNotes();
@@ -1123,11 +1313,13 @@
       notify('This note is unavailable, locked or in Trash.');
       return;
     }
+    resetPicked();
     state.view = state.templateFolders.has(n.notebookId) ? 'templates' : 'all';
     state.query = '';
     resetPages();
     $('[data-action="search"]').value = '';
     state.selected = id;
+    revealNoteNotebook();
     render();
     revealSelection();
   }
@@ -1367,7 +1559,37 @@
   window.lotsCanUseNotebook = id => state.notebooks.some(b => b.id === id && !b.readOnly && !b.privacyLocked);
   window.lotsCanPickNote = id => state.linkSources?.some(n => n.id === id && !n.protected && !n.privacyLocked && !n.trashed) || false;
   window.lotsLinkPath = id => notebookPath(id,true);
+  const emptyChecklist = '<ul class="joplin-checklist"><li><input type="checkbox"><br></li></ul>';
+  // Leaving a note that was created here and never changed removes it.
+  async function discardFresh() {
+    const made = fresh;
+    if (!made || state.selected === made.id) return;
+    fresh = null;
+    const row = state.notes.find(n => n.id === made.id);
+    if (!api.discardNote || !row || row.title || row.body !== made.body || row.updatedAt !== made.updatedAt ||
+        row.notebookId !== made.notebookId || notebookIds(row).length > 1 || row.trashed || row.shareId || row.readOnly || row.privacyLocked ||
+        (row.tags || []).length !== (made.tag ? 1 : 0) || (made.tag && row.tags[0] !== made.tag) ||
+        paneNote?.id === made.id || pinned.has(made.id) || starred.has(made.id) || drafts.pending(made.id)) return;
+    // Retire the row before the first await. Neither Back nor a snapshot taken
+    // while the write queue drains may reopen an editor for a disappearing ID.
+    discarding.add(made.id);
+    state.notes = state.notes.filter(n => n.id !== made.id);
+    state.linkSources = state.linkSources.filter(n => n.id !== made.id);
+    let removed = false;
+    try {
+      removed = await api.discardNote(made.id, made);
+    } catch (error) {
+      console.warn('[Lots of Notes]', error?.message || 'Empty note kept');
+    } finally {
+      discarding.delete(made.id);
+      ++saveRevision;
+    }
+    if (removed) state.noteIds.delete(made.id);
+    else refresh().catch(report); // An edit or changed permission kept the note.
+  }
   async function newNote() {
+    // Stay in views that will list the new note. Others open All Notes.
+    const view = ['book','tasks','tag'].includes(state.view) ? state.view : 'all', tag = state.tag;
     let target = state.view === 'book' ? book(state.book) : null;
     if (target?.readOnly) {
       notify('Choose a writable notebook to add a note.');
@@ -1376,24 +1598,29 @@
     const space = state.spaceId;
     const id = target?.id || await defaultNotebook();
     if (space !== state.spaceId) return;
-    const created = await api.createNote(id, '', '', 2, target?.shareId || '');
+    const body = view === 'tasks' ? emptyChecklist : '';
+    const created = await api.createNote(id, '', body, 2, target?.shareId || '');
+    if (view === 'tag') await api.changeTag(created,{title:tag},true);
     if (space !== state.spaceId) return;
-    state.view = 'book';
-    state.book = id;
+    resetPicked();
+    state.view = view;
+    if (view === 'book') state.book = id;
     state.query = '';
     $('[data-action="search"]').value = '';
     await refresh(created);
+    if (state.selected !== created) return;
+    fresh = {id:created, body, notebookId:rawNote().notebookId, updatedAt:rawNote().updatedAt, tag:view === 'tag' ? tag : ''};
     editor.focusTitle();
   }
-  function bookDialog(rename) {
+  function bookDialog(rename,parentId = '') {
     const current = book(state.book);
     modal(
-        rename ? 'Rename notebook' : 'New notebook',
+        rename ? 'Rename notebook' : parentId ? 'New subnotebook' : 'New notebook',
         '<label for="ln-name">Name</label><input id="ln-name" name="title" required maxlength="255" autocomplete="off" placeholder="Notebook name" value="' +
             escape(rename ? current?.title : '') + '">' +
             (rename ? '' :
                       '<label for="ln-parent">Location</label><select id="ln-parent" name="parent">' +
-                     notebookOptions(state.view === 'book' ? state.book : '', true) + '</select>'),
+                     notebookOptions(parentId, true) + '</select>'),
         rename ? 'Save' : 'Create', async data => {
           const name = String(data.get('title')).trim();
           if (!name)
@@ -1404,14 +1631,13 @@
             state.book = await api.createNotebook(name, String(data.get('parent') || ''));
             if (!data.get('parent') && state.spaceId !== 'personal') await api.organization.assignNotebook(state.book, state.spaceId);
             state.view = 'book';
+            resetTreeFilter();
+            const parent = String(data.get('parent') || '');
+            if (parent) revealNotebook(parent);
             state.closed.delete('notebooks');
-            let parent = book(String(data.get('parent')));
-            const seen = new Set();
-            while (parent && !seen.has(parent.id)) {
-              seen.add(parent.id);
-              state.closed.delete(parent.id);
-              parent = book(parent.parentId);
-            }
+            if (parent) state.closed.delete(parent);
+            saveBranches();
+            pendingBook = state.book;
           }
           state.query = '';
           $('[data-action="search"]').value = '';
@@ -1439,7 +1665,9 @@
     const writable = !target.readOnly;
     return openMenu(anchor,[
       writable && ['new-note', 'new-note', 'New note'],
-      writable && ['new-book', 'new-book', 'New subnotebook…'],
+      writable && ['new-subbook', 'new-book', 'New subnotebook…'],
+      canShiftNotebook(target.id,-1) && ['tree-up','move','Move up'],
+      canShiftNotebook(target.id,1) && ['tree-down','move','Move down'],
       ['copy-book-link','link','Copy App Link'],
       ['organize-book','move','Organize',[
         writable && ['rename-book','text','Rename notebook…'],
@@ -1530,7 +1758,7 @@
     const close = modal(
         'Recover a draft',
         '<label for="ln-draft">Draft</label><select id="ln-draft" name="draft">' +
-            pending.map(d => '<option value="' + escape(d.id) + '">' + escape(pretty(d.title)) + '</option>')
+            pending.map(d => '<option value="' + escape(d.id) + '">' + escape(noteName(d)) + '</option>')
                 .join('') +
             '</select><p role="status" data-draft-message></p>' +
             '<label for="ln-to">Save a separate copy in</label><select id="ln-to" name="to"></select>' +
@@ -1826,7 +2054,7 @@
         const n = drafts.overlay(raw);
         const path = notebookPath(n.notebookId,true);
         if (!matchesQuery(n,query,path)) continue;
-        options.push('<option value="'+escape(n.id)+'">'+escape(pretty(n.title))+' — '+escape(path)+'</option>');
+        options.push('<option value="'+escape(n.id)+'">'+escape(noteName(n))+' — '+escape(path)+'</option>');
       }
       matches.innerHTML = options.join('');
       if (options.length) matches.selectedIndex = 0;
@@ -1956,7 +2184,7 @@
     const notice = conflicts.length ? '<p>'+conflicts.length+' local conflict '+(conflicts.length===1?'copy':'copies')+
       ' will move with this notebook. You can review them first.</p>'+conflicts.map(({id},i)=>
         '<button class="ln-button" type="button" data-review="'+i+'">Review conflict · '+
-        escape(pretty(state.linkSources.find(row=>row.id===id)?.title))+'</button>').join('') : '';
+        escape(noteName(state.linkSources.find(row=>row.id===id)))+'</button>').join('') : '';
     const close=modal('Move notebook to Trash?',treeSummary(notebookTree(id))+'<p>Move <strong>'+escape(target.title)+
       '</strong>, its notes and subnotebooks to Trash? You can restore them together.</p>'+notice+
       (target.shared ? '<p>This change will also affect everyone sharing the notebook.</p>' : ''),
@@ -2005,7 +2233,7 @@
       const list=group.map((item,i)=>{
         const row=item.folder ? pathIndex.get(item.id) : byId.get(item.id);
         const label = kind==='local' || kind==='encrypted' || kind==='joplin' || !row || row.privacyLocked ?
-          (item.folder?'Notebook ':'Note ')+(i+1) : pretty(row.title);
+          (item.folder?'Notebook ':'Note ')+(i+1) : item.folder ? pretty(row.title) : noteName(row);
         const button = kind==='local' || kind==='conflict' ? '<button type="button" class="ln-button" data-issue="'+item.index+'">'+
           (kind==='local'?'Authenticate and unlock':'Review conflict')+'</button>' : '';
         return '<li><span>'+escape(label)+'</span>'+button+'</li>';
@@ -2019,7 +2247,7 @@
       '<button type="button" class="ln-button" data-remedy="review">Check again</button><p role="alert"></p>';
     const close=modal('Notebook cannot move to Trash',content+(move?
       '<label for="ln-evacuate">Move an eligible note instead</label><select id="ln-evacuate" name="note">'+choices.map(n=>
-        '<option value="'+escape(n.id)+'">'+escape(pretty(n.title))+' — '+escape(notebookPath(n.notebookId))+'</option>').join('')+
+        '<option value="'+escape(n.id)+'">'+escape(noteName(n))+' — '+escape(notebookPath(n.notebookId))+'</option>').join('')+
       '</select><label for="ln-destination">Private destination</label><select id="ln-destination" name="to" required>'+
         '<option value="">Choose a private notebook…</option>'+destinations.map(b=>
         '<option value="'+escape(b.id)+'">'+escape(notebookPath(b.id))+'</option>').join('')+'</select>':'')+'</div>',
@@ -2089,7 +2317,7 @@
     const changeNumbers = new Map(diff.changes.map((change,i)=>[change,i]));
     function side(label,row,lines,edits) {
       if (!row) return '<section><strong>'+label+'</strong><p>The original is unavailable, in Trash or locked. Check its permissions and sync again.</p></section>';
-      return '<section><strong>'+label+'</strong><h3>'+escape(pretty(row.title))+'</h3><small>'+
+      return '<section><strong>'+label+'</strong><h3>'+escape(noteName(row))+'</h3><small>'+
         escape(new Date(row.updatedAt).toLocaleString())+'</small>'+lines.map((line,index)=>{
           const change = edits[index];
           if (!change) return '<p>'+escape(line)+'</p>';
@@ -2237,6 +2465,7 @@
             !/^[a-f0-9]{32}$/i.test(item.id)) throw Error('This item is unavailable or locked.');
         const kind = note ? 'note' : 'notebook';
         require('electron').clipboard.writeText('lotsofnotes://'+kind+'/'+item.id.toLowerCase());
+        if (note && fresh?.id === item.id) fresh = null;
         notify(note ? 'Note link copied.' : 'Notebook link copied.');
         return;
       }
@@ -2379,7 +2608,7 @@
       case 'save-template':
         if (n && !n.privacyLocked && !n.trashed) return modal('Save as template',
           '<label for="ln-template-name">Template name</label><input name="name" id="ln-template-name" maxlength="255" required value="' +
-          escape(pretty(n.title)) + '">', 'Save template', async values => {
+          escape(noteName(n)) + '">', 'Save template', async values => {
             await drafts.flush(n.id);
             await window.LotsTemplates.saveFromNote(n.id, String(values.get('name')).trim());
             await refresh();
@@ -2496,6 +2725,47 @@
         return selectView(action);
       case 'new-note':
         return state.view === 'templates' ? act('from-template') : newNote();
+      case 'filter-books': {
+        const field = $('[data-action="tree-filter"]');
+        $('.ln-tree-search').hidden = false;
+        anchor.setAttribute('aria-expanded','true');
+        field.focus();
+        field.select();
+        return;
+      }
+      case 'close-tree-filter': return closeTreeFilter();
+      case 'tree-menu': {
+        const target = state.view === 'book' && book(state.book);
+        return openMenu(anchor, [
+          ['new-book','new-book','New notebook…'],
+          target && !target.privacyLocked && !target.readOnly && ['new-subbook','new-book','New subnotebook…'],
+          ['expand-books','down','Expand all'],
+          ['collapse-books','chevron','Collapse all'],
+          ['tree-alpha',manualTree() ? 'sort' : 'check','Alphabetical',!manualTree()],
+          ['tree-manual',manualTree() ? 'check' : 'move','Manual order',manualTree()],
+          ['tree-counts','list',prefs.showNotebookCounts === false ? 'Show note counts' : 'Hide note counts']
+        ]);
+      }
+      case 'expand-books': return expandBooks(true);
+      case 'collapse-books': return expandBooks(false);
+      case 'tree-counts':
+        prefs.showNotebookCounts = prefs.showNotebookCounts === false;
+        stored();
+        return renderSidebar();
+      case 'tree-manual':
+      case 'tree-alpha':
+        prefs.manualTrees = {...prefs.manualTrees,[state.spaceId]:action === 'tree-manual'};
+        stored();
+        renderSidebar();
+        if (manualTree()) notify(treeQuery ? 'Clear the notebook filter to reorder notebooks.' :
+          'Drag notebooks within a level or press Option ↑ or ↓.');
+        return;
+      case 'tree-up': return shiftNotebook(state.book,-1);
+      case 'tree-down': return shiftNotebook(state.book,1);
+      case 'new-subbook':
+        if (state.view === 'book' && book(state.book) && !book(state.book).readOnly && !book(state.book).privacyLocked)
+          return bookDialog(false,state.book);
+        return;
       case 'new-book':
         return bookDialog(false);
       case 'trash-book':
@@ -2657,7 +2927,7 @@
         };
         if(!safe(n))throw Error('Choose an unprotected private note.');
         const items=visibleNotes().filter(safe);
-        return modal('Merge into a new note','<p>Originals will be kept. Select private notes in list order.</p><input name="title" required value="Merged note"><div style="max-height:40vh;overflow:auto">'+items.map(row=>'<label><input type="checkbox" name="notes" value="'+escape(row.id)+'" '+(row.id===n.id?'checked':'')+'>'+escape(pretty(row.title))+'</label>').join('')+'</div>','Merge',async values=>{
+        return modal('Merge into a new note','<p>Originals will be kept. Select private notes in list order.</p><input name="title" required value="Merged note"><div style="max-height:40vh;overflow:auto">'+items.map(row=>'<label><input type="checkbox" name="notes" value="'+escape(row.id)+'" '+(row.id===n.id?'checked':'')+'>'+escape(noteName(row))+' — '+escape(notebookPath(row.notebookId,true))+'</label>').join('')+'</div>','Merge',async values=>{
           const ids=values.getAll('notes');
           if(ids.length<2)throw Error('Select at least two notes.');
           await Promise.all(ids.map(id=>drafts.flush(id)));
@@ -2666,7 +2936,7 @@
           for(const id of ids){
             const row=snapshot.notes.find(x=>x.id===id);
             if(!safe(row))throw Error('A note changed access. Reopen the list.');
-            parts.push('<h2>'+escape(pretty(row.title))+'</h2>'+(row.markupLanguage===1?await api.renderMarkdown(row.body):row.body));
+            parts.push('<h2>'+escape(noteName(row))+'</h2>'+(row.markupLanguage===1?await api.renderMarkdown(row.body):row.body));
           }
           if(!safe(n) || !items.filter(x=>ids.includes(x.id)).every(x=>window.LotsPrivacy.canAccessNote(x.id,x.notebookId))) throw Error('Access changed.');
           const id=await api.createNote(n.notebookId,values.get('title'),parts.join('<hr>'),2);
@@ -2703,20 +2973,7 @@
         if (n) inspector.toggle(anchor);
         return;
       case 'move':
-        if (!n || n.readOnly)
-          return;
-        return modal(
-            'Move note',
-            '<label for="ln-to">Notebook</label><select name="to" id="ln-to">' +
-                notebookOptions(n.notebookId) + '</select>',
-            'Move', async data => {
-              await drafts.flush(n.id);
-              const target = String(data.get('to'));
-              const live = state.notes.find(item => item.id === n.id);
-              await api.saveNote(n.id, {notebookId: target}, live.updatedAt);
-              selectView('book', target);
-              await refresh(n.id, true);
-            });
+        return canMove(n) && moveDialog([n], true);
       case 'empty-trash': {
         if (state.view !== 'trash' || state.query.trim()) return;
         const notes = state.notes.filter(row => row.trashed);
@@ -2733,12 +2990,30 @@
             }, {destructive:true});
       }
       case 'trash-note':
-        if (n) {
-          await drafts.flush(n.id);
-          await api.trashNote(n.id);
-          await refresh();
-        }
+        if (n) await trashNotes([n]);
         return;
+      case 'undo-toast': return runToastUndo();
+      case 'picked-trash': return trashNotes(pickedNotes());
+      case 'picked-done': clearPicked(); return;
+      case 'picked-move': return moveDialog(pickedNotes());
+      case 'picked-tags': {
+        const notes = pickedNotes();
+        if (!notes.length) return;
+        const known = [...new Set(state.notes.filter(row => !row.privacyLocked && !row.protected).flatMap(row => row.tags || []))].sort((a,b) => a.localeCompare(b));
+        return modal('Add tags to ' + (notes.length === 1 ? 'note' : notes.length + ' notes'),
+            '<label for="ln-picked-tags">Tags, separated by commas</label><input id="ln-picked-tags" name="tags" required autocomplete="off" list="ln-known-tags">' +
+            '<datalist id="ln-known-tags">' + known.map(tag => '<option value="' + escape(tag) + '">').join('') + '</datalist>',
+            'Add tags', async data => {
+              const titles = [...new Set(String(data.get('tags')).split(',').map(tag => tag.trim().replace(/^#/,'')).filter(Boolean))];
+              if (!titles.length) throw Error('Enter a tag name.');
+              const {done, failure} = await changeEach(notes, async row => {
+                for (const title of titles) await api.changeTag(row.id,{title},true);
+              });
+              await refresh();
+              if (failure) throw failure;
+              notify((titles.length === 1 ? 'Tag added to ' : 'Tags added to ') + (done.length === 1 ? 'note.' : done.length + ' notes.'));
+            });
+      }
       case 'restore':
         if (n) {
           await api.restoreNote(n.id);
@@ -2842,7 +3117,8 @@
       case 'find': return finder.open(false);
       case 'replace': return finder.open(true);
       case 'close-find': return finder.close();
-      case 'find-next': return finder.next();
+      case 'find-next': return $('.ln-find').hidden ? finder.open(false) : finder.next();
+      case 'find-previous': return $('.ln-find').hidden ? finder.open(false) : finder.next(-1);
     }
   }
   function closeDrawer(restore = false) {
@@ -2872,12 +3148,10 @@
     if (!target.closest('.ln-menu') && menu) closeMenu();
     if (target.dataset.section) {
       const id = target.dataset.section;
-      if (state.closed.has(id))
-        state.closed.delete(id);
-      else
-        state.closed.add(id);
-      prefs.closed = [...state.closed];
-      stored();
+      const branches = branchSet(id);
+      if (branches.has(id)) branches.delete(id);
+      else branches.add(id);
+      if (branches === state.closed) saveBranches();
       renderSidebar();
       return;
     }
@@ -2894,7 +3168,9 @@
     if (target.dataset.quickNote)
       return findNote(target.dataset.quickNote);
     if(target.dataset.taskNote){
+      resetPicked();
       state.selected=target.dataset.taskNote;
+      revealNoteNotebook();
       render();
       requestAnimationFrame(()=>{
         if(state.selected!==target.dataset.taskNote)return;
@@ -2906,7 +3182,10 @@
       return;
     }
     if (target.dataset.noteId) {
+      if ((event.metaKey || event.shiftKey) && state.view !== 'trash') return pick(target.dataset.noteId,event.shiftKey);
+      resetPicked();
       state.selected = target.dataset.noteId;
+      revealNoteNotebook();
       render();
       return;
     }
@@ -2917,6 +3196,175 @@
       act(action, target).catch(report);
     }
   });
+  const canMove = n => !!n && !n.readOnly && !n.trashed && !n.privacyLocked && !n.protected && !n.conflict && paneNote?.id !== n.id;
+  const canTrash = n => canMove(n) || !!n && !n.trashed && !n.privacyLocked && !n.protected && n.canManageConflict && paneNote?.id !== n.id;
+  function resetPicked() {
+    picked.clear();
+    pickRange = null;
+  }
+  function clearPicked() {
+    if (!picked.size) return false;
+    resetPicked();
+    renderList();
+    return true;
+  }
+  function prunePicked(visible) {
+    const where = JSON.stringify([state.spaceId,state.view,state.book,state.tag,state.query]);
+    if (where !== pickedIn || (picked.size && !picked.has(state.selected) && pickRange?.end !== state.selected)) resetPicked();
+    pickedIn = where;
+    if (picked.size) {
+      const allowed = new Set(visible.filter(canMove).map(n => n.id));
+      for (const id of picked) if (!allowed.has(id)) picked.delete(id);
+    }
+    const bar = $('.ln-picked');
+    bar.hidden = !picked.size;
+    const label = picked.size + (picked.size === 1 ? ' note selected' : ' notes selected');
+    if (bar.hidden) { bar.replaceChildren(); return; }
+    if (!bar.childElementCount) bar.innerHTML = '<span role="status"></span><span class="ln-picked-actions">' + button('picked-move','move','Move to notebook…') +
+      button('picked-tags','tags','Add tags…') + button('picked-trash','trash','Move to Trash (⌫)') +
+      button('picked-done','close','Clear selection (Esc)') + '</span>';
+    bar.firstChild.textContent = label;
+  }
+  // Keep the original row and the Command-click selection while the user
+  // extends or shrinks a range. Read-only rows still count as positions.
+  function extendPicked(id, from, rows = visibleNotes()) {
+    if (pickRange?.end !== from) pickRange = {anchor:from, base:[...picked]};
+    pickRange.end = id;
+    const first = rows.findIndex(n => n.id === pickRange.anchor);
+    const last = rows.findIndex(n => n.id === id);
+    if (first < 0 || last < 0) return resetPicked();
+    picked.clear();
+    for (const item of pickRange.base) picked.add(item);
+    for (let i = Math.min(first,last); i <= Math.max(first,last); i++)
+      if (canMove(rows[i])) picked.add(rows[i].id);
+  }
+  function pick(id, range) {
+    const rows = visibleNotes();
+    if (!canMove(rows.find(n => n.id === id))) return notify('This note cannot be changed.');
+    if (range) {
+      extendPicked(id, state.selected, rows);
+    } else {
+      pickRange = null;
+      if (!picked.size && state.selected !== id && canMove(rows.find(n => n.id === state.selected))) picked.add(state.selected);
+      if (picked.has(id)) {
+        picked.delete(id);
+        id = state.selected === id ? rows.find(n => picked.has(n.id))?.id || id : state.selected;
+      } else picked.add(id);
+    }
+    state.selected = id;
+    render();
+    $('.ln-row.selected')?.focus({preventScroll:true});
+  }
+  const pickedNotes = () => visibleNotes().filter(n => picked.has(n.id) && canMove(n));
+  const notesLabel = count => count === 1 ? 'Note' : count + ' notes';
+  // Apply one change at a time, so an interruption reports exactly what finished.
+  async function changeEach(notes, change) {
+    const done = [];
+    let failure = null;
+    for (const n of notes) {
+      try { await drafts.flush(n.id); await change(n); done.push(n); }
+      catch (error) { failure = error; break; }
+    }
+    return {done, failure};
+  }
+  async function trashNotes(notes) {
+    notes = notes.filter(canTrash);
+    if (!notes.length) return;
+    if (notes.some(n => notebookIds(n).length > 1)) {
+      const homes = new Set(notes.map(n => organization.spaceId(n.notebookId)));
+      const names = organization.spaces.filter(space => homes.has(space.id)).map(space => space.title);
+      const location = names.length === 1 ? 'in <strong>' + escape(names[0]) + '</strong>' : 'in each primary notebook’s space';
+      const message = notes.length === 1 ? 'This note appears in multiple notebooks.' : 'Some of these notes appear in multiple notebooks.';
+      return modal('Move to Trash everywhere?', '<p>' + message +
+        ' Moving to Trash removes ' + (notes.length === 1 ? 'it' : 'the selected notes') +
+        ' from every notebook. Restore from Trash ' + location + '.</p>' +
+        '<p>To remove a note from just one additional notebook, uncheck it in Organize → Add to notebooks.</p>',
+        'Move to Trash everywhere', () => {
+          const current = new Map(state.notes.map(n => [n.id,n]));
+          if (notes.some(n => !canTrash(current.get(n.id)) || current.get(n.id).notebookId !== n.notebookId ||
+              !homes.has(organization.spaceId(n.notebookId)))) throw Error('The notes changed. Review the selection again.');
+          return performTrash(notes);
+        }, {destructive:true});
+    }
+    return performTrash(notes);
+  }
+  async function performTrash(notes) {
+    const gone = new Set(notes.map(n => n.id)), before = visibleNotes();
+    const last = before.findLastIndex(n => gone.has(n.id));
+    const next = before.slice(last + 1).find(n => !gone.has(n.id)) || before.slice(0,Math.max(last,0)).findLast(n => !gone.has(n.id));
+    const inList = $('.ln-results').contains(document.activeElement) || $('.ln-picked').contains(document.activeElement);
+    const {done, failure} = await changeEach(notes, n => api.trashNote(n.id));
+    resetPicked();
+    if (done.some(n => n.id === state.selected)) state.selected = next?.id || '';
+    await refresh();
+    if (inList) ($('.ln-row.selected') || $('.ln-results')).focus({preventScroll:true});
+    if (done.length) offerTrashUndo(done, failure ? '. ' + (failure.message || 'The rest could not be moved.') : '');
+    else if (failure) throw failure;
+  }
+  function moveDestination(b) {
+    if (!b || b.readOnly || b.privacyLocked || state.templateFolders.has(b.id)) return null;
+    const shareId = organization.scope(b.id);
+    return shareId === null ? null : {id:b.id, title:b.title, shareId, path:notebookPath(b.id,true)};
+  }
+  const moveSource = ({id, notebookId, shareId = ''}) => ({id, notebookId, shareId});
+  function moveDialog(notes, follow = false) {
+    if (!notes.length) return;
+    // Snapshot the source and destination permissions the user actually saw.
+    const sources = notes.map(moveSource);
+    const current = sources.every(n => n.notebookId === sources[0].notebookId) ? sources[0].notebookId : '';
+    const destinations = state.notebooks.filter(b => b.id !== current).map(moveDestination)
+      .filter(Boolean).sort((a,b) => a.path.localeCompare(b.path));
+    if (!destinations.length) return notify('There are no other writable notebooks in this space.');
+    return modal('Move ' + (sources.length === 1 ? 'note' : sources.length + ' notes'),
+        '<label for="ln-to">Notebook</label><select name="to" id="ln-to" required>' +
+        '<option value="" selected disabled>Choose a notebook…</option>' + destinations.map(d =>
+          '<option value="' + escape(d.id) + '">' + (d.shareId ? 'Shared' : 'Private') + ' · ' + escape(d.path) + '</option>').join('') +
+        '</select>', 'Move', data => {
+          const dest = destinations.find(d => d.id === data.get('to'));
+          if (!dest) throw Error('Choose a notebook.');
+          return requestMove(sources.filter(n => n.notebookId !== dest.id), dest, follow);
+        });
+  }
+  function requestMove(notes, dest, follow = false) {
+    const changed = notes.filter(n => (n.shareId || '') !== dest.shareId);
+    if (!changed.length) return moveNotes(notes,dest,{follow});
+    const count = changed.length + (changed.length === 1 ? ' note' : ' notes');
+    const message = dest.shareId
+      ? 'People with access to this notebook will be able to read ' + count + ' and any attached files.' +
+        (changed.some(n => n.shareId) ? ' Access through previous shared notebooks will end.' : '')
+      : 'Moving ' + count + ' out of shared notebooks will remove access through those notebooks.';
+    return modal('Change who can access ' + (changed.length === 1 ? 'this note?' : 'these notes?'),
+      '<p>Move to <strong>' + escape(dest.path) + '</strong>?</p><p>' + message + '</p>',
+      dest.shareId ? 'Move and share' : 'Move to private notebook',
+      () => moveNotes(notes,dest,{follow}), {destructive:true});
+  }
+  async function moveNotes(notes, dest, {additional = false, follow = false} = {}) {
+    const {done, failure} = await changeEach(notes, n => {
+      const live = state.notes.find(row => row.id === n.id);
+      const target = moveDestination(book(dest.id));
+      if (!canMove(live) || live.notebookId !== n.notebookId || organization.noteScope(live) !== (n.shareId || '') ||
+          target?.shareId !== dest.shareId || target.path !== dest.path)
+        throw Error('The notebook or sharing changed. Review the move again.');
+      return additional ? api.organization.setMembership(n.id,dest.id,true) :
+        api.saveNote(n.id, {notebookId:dest.id, expectedNotebookId:n.notebookId,
+          expectedShare:n.shareId || '', expectedDestinationShare:dest.shareId}, live.updatedAt);
+    });
+    if (follow && !failure) {
+      selectView('book',dest.id);
+      await refresh(notes[0].id,true);
+    } else await refresh();
+    if (failure) throw Error((done.length ? notesLabel(done.length) + ' done. ' : '') + (failure.message || 'The rest could not be moved.'));
+    notify((done.length > 1 ? notesLabel(done.length) + (additional ? ' added to ' : ' moved to ') : additional ? 'Added to ' : 'Moved to ') + dest.title + '.');
+  }
+  async function runToastUndo() {
+    const undo = trashUndos.pop();
+    if (!undo) return;
+    clearTimeout(undo.timer);
+    renderUndo();
+    const result = await changeEach(undo.rows, n => api.restoreNote(n.id, n.deletedAt));
+    await refresh(result.done[0]?.id);
+    if (result.failure) throw result.failure;
+  }
   const contextTargets = '[data-book-id],[data-note-id],[data-saved-search]';
   function itemMenu(target, point) {
     // Selecting a row rebuilds its button. Anchor to the newly rendered row.
@@ -2941,8 +3389,13 @@
         menuForBook(window.LotsPopovers.visible(shortcut,root) ? shortcut : $('.ln-list-title'));
       }
     } else {
+      const group = picked.size > 1 && picked.has(target.dataset.noteId);
+      if (!group) resetPicked();
       state.selected = target.dataset.noteId;
       render();
+      if (group) return openMenu(root.querySelector('.ln-row[data-note-id="' + CSS.escape(state.selected) + '"]'),[
+        ['picked-move','move','Move ' + picked.size + ' notes…'], ['picked-tags','tags','Add tags…'],
+        ['picked-trash','trash','Move ' + picked.size + ' notes to Trash']],point);
       menuForNote(root.querySelector('[data-note-id="' + CSS.escape(state.selected) + '"]'), point);
     }
   }
@@ -2959,51 +3412,145 @@
     if (!target || state.busy) return;
     event.preventDefault(); event.stopPropagation(); itemMenu(target);
   });
-  let draggingNote = '', dropTarget;
-  const clearDrop = () => { dropTarget?.classList.remove('ln-drop-target'); dropTarget = null; };
+  function treeSiblings(parent,items) {
+    if (items.length < 2) return items;
+    return organization.treeSiblings(state.spaceId,parent,items,manualTree());
+  }
+  let savingTree = false;
+  function notebookPosition(id) {
+    const source = book(id);
+    if (!source || source.privacyLocked || savingTree || state.busy || root.hidden || !manualTree() || treeQuery) return null;
+    const ids = new Set(state.notebooks.map(b => b.id));
+    const parent = ids.has(source.parentId) ? source.parentId : '';
+    const siblings = state.notebooks.filter(b => !b.privacyLocked && (ids.has(b.parentId) ? b.parentId : '') === parent);
+    const previous = treeSiblings(parent,siblings).map(b => b.id);
+    return {id, space:state.spaceId, parent, previous, index:previous.indexOf(id)};
+  }
+  function canShiftNotebook(id,delta) {
+    const source = notebookPosition(id);
+    return !!source && !!source.previous[source.index + delta];
+  }
+  async function shiftNotebook(id,delta) {
+    const source = notebookPosition(id);
+    if (source) await insertNotebook(source,source.index + delta);
+  }
+  async function insertNotebook(source,index) {
+    const {id,space,parent,previous} = source;
+    if (index === source.index || !previous[index]) return;
+    const ordered = previous.slice();
+    ordered.splice(source.index,1);
+    ordered.splice(index,0,id);
+    savingTree = true;
+    try {
+      try { await api.organization.reorderNotebooks(space,parent,previous,ordered); }
+      finally { if (space === state.spaceId && !root.hidden) await refresh(); }
+      if (space === state.spaceId && manualTree() && !treeQuery) {
+        const row = $('.ln-bookrow [data-book-id="' + CSS.escape(id) + '"]');
+        row?.scrollIntoView({block:'nearest'});
+      }
+    } finally { savingTree = false; }
+  }
+  const treeButton = '.ln-bookrow [data-book-id][draggable="true"]';
+  const treeType = 'application/x-lotsofnotes-notebook';
+  root.addEventListener('keydown', event => {
+    if (!event.altKey || event.metaKey || event.ctrlKey || event.shiftKey || event.isComposing ||
+        !['ArrowUp','ArrowDown'].includes(event.key)) return;
+    const row = event.target.closest(treeButton);
+    if (!row) return;
+    event.preventDefault();
+    event.stopPropagation();
+    shiftNotebook(row.dataset.bookId,event.key === 'ArrowUp' ? -1 : 1).catch(report);
+  });
+  let draggingNote = '', draggingBook = null, dropTarget;
+  function clearDrop() {
+    dropTarget?.classList.remove('ln-drop-target','ln-insert-before','ln-insert-after');
+    dropTarget = null;
+  }
+  function endDrag() {
+    clearDrop();
+    draggingBook = null;
+    draggingNote = '';
+  }
+  window.addEventListener('lots-privacy-change',endDrag);
   root.addEventListener('dragstart', event => {
+    endDrag();
+    const notebook = event.target.closest(treeButton);
+    if (notebook && event.dataTransfer) {
+      const source = notebookPosition(notebook.dataset.bookId);
+      if (!source || source.previous.length < 2) return event.preventDefault();
+      draggingBook = source;
+      event.dataTransfer.setData(treeType,source.id);
+      event.dataTransfer.effectAllowed = 'move';
+      return;
+    }
     const row = event.target.closest('.ln-row[draggable="true"]');
     if (!row || !event.dataTransfer) return;
     draggingNote = row.dataset.noteId;
     event.dataTransfer.setData('application/x-lotsofnotes-note', draggingNote);
     event.dataTransfer.effectAllowed = 'copyMove';
   });
+  function treeDrop(event) {
+    const target = event.target.closest(treeButton);
+    if (!target || !draggingBook || !event.dataTransfer?.types.includes(treeType) ||
+        state.spaceId !== draggingBook.space || state.busy || !manualTree() || treeQuery) return null;
+    const targetIndex = draggingBook.previous.indexOf(target.dataset.bookId);
+    if (targetIndex < 0 || targetIndex === draggingBook.index) return null;
+    const bounds = target.getBoundingClientRect();
+    const after = event.clientY >= bounds.top + bounds.height / 2;
+    // The insertion index is relative to the list with the source removed.
+    const index = targetIndex + (after ? 1 : 0) - (draggingBook.index < targetIndex ? 1 : 0);
+    if (index === draggingBook.index) return null;
+    return {target,index,indicator:after ? 'ln-insert-after' : 'ln-insert-before'};
+  }
   function notebookDrop(event) {
     const target = event.target.closest('.ln-bookrow [data-book-id], .ln-book-card[data-book-id]');
     if (!draggingNote || !target || !event.dataTransfer?.types.includes('application/x-lotsofnotes-note')) return null;
-    const note = state.notes.find(item => item.id === draggingNote), dest = book(target.dataset.bookId);
-    if (!note || note.privacyLocked || note.readOnly || note.trashed || !dest || dest.privacyLocked || dest.readOnly ||
-        dest.id === note.notebookId || state.templateFolders.has(dest.id)) return null;
-    if (event.altKey && !organization.eligible(note, dest.id)) return null;
-    return {target, note, dest};
+    const dest = moveDestination(book(target.dataset.bookId));
+    if (!dest) return null;
+    // Dragging one of several selected notes moves them all.
+    const ids = picked.has(draggingNote) ? picked : new Set([draggingNote]);
+    const notes = state.notes.filter(note => ids.has(note.id) && dest.id !== note.notebookId);
+    if (notes.some(note => !canMove(note) || (event.altKey && !organization.eligible(note, dest.id)))) return null;
+    return notes.length ? {target, notes, dest} : null;
   }
   root.addEventListener('dragover', event => {
-    const drop = notebookDrop(event);
-    if (dropTarget !== drop?.target) clearDrop();
+    const drop = draggingBook ? treeDrop(event) : notebookDrop(event);
+    const indicator = drop?.indicator || 'ln-drop-target';
+    if (dropTarget !== drop?.target || !dropTarget?.classList.contains(indicator)) clearDrop();
     if (!drop) return;
     event.preventDefault();
-    event.dataTransfer.dropEffect = event.altKey ? 'copy' : 'move';
+    event.dataTransfer.dropEffect = !draggingBook && event.altKey ? 'copy' : 'move';
     dropTarget = drop.target;
-    dropTarget.classList.add('ln-drop-target');
+    dropTarget.classList.add(indicator);
   });
   root.addEventListener('dragleave', event => {
     if (dropTarget && !dropTarget.contains(event.relatedTarget)) clearDrop();
   });
-  root.addEventListener('dragend', () => { clearDrop(); draggingNote = ''; });
+  root.addEventListener('dragend',endDrag);
   root.addEventListener('drop', async event => {
+    if (draggingBook) {
+      const source = draggingBook, drop = treeDrop(event);
+      endDrag();
+      if (!drop || event.dataTransfer.getData(treeType) !== source.id) return;
+      event.preventDefault(); event.stopPropagation();
+      const current = notebookPosition(source.id);
+      if (!current || current.parent !== source.parent || current.previous.length !== source.previous.length ||
+          current.previous.some((id,i) => id !== source.previous[i]))
+        return notify('The notebook list changed. Review the latest order and try again.');
+      try { await insertNotebook(source,drop.index); }
+      catch (error) { report(error); }
+      return;
+    }
     const drop = notebookDrop(event);
     clearDrop();
     if (!drop || event.dataTransfer.getData('application/x-lotsofnotes-note') !== draggingNote) return;
     event.preventDefault(); event.stopPropagation();
-    const {note, dest} = drop, additional = event.altKey;
     draggingNote = '';
     try {
-      await drafts.flush(note.id);
-      if (additional) await api.organization.setMembership(note.id, dest.id, true);
-      else await api.saveNote(note.id, {notebookId:dest.id}, note.updatedAt);
-      await refresh();
-      notify((additional ? 'Added to ' : 'Moved to ') + dest.title + '.');
-    } catch (error) { report(error); }
+      if (event.altKey) await moveNotes(drop.notes,drop.dest,{additional:true});
+      else await requestMove(drop.notes.map(moveSource),drop.dest);
+    }
+    catch (error) { report(error); }
   });
   function paneRange(which) {
     const sidebar = which === 'sidebar';
@@ -3095,7 +3642,7 @@
   $('[data-action="search"]').addEventListener('focus', () => {
     if (state.focus) focusMode();
   });
-  const focusRow = (index) => {
+  const focusRow = (index, extendFrom) => {
     let rows = [...$('.ln-results').querySelectorAll('[data-note-id]')];
     if ((index >= rows.length && $('[data-action="more-notes"]')) || (index < 0 && state.listOffset)) {
       if (index < 0) state.listOffset = Math.max(0,state.listOffset - PAGE_SIZE);
@@ -3108,12 +3655,57 @@
     const row = rows[Math.max(0, Math.min(index, rows.length - 1))];
     if (!row)
       return;
+    if (extendFrom) extendPicked(row.dataset.noteId, extendFrom);
+    else resetPicked();
     state.selected = row.dataset.noteId;
+    revealNoteNotebook();
     render();
     const selected = root.querySelector('[data-note-id="' + CSS.escape(state.selected) + '"]');
     selected?.focus();
     selected?.scrollIntoView({block: 'nearest'});
   };
+  const treeFilter = $('[data-action="tree-filter"]');
+  treeFilter.addEventListener('input', () => {
+    treeQuery = treeFilter.value.trim();
+    filterClosed.clear();
+    renderSidebar();
+    $('.ln-tree-match,.ln-tree-empty')?.scrollIntoView({block:'nearest'});
+  });
+  treeFilter.addEventListener('keydown', event => {
+    if (event.isComposing || !['Enter','ArrowDown'].includes(event.key)) return;
+    event.preventDefault();
+    const first = treeQuery ? $('.ln-tree-match') : $('.ln-bookrow [data-book-id]');
+    if (!first) return;
+    if (event.key === 'Enter') first.click();
+    else first.focus();
+  });
+  $('.ln-side-scroll').addEventListener('keydown', event => {
+    if (event.isComposing || event.metaKey || event.altKey || event.ctrlKey || event.shiftKey) return;
+    const row = event.target.closest('.ln-bookrow');
+    if (!row || !['ArrowUp','ArrowDown','ArrowRight','ArrowLeft','Home','End'].includes(event.key)) return;
+    event.preventDefault();
+    const current = row.querySelector('[data-book-id]');
+    const fold = row.querySelector('[data-section]');
+    const expanded = fold?.getAttribute('aria-expanded') === 'true';
+    const rows = [...$('.ln-tree').querySelectorAll('[data-book-id]')];
+    const index = rows.indexOf(current);
+    let next;
+    switch (event.key) {
+      case 'ArrowUp': next = rows[index-1]; break;
+      case 'ArrowDown': next = rows[index+1]; break;
+      case 'Home': next = rows[0]; break;
+      case 'End': next = rows.at(-1); break;
+      case 'ArrowRight':
+        if (expanded) next = rows[index+1];
+        else fold?.click();
+        break;
+      case 'ArrowLeft':
+        if (expanded) fold.click();
+        else next = rows.find(button=>button.dataset.bookId === row.dataset.parent);
+        break;
+    }
+    next?.focus();
+  });
   $('[data-action="search"]').addEventListener('keydown', event => {
     if (event.isComposing) return;
     if (event.key === 'ArrowDown' || event.key === 'Enter') {
@@ -3130,16 +3722,41 @@
       const visible = visibleNotes();
       const destination = event.key === 'Home' ? visible[0] : visible.at(-1);
       if (!destination) return;
+      if (event.shiftKey && state.view !== 'trash') extendPicked(destination.id, target.dataset.noteId, visible);
+      else resetPicked();
       state.selected = destination.id;
+      revealNoteNotebook();
       render();
       $('.ln-row.selected')?.focus({preventScroll:true});
       revealSelection();
       return;
     }
+    if ((event.key === 'Backspace' || event.key === 'Delete') && !event.altKey && !event.ctrlKey && !event.shiftKey) {
+      event.preventDefault();
+      if (event.repeat || state.busy) return;
+      // Tab can move keyboard focus without opening the row in the editor.
+      const id = target.dataset.noteId;
+      const notes = picked.has(id) ? pickedNotes() : visibleNotes().filter(n => n.id === id && canTrash(n));
+      if (notes.length) trashNotes(notes).catch(report);
+      return;
+    }
+    if (event.metaKey && event.key.toLowerCase() === 'a' && state.view !== 'trash') {
+      event.preventDefault();
+      resetPicked();
+      for (const n of visibleNotes()) if (canMove(n)) picked.add(n.id);
+      if (picked.size && !picked.has(state.selected)) {
+        state.selected = picked.values().next().value;
+        render();
+        $('.ln-row.selected')?.focus();
+        revealSelection();
+      } else renderList();
+      return;
+    }
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault();
       const index = [...$('.ln-results').querySelectorAll('[data-note-id]')].indexOf(target);
-      focusRow(index + (event.key === 'ArrowDown' ? 1 : -1));
+      focusRow(index + (event.key === 'ArrowDown' ? 1 : -1),
+          event.shiftKey && state.view !== 'trash' ? target.dataset.noteId : null);
     }
   });
   document.addEventListener('keydown', e => {
@@ -3163,12 +3780,15 @@
       if (writer?.querySelector('.lon-format-menu,.lon-link-dialog,.lon-formula-dialog,[data-lon-table-menu]:not([hidden])')) return;
       if (menu)
         closeMenu(true);
+      else if (!$('.ln-tree-search').hidden && e.target.closest?.('.ln-sidebar'))
+        closeTreeFilter();
       else if (!$('.ln-find').hidden)
         finder.close();
       else if (state.focus)
         focusMode();
       else if (state.drawer)
         closeDrawer(true);
+      else if (clearPicked()) {}
       else if (state.query)
         clearSearch();
       else
@@ -3185,11 +3805,13 @@
       items[next]?.focus();
       return;
     }
-    if (!e.metaKey || e.altKey || e.ctrlKey)
+    // Option changes the typed character, so read the physical key.
+    const searchKey = e.metaKey && e.altKey && !e.ctrlKey && !e.shiftKey && e.code === 'KeyF';
+    if (!e.metaKey || e.altKey && !searchKey || e.ctrlKey)
       return;
-    const action =
-        (e.shiftKey ? {a:'format-toolbar', i:'info', n: 'new-book', f: 'focus', s: 'star', p: 'pin', '|': 'sidebar', '\\': 'sidebar'} :
-                      {j:'spaces', l:'app-lock', n: 'new-note', g: 'global-search', f: 'find', r:'replace', ',': 'settings', s: 'save'})[key];
+    const action = searchKey ? 'global-search' :
+        (e.shiftKey ? {g:'find-previous', a:'format-toolbar', i:'info', n: 'new-book', f: 'focus', s: 'star', p: 'pin', '|': 'sidebar', '\\': 'sidebar'} :
+                      {j:'spaces', l:'app-lock', n: 'new-note', g: 'find-next', f: 'find', r:'replace', ',': 'settings', s: 'save'})[key];
     if (!action)
       return;
     if (menu) closeMenu(true);
@@ -3212,6 +3834,9 @@
     if (event.detail === 'undo' || event.detail === 'redo') {
       const source = $('.ln-dialog [data-source-history="' + event.detail + '"]');
       if (source) return source.click();
+      // Undo belongs to the last list change until the caret is in a text field.
+      if (event.detail === 'undo' && trashUndos.length && !document.activeElement?.closest('input,textarea,select,[contenteditable="true"],[aria-modal="true"]'))
+        return runToastUndo().catch(report);
       return window.LotsEditor.menuHistory(event.detail);
     }
     if (root.querySelector('[aria-modal="true"]'))
@@ -3275,6 +3900,7 @@
         const row = state.notes.find(n => n.id === changes.id);
         if (!row || row.readOnly)
           return;
+        if (fresh?.id === changes.id) fresh = null;
         if (row.id === state.selected) editedSelection = row.id;
         drafts.edit({...changes,origin:{book:row.notebookId,shared:!!row.shareId,shareId:row.shareId || ''}}, row.updatedAt);
         inspector?.refresh();
@@ -3334,6 +3960,8 @@
   window.addEventListener('lots-privacy-change', () => {
     if (!drafts) return;
     refreshSerial++;
+    resetTreeFilter();
+    revealedNote = pendingBook = '';
     closeMenu(); inspector?.close(false);
     previews.clear(); thumbnails.clear(); observeImages?.disconnect();
     editedSelection = '';
@@ -3346,7 +3974,12 @@
     historyIndex = -1;
     pathIndex.clear(); state.conflictCount = state.pendingCount = 0;
     state.linkSources = []; state.notes = []; state.notebooks = []; state.trashedNotebooks = []; openedVersion = '';
+    clearTimeout(toastTimer);
+    $('.ln-notice').hidden = true;
+    $('.ln-notice').replaceChildren();
+    reconcileUndo([]);
     $('.ln-toast').hidden = true;
+    fresh = null; resetPicked();
     editor?.clear(); renderSidebar(); renderList(); renderEditor(); renderShelf();
     refresh(undefined, true).catch(report);
   });
@@ -3361,7 +3994,10 @@
     await api.ready;
     prefsKey = 'lots-ui-v1.' + encodeURIComponent(window.lotsDraftNamespace || 'primary');
     try {
-      prefs = JSON.parse(localStorage.getItem(prefsKey) || '{}') || {};
+      const saved = localStorage.getItem(prefsKey);
+      prefs = JSON.parse(saved || '{}') || {};
+      // Only a new library starts with a comfortable line length.
+      if (saved === null) prefs.writing = window.LotsWritingSettings.starting();
       for (const id of prefs.stars || [])
         starred.add(id);
       for (const id of prefs.pins || [])

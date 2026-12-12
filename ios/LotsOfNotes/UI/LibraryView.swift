@@ -13,12 +13,13 @@ enum MobileLibrarySheet: Identifiable {
     case files, scan, drawing, camera, photos, makeTemplate, export(LibraryScope)
     case markdownFiles(String?, String)
     case arrange(String), merge(LibraryScope)
+    case moveNotes([String]), tagNotes([String])
     var id: String { String(describing: self) }
 }
 
-enum MobileTrashRequest: Identifiable {
-    case note(String), book(String)
-    var id: String { String(describing: self) }
+enum MobileTrashRequest {
+    case book(String)
+    case notes([String], secondary: String?)
 }
 
 /// A transient search and row IDs. No note titles or excerpts are retained.
@@ -50,14 +51,43 @@ struct LibraryView: View {
     @State private var beforeSearch: LibraryReturnPoint?
     @State private var parentPage: LibraryReturnPoint?
     @State var scrollTarget: String?
+    @State var notebookRevealID: String?
+    @State private var revealedNote: (id: String, notebookID: String)?
     @State var taskReturn: (id:String, neighbor:String?)?
     @State var visibleRows = LibraryVisibleRows()
     @State var recentDestinations: [String] = []
     @State var isSearching = false
-    @State var collapsedBooks = Set<String>()
-    @State var showBooks = true
-    @State var showTags = false
-    @State var showQuick = true
+    /// Notes picked in the list. Nil when the list is not selecting.
+    @State var picked: Set<String>?
+    /// A new note's initial focus request, consumed when its editor first appears.
+    @State var startsTyping: (id: String, focus: NewNoteFocus)?
+    /// The sidebar stays as it was left, in every space and between launches.
+    @AppStorage("library.mobile.closedBooks") private var closedBooks = ""
+    var collapsedBooks: Set<String> {
+        get { Set(closedBooks.split(separator: ",").map(String.init)) }
+        nonmutating set { closedBooks = newValue.sorted().joined(separator: ",") }
+    }
+    @AppStorage("library.mobile.showBooks") var showBooks = true
+    @AppStorage("library.mobile.showNotebookCounts") var showNotebookCounts = true
+    @AppStorage("library.mobile.manualNotebookSpaces") private var manualNotebookSpaces = ""
+    @State var notebookFilter = ""
+    /// The filter field stays out of the sidebar until it is asked for.
+    @State var filteringNotebooks = false
+    @FocusState var notebookFilterFocused: Bool
+    @State var notebookSidebarWidth: CGFloat = 200
+    @State var arrangingNotebooks = false
+    // Only the ordering preference is local. Switching back to A–Z leaves the
+    // saved sibling order available for another device or a later switch.
+    var manualNotebookOrder: Bool {
+        get { manualNotebookSpaces.split(separator: ",").contains(Substring(space)) }
+        nonmutating set {
+            var spaces = Set(manualNotebookSpaces.split(separator: ",").map(String.init))
+            if newValue { spaces.insert(space) } else { spaces.remove(space) }
+            manualNotebookSpaces = spaces.sorted().joined(separator: ",")
+        }
+    }
+    @AppStorage("library.mobile.showTags") var showTags = false
+    @AppStorage("library.mobile.showQuick") var showQuick = true
     @State var sheet: MobileLibrarySheet?
     @State var trashRequest: MobileTrashRequest?
     @State var reviewDeletionAfterDismiss: String?
@@ -67,8 +97,6 @@ struct LibraryView: View {
     @State var pendingImportTitle: String?
     @State var pendingDestination: CaptureDestination?
     @State var confirmCapture = false
-    @State private var pendingQuickNote: CaptureDestination?
-    @State private var quickChecklist = false
     @AppStorage("capture.quickBook") var quickBook = ""
     @AppStorage("wifiOnlyAttachments") var wifiOnlyAttachments = false
     @State private var pinRevision = 0
@@ -191,8 +219,9 @@ struct LibraryView: View {
             refreshPins()
             if !unlocked {
                 resetSearch(); parentPage = nil; recentDestinations.removeAll()
+                resetNotebookLocation()
                 reviewDeletionAfterDismiss = nil; pendingPurge = nil; trashRequest = nil
-                sheet = nil
+                sheet = nil; picked = nil; routes.dismissNotice()
             }
         }
         .onChange(of:wifiOnlyAttachments) { _,_ in refreshPins() }
@@ -207,13 +236,30 @@ struct LibraryView: View {
                     .padding(.top, 6).allowsHitTesting(false)
             }
         }
+        .overlay(alignment: .bottom) {
+            if let undo = routes.undo {
+                HStack(spacing: 4) {
+                    Text(undo.label).font(.subheadline.weight(.medium))
+                    Button { routes.undoTrash(undo.id) } label: {
+                        Text("Undo").font(.subheadline.weight(.semibold)).padding(.horizontal, 12)
+                            .fixedSize().frame(minHeight: 44).contentShape(Rectangle())
+                    }.accessibilityIdentifier("library.undo")
+                }
+                .padding(.leading, 18).padding(.trailing, 6)
+                .background(.regularMaterial, in: Capsule())
+                .shadow(color: .black.opacity(0.14), radius: 8, y: 2)
+                .padding(.horizontal, 12).padding(.bottom, 58)
+            }
+        }
+        .disabled(store.batchActivity != nil)
+        .overlay {
+            if let activity = store.batchActivity {
+                ProgressView(activity)
+                    .padding(20).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
+                    .accessibilityAddTraits(.isModal)
+            }
+        }
         .sheet(item: $sheet, onDismiss: finishSheet) { item in sheetContent(item).environmentObject(covers) }
-        .alert(quickChecklist ? "New checklist" : "New note",
-               isPresented:Binding(get:{ pendingQuickNote != nil },set:{ if !$0 { pendingQuickNote = nil } }),
-               presenting:pendingQuickNote) { target in
-            Button("Create") { newNote(checklist:quickChecklist,quickDestination:target) }
-            Button("Cancel",role:.cancel) {}
-        } message: { target in Text("Save in " + target.title + "?") }
         .alert("Save capture?", isPresented:$confirmCapture) {
             Button("Save to " + (pendingDestination?.title ?? "Inbox")) { finishImport() }
             Button("Cancel",role:.cancel) { discardCapture() }
@@ -225,7 +271,8 @@ struct LibraryView: View {
                 run {
                     guard selection.space == space else { throw LibraryError.trashChanged }
                     try store.emptyTrash(selection)
-                    selectedID = nil
+                    routes.restored(Array(selection.notes.keys))
+                    leaveAffectedNote(in: selection.notes.keys)
                 }
             }
             Button("Cancel", role: .cancel) {}
@@ -235,20 +282,32 @@ struct LibraryView: View {
             Text("Permanently delete \(notes) \(notes == 1 ? "note" : "notes") and \(books) \(books == 1 ? "notebook" : "notebooks") from Trash in \(spaceTitle)? This cannot be undone. Deletions will sync to other devices and affect shared notebooks.")
         }
         .alert("Move to Trash?", isPresented: Binding(get: { trashRequest != nil }, set: { if !$0 { trashRequest = nil } }), presenting: trashRequest) { item in
-            Button("Move to Trash", role: .destructive) {
-                run {
-                    switch item {
-                    case .book(let id): try store.trashNotebook(id: id); choose(.all)
-                    case .note(let id): try store.trashNote(id: id); leaveNote(id)
+            if case .notes(let ids, let bookID?) = item, let id = ids.first {
+                Button("Remove from This Notebook") {
+                    run {
+                        guard scope == .notebook(bookID), store.note(id:id)?.notebookIDs.contains(bookID) == true
+                        else { throw LibraryError.unavailable }
+                        try store.setMembership(noteID:id, notebookID:bookID, included:false)
+                        picked = nil
+                        leaveNote(id)
+                        routes.announce("Removed from this notebook")
                     }
+                }
+            }
+            Button("Move to Trash", role: .destructive) {
+                switch item {
+                case .book(let id): run { try store.trashNotebook(id: id); choose(.all) }
+                case .notes(let ids, _): moveToTrash(ids)
                 }
             }
             Button("Cancel", role: .cancel) {}
         } message: { item in
             if case .book(let id) = item, let book = library.byID[id] {
                 Text("“\(book.title)”, its notes, and its subnotebooks will move to Trash. You can restore them together.")
-            } else {
-                Text("You can restore this note from Trash.")
+            } else if case .notes(let ids, _) = item {
+                Text(ids.count == 1
+                     ? "Moving this note to Trash removes it from every notebook. You can restore it from Trash in any of its spaces."
+                     : "Moving these \(ids.count) notes to Trash removes them from every notebook. Restore each note from Trash in any of its spaces.")
             }
         }
         .alert("Lots of Notes", isPresented: Binding(get: { problem != nil }, set: { if !$0 { problem = nil } })) {
@@ -262,6 +321,11 @@ struct LibraryView: View {
         }
         .onChange(of: store.spaces.map(\.id)) { _, available in
             if !available.isEmpty && !available.contains(space) { chooseSpace("personal") }
+        }
+        .onChange(of: space) { _, _ in
+            closeNotebookFilter()
+            if let id = notebookRevealID, !library.books.contains(where: { $0.id == id }) { notebookRevealID = nil }
+            if let note = revealedNote, !library.books.contains(where: { $0.id == note.notebookID }) { revealedNote = nil }
         }
         .onChange(of: path) { _, pages in
             guard compact else { return }
@@ -298,9 +362,11 @@ struct LibraryView: View {
             refreshPins()
             if phase == .background {
                 resetSearch(); parentPage = nil; recentDestinations.removeAll()
+                resetNotebookLocation()
                 reviewDeletionAfterDismiss = nil
                 sheet = nil; trashRequest = nil; pendingPurge = nil; problem = nil
-                confirmCapture = false; pendingQuickNote = nil; discardCapture()
+                confirmCapture = false; discardCapture()
+                routes.dismissNotice(); picked = nil
             }
         }
     }
@@ -326,10 +392,16 @@ struct LibraryView: View {
     @ViewBuilder func editor(_ id: String, _ library: LibraryCatalog) -> some View {
         if let note = store.note(id: id), privacy.allows(noteID: id, notebookID: note.notebookID),
            (note.deletedAt > 0) == (scope == .trash) {
-            NoteEditorView(noteID: id) { current in
+            NoteEditorView(noteID: id, matches: LibraryQuery(query).words,
+                           startsTyping: startsTyping?.id == id ? startsTyping?.focus : nil, closed: editorClosed) { current in
                 organizeNoteActions(current, library)
             }
             .id(id)
+            .onAppear {
+                // The first writer owns the initial focus request. A split
+                // view remount must restore the caret, even before Back.
+                if startsTyping?.id == id { startsTyping = nil }
+            }
         } else { unavailableNote }
     }
 
@@ -350,14 +422,135 @@ struct LibraryView: View {
         }.font(.footnote).padding(.horizontal).frame(minHeight:44).background(.bar)
     }
 
+    /// The editor has saved its last keystrokes by now, so an empty note really is empty.
+    private func editorClosed(_ id: String) {
+        if compact ? path.last == .note(id) : selectedID == id { return }
+        // Also clear an abandoned request if the editor closed before appearing.
+        if startsTyping?.id == id { startsTyping = nil }
+        _ = try? store.discardUntouched(id: id)
+    }
+
+    func trash(_ notes: [LibraryNote]) {
+        guard !notes.isEmpty else { return }
+        let ids = notes.map(\.id)
+        if notes.contains(where: { !$0.notebookIDs.isEmpty }) {
+            var secondary: String?
+            if notes.count == 1, case .notebook(let id) = scope, notes[0].notebookIDs.contains(id) {
+                secondary = id
+            }
+            trashRequest = .notes(ids, secondary: secondary)
+        } else {
+            moveToTrash(ids)
+        }
+    }
+
+    // A sync already in flight owns the write queue between network
+    // callbacks. Serialize with that pass, otherwise let SQLite work off-main.
+    func applyTrash(_ action: LibraryStore.TrashAction, completed: @escaping ([String:Int64]) -> Void) {
+        Task { @MainActor in
+            guard !privacy.appLocked else { return }
+            do {
+                if case .move(let ids) = action {
+                    try await MobileWriter.flushBeforeTrash(Set(ids), in: store)
+                }
+                guard !privacy.appLocked else { return }
+                let versions = try await store.applyTrashAction(action, background: !sync.isSyncing)
+                if !privacy.appLocked { completed(versions) }
+            } catch { problem = error.localizedDescription }
+        }
+    }
+
+    private func moveToTrash(_ ids: [String]) {
+        applyTrash(.move(ids)) { deleted in
+            picked = nil
+            leaveAffectedNote(in: ids)
+            routes.offerTrashUndo(ids) { remaining in
+                applyTrash(.undo(deleted.filter { remaining.contains($0.key) })) { _ in
+                    if scope == .trash {
+                        picked?.subtract(remaining)
+                        leaveAffectedNote(in: remaining)
+                    }
+                }
+            }
+        }
+    }
+
+    /// Leave a removed row without disturbing another open note, including
+    /// a note from another space that survived Empty Trash.
+    func leaveAffectedNote(in ids: some Collection<String>) {
+        if let id = selectedID, ids.contains(id) { leaveNote(id) }
+        if compact, case .note(let id) = path.last, ids.contains(id) { leaveNote(id) }
+    }
+
+    /// Library has no list of its own, so both actions begin in All Notes.
+    func searchEverything() { choose(.all); isSearching = true }
+
     private func resetSearch() {
+        picked = nil
         beforeSearch = nil; query = ""; isSearching = false
         scrollTarget = nil; taskReturn = nil; visibleRows.ids.removeAll()
     }
 
-    func choose(_ filter: LibraryScope) {
+    func closeNotebookFilter() {
+        notebookFilter = ""
+        filteringNotebooks = false
+        notebookFilterFocused = false
+    }
+
+    private func resetNotebookLocation() {
+        closeNotebookFilter()
+        notebookRevealID = nil
+        revealedNote = nil
+    }
+
+    // Keep the collection and note search intact. The tree can show where the
+    // note lives without making that notebook the current collection.
+    func isRevealedNotebook(_ id: String) -> Bool {
+        guard let location = revealedNote, location.notebookID == id,
+              selectedID == location.id || (compact && path.isEmpty),
+              let note = store.note(id: location.id), note.deletedAt == 0 else { return false }
+        return note.notebookID == id || note.notebookIDs.contains(id)
+    }
+
+    private func revealNotebook(_ id: String, in library: LibraryCatalog) {
+        guard !privacy.appLocked, library.books.contains(where: { $0.id == id }),
+              store.canRead(notebookID: id) else { return }
+        showBooks = true
+        // Filtering expands matching paths temporarily. Keep that filter and
+        // the user's saved disclosure choices when the target already matches.
+        let filtered = !notebookFilter.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        if !filtered || !library.rows(collapsed: collapsedBooks, query: notebookFilter).contains(where: { $0.book.id == id }) {
+            if filtered { closeNotebookFilter() }
+            let parents = library.ancestorIDs(of: id)
+            if !collapsedBooks.isDisjoint(with: parents) { collapsedBooks.subtract(parents) }
+        }
+        notebookRevealID = id
+    }
+
+    private func locateCollection(_ filter: LibraryScope, fromTree: Bool = false) {
+        notebookRevealID = nil
+        revealedNote = nil
+        if !fromTree, case .notebook(let id) = filter { revealNotebook(id, in: catalog) }
+    }
+
+    private func locateNote(_ id: String, in filter: LibraryScope) {
+        // An ordinary notebook was already located on entry. Don't reopen
+        // branches the user closes while reading other notes in it.
+        if case .notebook = filter, query.isEmpty { return }
+        let library = catalog
+        guard let bookID = library.revealTarget(noteID: id, scope: filter) else {
+            revealedNote = nil
+            notebookRevealID = nil
+            return
+        }
+        if revealedNote?.notebookID != bookID { revealNotebook(bookID, in: library) }
+        revealedNote = (id, bookID)
+    }
+
+    func choose(_ filter: LibraryScope, fromTree: Bool = false) {
         parentPage = nil
         scope = filter; resetSearch(); selectedID = nil
+        locateCollection(filter, fromTree: fromTree)
         reading = !compact
         if compact { path = [.collection(filter)] }
     }
@@ -380,6 +573,7 @@ struct LibraryView: View {
               current != target, (current == .quick || current.isShelf) else { choose(target); return }
         parentPage = returnPoint()
         scope = target; resetSearch(); selectedID = nil
+        locateCollection(target)
         path.append(.collection(target))
     }
 
@@ -394,6 +588,7 @@ struct LibraryView: View {
     }
 
     func setSearch(_ text: String) {
+        picked = nil
         if text.isEmpty {
             if let previous = beforeSearch, previous.filter == scope {
                 let rows = catalog.notes(scope,query:"",preferences:store.preferences)
@@ -418,11 +613,12 @@ struct LibraryView: View {
         })
     }
 
-    func chooseSpace(_ id: String) { space = id; collapsedBooks = []; choose(.all) }
+    func chooseSpace(_ id: String) { space = id; choose(.all) }
     func show(_ note: LibraryNote, scope target: LibraryScope? = nil) {
         guard privacy.allows(noteID: note.id, notebookID: note.notebookID) else { return }
         if let target { choose(target) }
         reading = true; selectedID = note.id
+        locateNote(note.id, in: target ?? scope)
         if compact {
             if case .note = path.last { path.removeLast() }
             if path.isEmpty { path.append(.collection(scope)) }
@@ -477,10 +673,14 @@ struct LibraryView: View {
             else { book = try store.createNotebook(title: "Inbox", parentID: nil, spaceID: space == "personal" ? nil : space) }
             let body = checklist ? #"<ul class="joplin-checklist"><li><input type="checkbox"> </li></ul>"# : ""
             let created = try store.createNote(notebookID: book.id, title: "", body: body)
+            startsTyping = (created.id, checklist ? .checklist : .title)
+            if quick { routes.announce("New note in " + book.title) }
             if !quick, case .tag(let id) = scope, let title = catalog.tagNames[id] {
                 try store.setTags(noteID: created.id, titles: [title])
+                store.trackDraft(id: created.id)
                 show(created, scope: .tag(id))
             } else {
+                store.trackDraft(id: created.id)
                 let destination: LibraryScope = scope == .all ? .all : (scope == .tasks && checklist ? .tasks : .notebook(book.id))
                 show(created, scope: destination)
             }
@@ -562,18 +762,17 @@ struct LibraryView: View {
         }
     }
 
-    private func promptNewCapture(checklist:Bool) {
-        run {
-            quickChecklist = checklist
-            pendingQuickNote = try captureChoice(quick:true)
-        }
+    // Widgets and shortcuts go straight to the page. An unused note is discarded
+    // afterwards, and the note can be moved like any other.
+    private func startCapture(checklist:Bool) {
+        run { newNote(checklist:checklist, quickDestination:try captureChoice(quick:true)) }
     }
     func handle(_ url: URL) async {
         guard !privacy.appLocked, routes.pending == url else { return }
         if let route = CaptureRoute(url: url) {
             switch route {
-            case .newNote: promptNewCapture(checklist:false)
-            case .checklist: promptNewCapture(checklist:true)
+            case .newNote: startCapture(checklist:false)
+            case .checklist: startCapture(checklist:true)
             case .scan: beginCapture(.scan,quick:true)
             case .drawing: beginCapture(.drawing,quick:true)
             case .camera: beginCapture(.camera,quick:true)
@@ -583,7 +782,7 @@ struct LibraryView: View {
             case .allNotes: choose(.all)
             case .search: choose(.all); isSearching = true
             }
-        } else if url.host == "new" { promptNewCapture(checklist:false) }
+        } else if url.host == "new" { startCapture(checklist:false) }
         else if let link = LibraryAppLink(url: url) {
             await open(link, request: url)
         }
@@ -602,14 +801,11 @@ struct LibraryView: View {
         sheet = nil
         trashRequest = nil
         problem = nil
-        if space != target.space {
-            space = target.space
-            collapsedBooks = []
-        }
+        space = target.space
         if let note = target.note {
             show(note, scope: target.scope)
         } else {
-            if !compact { visibility = .all }
+            if !compact, visibility == .detailOnly { visibility = .doubleColumn }
             choose(target.scope)
         }
     }

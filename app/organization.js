@@ -10,6 +10,8 @@
   const memberKey = /^member\.([0-9a-f]{32})\.([0-9a-f]{32})$/;
   const titleOf = value => typeof value === 'string' ? value.trim() : '';
   const byTitle = (a, b) => a.title.localeCompare(b.title) || a.id.localeCompare(b.id);
+  const notebookTitles = new Intl.Collator(undefined, {numeric:true});
+  const byNotebookName = (a,b) => notebookTitles.compare(a.title,b.title) || a.id.localeCompare(b.id);
   function fields(item) {
     if (!item?.user_data) return null;
     try {
@@ -25,6 +27,7 @@
       title: f.title,
       parentId: f.parent_id || '',
       shareId: f.share_id || '',
+      shared: Boolean(f.is_shared),
       organization: fields(f)
     };
   }
@@ -40,6 +43,12 @@
   }
   function isCatalog(book) {
     return book.organization?.catalog?.v === 1 && !book.parentId && !book.shareId && !book.shared;
+  }
+  const treeKey = (space, parent) => 'tree.' + space + '.' + (parent || 'root');
+  function treeOrder(entries, space, parent) {
+    const entry = entries.get(treeKey(space,parent));
+    if (entry?.d || typeof entry?.v !== 'string') return [];
+    return [...new Set(entry.v.split(',').filter(Boolean))];
   }
   function index({notebooks: all = [], notes = []} = {}) {
     const catalogs = all.filter(isCatalog);
@@ -153,6 +162,11 @@
       notebookIds,
       noteScope,
       scope,
+      treeSiblings(space, parent, items, manual = true) {
+        if (!manual) return items.slice().sort(byNotebookName);
+        const rank = new Map(treeOrder(entries,space,parent).map((id,i) => [id,i]));
+        return items.slice().sort((a,b) => (rank.get(a.id) ?? Infinity) - (rank.get(b.id) ?? Infinity) || byNotebookName(a,b));
+      },
       directSpace: id => places.get(id) || null,
       notebooksIn: id => notebooks.filter(b => spaceId(b.id) === id),
       noteInSpace: (n, id) => notebookIds(n).some(book => spaceId(book) === id)
@@ -199,7 +213,7 @@
           if (value === undefined ? !previous || previous.d :
                                     previous && !previous.d && previous.v === value)
             return;
-          if (records.some(b => isCatalog(b) && !access(b.id)) && !writableCatalog) {
+          if ((!writableCatalog || key.startsWith('tree.')) && records.some(b => isCatalog(b) && !access(b.id))) {
             throw new Error('Unlock the organization notebook before making changes.');
           }
           if (owned.length && !writableCatalog) throw new Error('The organization notebook is read-only.');
@@ -288,6 +302,36 @@
           getBook(id);
           if (space !== null) requireSpace(listing, space);
           await set('place.' + id, space ?? undefined);
+        });
+      },
+      reorderNotebooks(space, parent, previous, ordered) {
+        previous = previous.slice();
+        ordered = ordered.slice();
+        return write(async ({listing, getBook, set}) => {
+          requireSpace(listing,space);
+          if (parent !== '') getBook(parent);
+          const templates = new Set(await window.LotsTemplates?.folderIds?.());
+          const books = listing.notebooksIn(space).filter(b => !templates.has(b.id));
+          const ids = new Set(books.map(b => b.id));
+          // A subnotebook assigned to a different space than its parent is
+          // displayed at the root of its own space.
+          const siblings = books.filter(b => (ids.has(b.parentId) ? b.parentId : '') === parent);
+          const current = listing.treeSiblings(space,parent,siblings).map(b => b.id);
+          const visible = new Set(current);
+          if ((parent && !ids.has(parent)) || current.length !== previous.length ||
+              current.some((id,i) => id !== previous[i] || listing.scope(id) === null) ||
+              ordered.length !== current.length || new Set(ordered).size !== current.length ||
+              ordered.some(id => !visible.has(id))) {
+            throw Error('The notebook list changed. Review the latest order and try again.');
+          }
+          if (current.every((id,i) => ordered[i] === id)) return;
+          // Replace only visible positions. A locked, hidden or temporarily
+          // unavailable sibling keeps its slot until it reappears.
+          const saved = treeOrder(listing.entries,space,parent).filter(id => itemId.test(id));
+          const slots = new Set([...saved,...current]);
+          let index = 0;
+          const merged = [...slots].map(id => visible.has(id) ? ordered[index++] : id);
+          await set(treeKey(space,parent),merged.join(','));
         });
       },
       setMembership(noteId, notebookId, enabled) {

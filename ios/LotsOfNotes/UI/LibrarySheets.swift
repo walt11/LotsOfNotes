@@ -65,7 +65,8 @@ extension LibraryView {
             if parent == nil || data.byID[parent ?? ""]?.readOnly == false {
                 MobileNameForm(title: parent == nil ? "New notebook" : "New subnotebook", field: "Notebook name") { title in
                     let created = try store.createNotebook(title: title, parentID: parent, spaceID: parent == nil && space != "personal" ? space : nil)
-                    collapsedBooks.remove(parent ?? ""); showBooks = true; choose(.notebook(created.id))
+                    closeNotebookFilter()
+                    choose(.notebook(created.id))
                 }
             } else { unavailable }
         case .renameBook(let id):
@@ -110,6 +111,25 @@ extension LibraryView {
                     space = data.byID[target]?.spaceID ?? "personal"; show(placed, scope: .notebook(target))
                 }
             } else { unavailable }
+        case .moveNotes(let ids):
+            let chosen = ids.compactMap { store.note(id: $0) }
+            let books = Set(chosen.map(\.notebookID))
+            if let first = chosen.first, chosen.count == ids.count {
+                MobileChoiceSheet(title:ids.count == 1 ? "Move note to" : "Move \(ids.count) notes to",
+                    options:bookOptions(data,selected:books.count == 1 ? first.notebookID : nil,share:first.shareID),
+                    recent:recentDestinations) { target in
+                    try store.moveNotes(ids: ids, to: target)
+                    rememberDestination(target)
+                    picked = nil
+                    routes.announce("Moved to " + (data.byID[target]?.title ?? "notebook"))
+                }
+            } else { unavailable }
+        case .tagNotes(let ids):
+            MobileTagForm(title: ids.count == 1 ? "Add tags" : "Tag \(ids.count) notes", selected: [:], available: data.tags.map(\.title)) { titles, _ in
+                try store.addTags(noteIDs: ids, titles: titles)
+                picked = nil
+                if !titles.isEmpty { routes.announce("Tags added") }
+            }
         case .memberships(let id):
             if let note = store.note(id: id), privacy.allows(noteID: id, notebookID: note.notebookID), !note.readOnly {
                 let options = bookOptions(data,selected:note.notebookID,share:note.shareID,memberships:note.notebookIDs)
@@ -345,8 +365,9 @@ private struct MobileTagForm: View {
     @State private var name = ""
     @State private var error: String?
     @State private var original: [String:String]
-    let available: [String], onSave: ([String], [String:String]) throws -> Void
-    init(selected: [String:String], available: [String], onSave: @escaping ([String], [String:String]) throws -> Void) {
+    let title: String, available: [String], onSave: ([String], [String:String]) throws -> Void
+    init(title: String = "Edit tags", selected: [String:String], available: [String], onSave: @escaping ([String], [String:String]) throws -> Void) {
+        self.title = title
         _original = State(initialValue: selected)
         _selected = State(initialValue: Set(selected.values)); self.available = available; self.onSave = onSave
     }
@@ -369,7 +390,7 @@ private struct MobileTagForm: View {
                     }
                 }
                 if let error { Text(error).foregroundStyle(.red) }
-            }.navigationTitle("Edit tags").navigationBarTitleDisplayMode(.inline)
+            }.navigationTitle(title).navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                     ToolbarItem(placement: .confirmationAction) {

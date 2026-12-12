@@ -9,6 +9,8 @@
   };
   const defaults = Object.freeze({lineLength:17, font:'system', size:16, leading:1.5, paragraph:0.55,
     appearance:'light', theme:'blue', showTutorials:false});
+  // New libraries and Restore defaults use a 720 px column. Saved widths are kept.
+  const starting = () => ({...defaults, lineLength:6, autoWidth:false});
   const number = (value, min, max, fallback) =>
     Number.isFinite(value) && value >= min && value <= max ? value : fallback;
   function normalize(stored = {}) {
@@ -208,7 +210,7 @@
         if (event.target === overlay || button === done) close();
         else if (button?.hasAttribute('data-reset')) {
           const {appearance,theme,showTutorials} = normalize(get());
-          save({...defaults,autoWidth:true,appearance,theme,showTutorials}); apply(); paint();
+          save({...starting(),appearance,theme,showTutorials}); apply(); paint();
         } else if (button?.dataset.page) select(button.dataset.page);
         else if (button?.dataset.open) onAction(button.dataset.open);
       });
@@ -227,6 +229,6 @@
     apply();
     return {open, apply};
   }
-  window.LotsWritingSettings = {mount,applyAppearance};
+  window.LotsWritingSettings = {mount,applyAppearance,starting};
 })();
 

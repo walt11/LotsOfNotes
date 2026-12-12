@@ -30,7 +30,7 @@ struct WidgetPrivacySettings: View {
                         Picker("Single note", selection: choice) {
                             Text("Choose a note").tag("")
                             ForEach(candidates) { note in
-                                Text(note.title.isEmpty ? "Untitled" : note.title).tag(note.id)
+                                Text(MobileNoteText.title(note)).tag(note.id)
                             }
                         }.pickerStyle(.navigationLink)
                     }
