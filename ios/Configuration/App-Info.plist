@@ -20,6 +20,8 @@
 	<string>6.0</string>
 	<key>CFBundleDevelopmentRegion</key>
 	<string>en</string>
+	<key>ITSAppUsesNonExemptEncryption</key>
+	<false/>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>BGTaskSchedulerPermittedIdentifiers</key>

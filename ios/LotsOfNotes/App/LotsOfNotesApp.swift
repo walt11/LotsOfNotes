@@ -32,6 +32,16 @@ struct LotsOfNotesApp: App {
         return defaults
     }
 
+    /// Clears settings that name notebooks or notes from a removed library.
+    static func forgetLibraryChoices() {
+        let defaults = preferences
+        for key in defaults.dictionaryRepresentation().keys
+        where ["capture.shareBook", "capture.quickBook", "library.mobile.space", "widgets.selectedNote"].contains(key)
+            || key.hasPrefix("capture.space.") {
+            defaults.removeObject(forKey: key)
+        }
+    }
+
     var body: some Scene {
         WindowGroup {
             Group {
@@ -76,6 +86,32 @@ struct LotsOfNotesApp: App {
             openError = nil
         }
         catch { openError = error.localizedDescription }
+    }
+}
+
+/// Keeps the app running briefly after it leaves the screen, so an edit made
+/// just before switching away does not wait for the next launch.
+@MainActor
+enum BackgroundUpload {
+    private static var task = UIBackgroundTaskIdentifier.invalid
+
+    static func begin(_ sync: JoplinSync) {
+        guard task == .invalid, sync.isConnected else { return }
+        var work: Task<Void, Never>?
+        task = UIApplication.shared.beginBackgroundTask(withName: "Upload edits") {
+            // iOS ends the app if this time runs out. Queued edits stay saved.
+            MainActor.assumeIsolated { work?.cancel(); sync.cancelPass(); end() }
+        }
+        guard task != .invalid else { return }
+        work = Task { @MainActor in
+            await sync.uploadBeforeSuspension()
+            if !Task.isCancelled { end() }
+        }
+    }
+    private static func end() {
+        guard task != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(task)
+        task = .invalid
     }
 }
 
@@ -166,7 +202,8 @@ private struct NotesWorkspace: View {
             _sync = StateObject(wrappedValue: JoplinSync(store: store))
         } else {
             _sync = StateObject(wrappedValue: JoplinSync(store: store, defaults: LotsOfNotesApp.preferences, readCredentials: { nil },
-                writeCredentials: { _ in throw JoplinFault.message("Server access is disabled during UI testing.") }))
+                writeCredentials: { _ in throw JoplinFault.message("Server access is disabled during UI testing.") },
+                deleteCredentials: {}))
         }
         _privacy = StateObject(wrappedValue: MobilePrivacy(store: store, defaults: LotsOfNotesApp.preferences))
     }
@@ -196,7 +233,13 @@ private struct NotesWorkspace: View {
             }
         }
         .onChange(of: phase, initial: true) { _, next in
-            if next == .background { captureError = nil; sync.suspend(); privacy.relock(); AttachmentMaintenance.schedule(for: store) }
+            if next == .background {
+                captureError = nil
+                sync.suspend()
+                BackgroundUpload.begin(sync)
+                privacy.relock()
+                AttachmentMaintenance.schedule(for: store)
+            }
             if next == .active && !privacy.appLocked { sync.resume(); importInbox() }
         }
         .task(id: phase) {
@@ -207,7 +250,9 @@ private struct NotesWorkspace: View {
             }
         }
         .onChange(of: privacy.appLocked) { _, locked in
-            if locked { captureError = nil; sync.suspend(); sync.lockEncryption() }
+            // The encryption key stays in memory so queued edits can upload. App
+            // lock hides the library, whose notes are already readable on disk.
+            if locked { captureError = nil; sync.suspend() }
             else if phase == .active { sync.resume(); importInbox() }
         }
         .onChange(of: store.notes, initial: true) { _, _ in refreshWidgets() }

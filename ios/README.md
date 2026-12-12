@@ -65,7 +65,7 @@ The editor’s Find button searches the current note. Use the up and down arrows
 
 If a restored library does not match the saved Joplin account, the app pauses sync. Sign in again with the original account in Sync Settings. The app verifies uploads before clearing them from the queue when the server only supplies a date or a weak revision check.
 
-Open **Settings → Joplin Server** in the library sidebar. Enter the server’s HTTPS base address and the email and password for your Joplin account. Notes save locally as you type. While the app is open, it schedules sync after edits, checks when returning to the foreground, and checks every five minutes. Sync brings in attachment metadata. Opening a note downloads all its attached files, including filename-only links. Turn off **Settings → Attachments → Download when opening a note** to fetch files by tapping them. Synced copies become eligible for background cleanup after the selected retention period (seven days by default) without use. iOS chooses when to run background refresh. The app also checks while open. Opening the note again can download an offloaded file. Pending uploads and files in an open note stay on the device.
+Open **Settings → Joplin Server** in the library sidebar. Enter the server’s HTTPS base address and the email and password for your Joplin account. Notes save locally as you type. While the app is open, it schedules sync after edits, checks when returning to the foreground, and checks every five minutes. When you leave the app, it uses the short time iOS allows to upload waiting edits. Anything left uploads the next time you open it. Sync brings in attachment metadata. Opening a note downloads all its attached files, including filename-only links. Turn off **Settings → Attachments → Download when opening a note** to fetch files by tapping them. Synced copies become eligible for background cleanup after the selected retention period (seven days by default) without use. iOS chooses when to run background refresh. The app also checks while open. Opening the note again can download an offloaded file. Pending uploads and files in an open note stay on the device.
 
 The attachment display menu appears only after the file renders successfully. A file without a working preview appears as a filename link. Download and retry actions remain available when needed.
 
@@ -74,6 +74,12 @@ Tap below the last image, PDF, or filename to continue a note. With a hardware k
 For notebook sharing, open a notebook’s actions and choose **Share notebook**. The owner can invite or remove members. Accounts that support share permissions can choose edit or view access. Recipients find invitations under **Settings → Notebook invitations**.
 
 Personal accounts already using Joplin’s native encryption support master-password unlock for notes and attachments. Older encryption methods and encrypted notebook invitations require the official Joplin client. When another client edits a note concurrently, the app checks versions before uploading and preserves detected conflicts. The app uses a strong ETag or Last-Modified value when available. Otherwise it compares the item immediately before writing and checks the result before clearing the pending edit. This leaves a short window for simultaneous edits on servers without conditional writes. If a change remains pending, use **Settings → Sync and recovery → Retry sync**.
+
+If one item cannot sync, the rest continue. **Settings → Sync and recovery** lists the item and the reason under **Needs attention**. This includes damaged items on the server, which the app checks again at each sync.
+
+While your account uses encryption, shared notebooks are view-only in this app. Edit them in Joplin. The app never uploads unencrypted changes from an encrypted account. The encryption key stays in memory until you close the app or choose **Lock encryption keys**, so App Lock does not interrupt sync. Locking one note or notebook hides it without locking the rest of the app.
+
+To leave an account, open **Settings → Joplin Server**. **Sign out** keeps your notes on the device, and only the same account can reconnect to them. To use a different account, choose **Remove notes and sign out**. This deletes the notes, history and waiting changes on the device and leaves your server unchanged.
 
 ## Verification and coverage
 

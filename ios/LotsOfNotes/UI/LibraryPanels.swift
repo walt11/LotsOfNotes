@@ -456,7 +456,8 @@ extension LibraryView {
             if sync.isSyncing { return "Syncing…" }
             if sync.requiresEncryptionPassword { return "Unlock sync" }
             if sync.waitingForWifi { return "Waiting for Wi-Fi" }
-            if sync.lastError != nil || !sync.pausedItems.isEmpty { return store.waitingCount > 0 ? "Upload paused" : "Sync paused" }
+            if sync.lastError != nil { return store.waitingCount > 0 ? "Upload paused" : "Sync paused" }
+            if !sync.pausedItems.isEmpty { return "Needs attention" }
             if store.syncIssues > 0 { return "Review conflicts" }
             if sync.compatibilityNotice != nil { return "Review keys" }
             if let progress, !progress.complete { return "\(progress.ready)/\(progress.total) offline" }

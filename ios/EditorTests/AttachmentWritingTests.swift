@@ -288,6 +288,102 @@ final class AttachmentWritingTests: XCTestCase {
         XCTAssertEqual(store.note(id:original.id)?.body,original.body)
     }
 
+    func testTypingDuringARemoteUpdateIsKept() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString,isDirectory:true)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let suite = "late-edit-tests." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName:suite))
+        defer { defaults.removePersistentDomain(forName:suite) }
+        let store = try LibraryStore(directory:root)
+        let folder = try store.createNotebook(title:"Fieldwork")
+        let original = try store.createNote(notebookID:folder.id,title:"Site",body:"<p>Original body</p>")
+        for change in store.pendingSyncItems() { try store.acknowledgeSync(token:change.token) }
+        let writer = MobileWriter()
+        writer.store = store
+        let privacy = MobilePrivacy(store:store,defaults:defaults)
+        writer.privacy = privacy
+        let web = writer.makeWebView()
+        let window = WriterPage(scene:try await hostScene(),web:web)
+        defer { writer.detach(web); window.close() }
+        writer.update(note:original,settings:[:])
+        let deadline = Date().addingTimeInterval(10)
+        while Date() < deadline {
+            if (try? await web.evaluateJavaScript("document.querySelector('.lon-rich')?.textContent")) as? String == "Original body" { break }
+            try await Task.sleep(nanoseconds:20_000_000)
+        }
+        // These messages left the page before it was told to reopen the note.
+        func send(_ text: String, revision: Int, generation: String) async throws {
+            _ = try await web.callAsyncJavaScript("""
+                await window.webkit.messageHandlers.lotsWriter.postMessage({name:'change',noteID:id,generation,
+                    payload:{id,title:'Site',body:text,markupLanguage:2,revision}});
+                """,arguments:["id":original.id,"text":text,"generation":generation,"revision":revision],in:nil,contentWorld:.page)
+        }
+        let typed = writer.session
+        XCTAssertFalse(typed.isEmpty)
+        var remote = try XCTUnwrap(store.data.items[original.id])
+        remote.body = "<p>From another device</p>"
+        remote.fields["updated_time"] = String(original.updatedAt + 1000)
+        try store.applyRemote(remote)
+        writer.update(note:store.note(id:original.id),settings:[:])
+        XCTAssertNotEqual(writer.session,typed)
+        try await send("<p>Original body</p>",revision:1000,generation:typed)
+        XCTAssertEqual(store.syncIssues,0,"An unchanged snapshot needs no copy")
+        try await send("<p>Original body a</p>",revision:1001,generation:typed)
+        try await send("<p>Original body ab</p>",revision:1002,generation:typed)
+        let copies = store.notes.filter(\.isConflict)
+        XCTAssertEqual(copies.map(\.body),["<p>Original body ab</p>"])
+        XCTAssertEqual(store.note(id:original.id)?.body,"<p>From another device</p>")
+        XCTAssertNotNil(writer.issue)
+        let refused: Void? = try? await send("<p>Forged</p>",revision:1003,generation:"unknown")
+        XCTAssertNil(refused)
+        XCTAssertEqual(store.notes.filter(\.isConflict).count,1)
+
+        // Switching notes does not conflict, so late typing lands in the note.
+        let current = try XCTUnwrap(store.note(id:original.id))
+        let next = try store.createNote(notebookID:folder.id,title:"Next",body:"<p>Next</p>")
+        let leaving = writer.session
+        writer.update(note:next,settings:[:])
+        try await send(current.body + "<p>more</p>",revision:2000,generation:leaving)
+        XCTAssertEqual(store.note(id:original.id)?.body,current.body + "<p>more</p>")
+        XCTAssertEqual(store.note(id:next.id)?.body,"<p>Next</p>")
+        XCTAssertEqual(store.syncIssues,1)
+    }
+
+    func testLockingOneNoteLeavesTheAppOpen() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString,isDirectory:true)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let suite = "lock-tests." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName:suite))
+        defer { defaults.removePersistentDomain(forName:suite) }
+        let store = try LibraryStore(directory:root)
+        let folder = try store.createNotebook(title:"Fieldwork")
+        let secret = try store.createNote(notebookID:folder.id,title:"Secret",body:"x")
+        let plain = try store.createNote(notebookID:folder.id,title:"Plain",body:"y")
+        var prompts = 0
+        let privacy = MobilePrivacy(store:store,defaults:defaults) { _ in prompts += 1; return true }
+        await privacy.setAppLock(true)
+        XCTAssertFalse(privacy.appLocked)
+        await privacy.setLocked(noteID:secret.id,locked:true)
+        XCTAssertEqual(prompts,1)
+        XCTAssertFalse(privacy.appLocked,"Locking one note locked the whole app")
+        XCTAssertFalse(store.canRead(noteID:secret.id))
+        XCTAssertTrue(store.canRead(noteID:plain.id))
+        let opened = await privacy.unlock()
+        XCTAssertTrue(opened)
+        XCTAssertEqual(prompts,2,"A protected note must ask again")
+        XCTAssertTrue(store.canRead(noteID:secret.id))
+        await privacy.setLocked(notebookID:folder.id,locked:true)
+        XCTAssertFalse(privacy.appLocked)
+        XCTAssertFalse(store.canRead(notebookID:folder.id))
+        privacy.relock()
+        XCTAssertTrue(privacy.appLocked)
+        XCTAssertFalse(store.canRead(noteID:plain.id))
+        let locked = MobilePrivacy(store:store,defaults:defaults) { _ in nil }
+        let refused = await locked.unlock()
+        XCTAssertFalse(refused)
+        XCTAssertTrue(locked.appLocked)
+    }
+
     func testInsertMenuCancellationAndLatePickerReply() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString,isDirectory:true)
         defer { try? FileManager.default.removeItem(at:root) }

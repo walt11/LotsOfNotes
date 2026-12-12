@@ -1,3 +1,4 @@
+import Combine
 import SwiftUI
 import PhotosUI
 import ImageIO
@@ -127,6 +128,21 @@ private enum CoverThumbnail {
 final class MobileBookCovers: ObservableObject {
     @Published private(set) var choices = UserDefaults.standard.dictionary(forKey: "mobile.bookCovers") as? [String: String] ?? [:]
     private let images = NSCache<NSString, UIImage>()
+    private static let erased = Notification.Name("MobileBookCovers.erased")
+    private var observer: AnyCancellable?
+    init() {
+        observer = NotificationCenter.default.publisher(for: Self.erased).sink { [weak self] _ in
+            self?.choices = [:]
+            self?.images.removeAllObjects()
+        }
+    }
+    static func eraseAll() {
+        UserDefaults.standard.removeObject(forKey: "mobile.bookCovers")
+        if let base = try? FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: false) {
+            try? FileManager.default.removeItem(at: base.appendingPathComponent("NotebookCovers", isDirectory: true))
+        }
+        NotificationCenter.default.post(name: erased, object: nil)
+    }
     static let colors = ["Coast", "Meadow", "Dusk", "Desert", "Orchard", "Glacier", "Rose", "Midnight"]
     private func url(_ id: String) throws -> URL {
         guard id.utf8.count == 32, id.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else { throw LibraryError.invalidID }

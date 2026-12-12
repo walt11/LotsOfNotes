@@ -114,6 +114,13 @@ extension JoplinSync {
             .first { !$0.isEmpty } ?? "Sender unavailable",
           status: status, access: NotebookAccess(row), encrypted: hasKey, shareID: shareID))
     }
+    // This app encrypts personal notes only, so it never uploads to a shared
+    // notebook while encryption is on. Show those notebooks as view-only rather
+    // than accepting edits that cannot be sent. Use the durable marker because
+    // invitations can refresh before this launch has read the server's settings.
+    if encryptionEnabled || store.syncCursor(for: "e2ee-enabled|" + session.account) == "1" {
+      permissions = permissions.mapValues { _ in false }
+    }
     // Missing grants stay absent. An accepted read-only grant remains visible.
     try store.applySharePermissions(
       permissions.filter { !encrypted.contains($0.key) }, owned: Set(owners.values))

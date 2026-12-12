@@ -22,6 +22,7 @@ import Foundation
       return store.waitingCount > 0 ? "Saved on this device · Upload paused" : "Sync paused"
     }
     if !isConnected { return "On this device only" }
+    if !pausedItems.isEmpty { return "Some items need attention" }
     if store.waitingCount > 0 { return "Saved on this device · Waiting to upload" }
     if store.syncIssues > 0 { return "Review conflicting copies" }
     return status
@@ -40,6 +41,7 @@ import Foundation
   let store: JoplinSyncStore
   let client: JoplinServer
   let writeCredentials: (JoplinCredentials) throws -> Void
+  private let deleteCredentials: () throws -> Void
   var credentials: JoplinCredentials?
   var writableShares: [String: Bool] = [:]
   @Published var ownedShares: [String: String] = [:]
@@ -59,13 +61,15 @@ import Foundation
     defaults: UserDefaults = .standard, pollInterval: Duration = .seconds(300),
     editDelay: Duration = .seconds(15),
     readCredentials: () -> JoplinCredentials? = JoplinKeychain.load,
-    writeCredentials: @escaping (JoplinCredentials) throws -> Void = JoplinKeychain.save
+    writeCredentials: @escaping (JoplinCredentials) throws -> Void = JoplinKeychain.save,
+    deleteCredentials: @escaping () throws -> Void = JoplinKeychain.delete
   ) {
     self.pollInterval = pollInterval
     self.editDelay = editDelay
     self.store = store
     self.client = client ?? JoplinServer(settings: defaults)
     self.writeCredentials = writeCredentials
+    self.deleteCredentials = deleteCredentials
     let bound = store.syncCursor(for: "mobile-account")
     let saved = readCredentials()
     if let saved, bound == saved.account {
@@ -80,7 +84,9 @@ import Foundation
       lastError = "Reconnect in Sync Settings using the Joplin account that owns this library."
     } else if saved != nil {
       // A Keychain item can survive app deletion. An unbound library stays
-      // offline until its owner explicitly signs in.
+      // offline until its owner explicitly signs in, which needs the password
+      // again, so the leftover session has no further use.
+      try? deleteCredentials()
       lastError = "This library has no linked account. Sign in again in Sync Settings to enable sync."
     }
   }
@@ -97,7 +103,7 @@ import Foundation
     if let existing = credentials,
       existing.base != address || existing.email.caseInsensitiveCompare(user) != .orderedSame
     {
-      throw JoplinFault.message("This library is already associated with another Joplin account.")
+      throw JoplinFault.message("This library is already associated with another Joplin account. To switch, remove its notes from this device in Sync Settings.")
     }
     let session = try await client.login(base: address, email: user, password: password)
     if let existing = credentials, existing.account != session.account {
@@ -172,6 +178,61 @@ import Foundation
       }
     }
   }
+  /// True while this library belongs to a Joplin account, signed in or not.
+  var hasLinkedAccount: Bool { store.syncCursor(for: "mobile-account") != nil }
+
+  /// Ends the session on this device. Keeping the library leaves it linked, so
+  /// only the same account can reconnect. Removing it allows any account.
+  func signOut(removingLibrary: Bool) async throws {
+    guard !connecting else { throw JoplinFault.message("Wait for the current sync to finish.") }
+    connecting = true
+    defer { connecting = false }
+    let wasForeground = foreground
+    suspend()
+    unlockAttempt = nil
+    // An unfinished pass could write this account's items into an empty library.
+    for transfer in transfers.values { transfer.cancel() }
+    checkingAccess?.cancel()
+    cancelPass()
+    await passFinished()
+    try deleteCredentials()
+    credentials = nil
+    personalKey = nil
+    isConnected = false
+    serverURL = ""
+    email = ""
+    encryptionEnabled = false
+    requiresEncryptionPassword = false
+    compatibilityNotice = nil
+    waitingForWifi = false
+    localWriteFailed = false
+    lastError = nil
+    lastSuccessfulSync = nil
+    pausedItems = [:]
+    invitations = []
+    sharePermissionOptions = nil
+    writableShares = [:]
+    ownedShares = [:]
+    encryptedShares = []
+    status = "Signed out"
+    if removingLibrary { try store.eraseLibrary() }
+    if wasForeground { resume() }
+  }
+
+  private func passFinished() async {
+    if let inFlight { _ = await inFlight.result }
+    // The caller that started the pass clears it on its next turn.
+    while isSyncing { await Task.yield() }
+  }
+  func cancelPass() { inFlight?.cancel() }
+  /// Sends queued edits in the short time iOS allows after leaving the app.
+  func uploadBeforeSuspension() async {
+    guard isConnected, !requiresEncryptionPassword else { return }
+    // A running pass may have read the queue before the last edit.
+    await passFinished()
+    guard !Task.isCancelled, !foreground, isConnected, store.waitingCount > 0 else { return }
+    _ = try? await sync()
+  }
   func suspend() {
     foreground = false
     timer?.cancel()
@@ -205,10 +266,16 @@ import Foundation
       lastError = nil
       if store.waitingCount > 0 || store.syncIssues > 0 {
         status = "\(store.waitingCount) pending · \(store.syncIssues) conflicts"
+      } else if !pausedItems.isEmpty {
+        status = "Some items need attention"
       } else {
         lastSuccessfulSync = Date()
         status = "Synced " + Date.now.formatted(date: .omitted, time: .shortened)
       }
+    } catch where task.isCancelled {
+      // The app stopped this pass itself. Queued edits are kept for the next one.
+      status = "Saved on this device"
+      throw CancellationError()
     } catch {
       status = error.localizedDescription
       lastError = status
@@ -227,15 +294,28 @@ import Foundation
     // Failures discovered during PUT have the same dependency rules as a
     // malformed name. Do not lose a tag or send a note without its new file.
     var blocked = [String:String]()
-    defer { pausedItems = blocked }
+    var notices = [String:String]()
+    for id in unreadableItems(session) {
+      notices[id] = "The server copy is damaged or cannot be read. Other items keep syncing. Check it in Joplin."
+    }
+    for id in store.heldSyncItemIDs() {
+      notices[id] = encryptionEnabled
+        ? "Shared notebooks are view-only while your account uses encryption. Copy your changes to a private note."
+        : "You no longer have permission to edit this shared item. Copy your changes to a private note."
+    }
+    defer { pausedItems = notices.merging(blocked) { $1 } }
+    let queued = Dictionary(queue.map { ($0.item.id, $0) }) { first, _ in first }
     func pause(_ id: String, _ reason: String) {
       blocked[id] = reason
       var work = [id]
       while let dependency = work.popLast() {
+        // Only an item missing from the server can leave others incomplete. If
+        // it is already there, edits to its children and links are independent.
+        guard let source = queued[dependency], source.baseUpdatedAt == 0 else { continue }
         for other in queue where blocked[other.item.id] == nil {
           let row = other.item
           let affected = ["parent_id","note_id","tag_id"].contains { row.fields[$0] == dependency }
-            || (row.type == 1 && row.body.localizedCaseInsensitiveContains(dependency))
+            || (source.item.type == 4 && row.type == 1 && row.body.localizedCaseInsensitiveContains(dependency))
           if affected {
             blocked[row.id] = "Waiting for a related item to sync."
             work.append(row.id)
@@ -358,8 +438,45 @@ import Foundation
     }
   }
 
+  private enum Fetched: Sendable {
+    case change(JoplinDeltaMutation), ignored, unreadable
+  }
+  private func fetchChange(_ id: String, deleted: Bool, _ session: JoplinCredentials) async throws
+    -> Fetched
+  {
+    if deleted { return .change(.remove(id)) }
+    do {
+      guard let item = try await remoteItem(id, session) else { return .change(.remove(id)) }
+      return JoplinWire.supported.contains(item.type) ? .change(.upsert(item)) : .ignored
+    } catch JoplinFault.item { return .unreadable }
+  }
+  // The delta cursor moves past an item that cannot be read. Remember its ID
+  // durably so it is fetched again after someone repairs it.
+  private func unreadableKey(_ session: JoplinCredentials) -> String { "unreadable|" + session.account }
+  private func unreadableItems(_ session: JoplinCredentials) -> Set<String> {
+    Set((store.syncCursor(for: unreadableKey(session)) ?? "").split(separator: ",").map(String.init))
+  }
+  private func saveUnreadable(_ ids: Set<String>, _ session: JoplinCredentials) throws {
+    guard ids != unreadableItems(session) else { return }
+    try store.setSyncCursor(
+      ids.isEmpty ? nil : ids.sorted().joined(separator: ","), for: unreadableKey(session))
+  }
+
   private func pull(_ session: JoplinCredentials) async throws {
     var cursor = store.syncCursor(for: session.account)
+    var unreadable = unreadableItems(session)
+    if cursor != nil {
+      for id in unreadable.shuffled().prefix(50) {
+        switch try await fetchChange(id, deleted: false, session) {
+        case .unreadable: continue
+        case .change(.upsert(let item)): try store.applyRemote(item)
+        // A deletion also arrives in the delta, which removes the local copy.
+        case .change(.remove), .ignored: break
+        }
+        unreadable.remove(id)
+        try saveUnreadable(unreadable, session)
+      }
+    }
     var seen = Set<String>()
     if let cursor { seen.insert(cursor) }
     var reset = false
@@ -397,22 +514,25 @@ import Foundation
       }
       var mutations = [JoplinDeltaMutation]()
       for start in stride(from: 0, to: work.count, by: 6) {
-        let fetched = try await withThrowingTaskGroup(of: (Int, JoplinDeltaMutation?).self) {
+        let fetched = try await withThrowingTaskGroup(of: (Int, Fetched).self) {
           group in
           for index in start..<min(start + 6, work.count) {
             let (id, deleted) = work[index]
-            group.addTask {
-              guard !deleted, let item = try await self.remoteItem(id, session) else {
-                return (index, .remove(id))
-              }
-              return (index, JoplinWire.supported.contains(item.type) ? .upsert(item) : nil)
-            }
+            group.addTask { (index, try await self.fetchChange(id, deleted: deleted, session)) }
           }
-          var chunk = [(Int, JoplinDeltaMutation?)]()
+          var chunk = [(Int, Fetched)]()
           for try await entry in group { chunk.append(entry) }
-          return chunk.sorted { $0.0 < $1.0 }.compactMap { $0.1 }
+          return chunk.sorted { $0.0 < $1.0 }
         }
-        mutations.append(contentsOf: fetched)
+        for (index, result) in fetched {
+          let id = work[index].0
+          unreadable.remove(id)
+          switch result {
+          case .change(let mutation): mutations.append(mutation)
+          case .unreadable: unreadable.insert(id)
+          case .ignored: break
+          }
+        }
       }
       for (id, _) in work { candidates.remove(id) }
       let final = !JoplinServer.flag(result["has_more"])
@@ -420,13 +540,15 @@ import Foundation
         // Old cursors can outlive removal events. Confirm each unmatched
         // acknowledged item against the server before reconciling its deletion.
         for id in candidates where JoplinWire.validID(id) {
-          if let item = try await remoteItem(id, session) {
-            mutations.append(.upsert(item))
-          } else {
-            mutations.append(.remove(id))
+          switch try await fetchChange(id, deleted: false, session) {
+          case .change(let mutation): mutations.append(mutation)
+          case .unreadable: unreadable.insert(id)
+          case .ignored: break
           }
         }
       }
+      // Record these before the cursor moves. A crash can only repeat a fetch.
+      try saveUnreadable(unreadable, session)
       // On interrupted rescan we replay from zero rather than losing the set
       // of local records whose remote existence is still unconfirmed.
       try store.applySyncPage(
@@ -462,11 +584,14 @@ import Foundation
         item.fields["is_read_only"] = "1"
         return (item, body.1)
       }
+      if encryptionEnabled && personalKey == nil {
+        throw JoplinFault.message("Unlock the encryption key to continue syncing.")
+      }
       guard let key = personalKey, encryptionEnabled, item.fields["encryption_applied"] == "1",
         item.fields["share_id", default: ""].isEmpty,
         let ciphertext = item.fields["encryption_cipher_text"]
       else {
-        throw JoplinFault.message(
+        throw JoplinFault.item(
           "This encrypted item needs a compatible Joplin key. Encrypted notebook shares are currently supported in Joplin itself."
         )
       }
@@ -476,9 +601,15 @@ import Foundation
         item.fields["is_read_only"] = "1"
         return (item, body.1)
       }
-      let inner = try await Task.detached {
-        try JoplinWire.parse(Data(key.decryptString(ciphertext).utf8), expectedID: id)
-      }.value
+      let inner: JoplinSyncItem
+      do {
+        inner = try await Task.detached {
+          try JoplinWire.parse(Data(key.decryptString(ciphertext).utf8), expectedID: id)
+        }.value
+      } catch let failure as JoplinE2EE.Failure {
+        // The unlocked keys already match the server. This failure is the item's.
+        throw JoplinFault.item(failure.localizedDescription)
+      }
       guard self.personalKey != nil else {
         throw JoplinFault.message("Unlock the encryption key to continue syncing.")
       }
@@ -486,7 +617,7 @@ import Foundation
         inner.fields["encryption_applied"] != "1",
         inner.fields["encryption_cipher_text", default: ""].isEmpty
       else {
-        throw JoplinFault.message("An encrypted item does not match its outer metadata.")
+        throw JoplinFault.item("An encrypted item does not match its outer metadata.")
       }
       let isLocked = item.fields["is_locked"] == "1" || inner.fields["is_locked"] == "1"
       let authoritativeTimestamp = item.fields["updated_time"]
@@ -588,7 +719,7 @@ import Foundation
   private func push(_ change: LibrarySyncChange, _ session: JoplinCredentials) async throws {
     let item = change.item
     guard JoplinWire.validID(item.id), JoplinWire.supported.contains(item.type) else {
-      throw JoplinFault.message("The outbox contains an invalid item.")
+      throw JoplinFault.item("The outbox contains an invalid item.")
     }
     let share = item.fields["share_id"] ?? ""
     guard item.fields["encryption_applied"] != "1",
@@ -598,7 +729,7 @@ import Foundation
       item.fields["is_read_only"] != "1",
       share.isEmpty || (writableShares[share] == true && !encryptedShares.contains(share))
     else {
-      throw JoplinFault.message("A protected or read-only item cannot be uploaded.")
+      throw JoplinFault.item("A protected or read-only item cannot be uploaded.")
     }
     try await checkTarget(session)
     let versioned = try await versionedItem(item.id, session)
@@ -610,7 +741,7 @@ import Foundation
           || (writableShares[destinationShare] == true
             && !encryptedShares.contains(destinationShare))
       else {
-        throw JoplinFault.message("Permission to change this shared item is unavailable.")
+        throw JoplinFault.item("Permission to change this shared item is unavailable.")
       }
       if item.type == 4 && !change.deleted &&
           (remote.fields["blob_updated_time"] != item.fields["blob_updated_time"] ||
@@ -628,7 +759,7 @@ import Foundation
         return
       }
       if (Int64(remote.fields["updated_time"] ?? "") ?? 0) < change.baseUpdatedAt {
-        throw JoplinFault.message("Server version moved backwards. Upload paused to preserve both versions. Check the server restore before retrying.")
+        throw JoplinFault.item("Server version moved backwards. Upload paused to preserve both versions. Check the server restore before retrying.")
       }
       if Int64(remote.fields["updated_time"] ?? "") != change.baseUpdatedAt
         || change.baseUpdatedAt == 0
@@ -662,7 +793,7 @@ import Foundation
             "DELETE", path: stem, session: session, data: nil, previous: versioned?.1)
           if verify, let remaining = try await remoteItem(item.id, session) {
             if remaining != remote { try store.applyConcurrentRemote(remaining) }
-            throw JoplinFault.message("The server did not confirm the deletion. Check Sync and recovery.")
+            throw JoplinFault.item("The server did not confirm the deletion. Check Sync and recovery.")
           }
         }
       } else {
@@ -731,7 +862,7 @@ import Foundation
             if let confirmed, confirmed != remote {
               try store.applyConcurrentRemote(confirmed)
             }
-            throw JoplinFault.message("The server did not confirm this edit. Check Sync and recovery.")
+            throw JoplinFault.item("The server did not confirm this edit. Check Sync and recovery.")
           }
         }
       }
@@ -745,6 +876,9 @@ import Foundation
         try store.applyRemoteDeletion(id: item.id, type: item.type)
       }
       return
+    } catch JoplinFault.http(let code, _) where [400, 403, 422].contains(code) {
+      // The server can refuse one item and accept others, so keep going.
+      throw JoplinFault.item("Joplin Server rejected this item (HTTP \(code)). Check its notebook permissions.")
     }
     try store.acknowledgeSync(token: change.token)
   }

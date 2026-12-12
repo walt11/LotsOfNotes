@@ -11,26 +11,39 @@ final class MobilePrivacy: ObservableObject {
     private let defaults: UserDefaults
     private var context: LAContext?
     private var session: UInt = 0
+    /// Returns nil when this device has no passcode. Tests supply their own answer.
+    private let authenticate: (LAContext) async throws -> Bool?
     @Published private(set) var appLockEnabled: Bool
+    // Locking one note must not lock the whole app, so these are separate.
+    @Published private(set) var appUnlocked = false
     @Published private(set) var authenticated = false
     @Published private(set) var authenticating = false
     @Published private(set) var message = ""
 
-    init(store: LibraryStore, defaults: UserDefaults = .standard) {
+    init(store: LibraryStore, defaults: UserDefaults = .standard,
+         authenticate: @escaping (LAContext) async throws -> Bool? = MobilePrivacy.deviceOwner) {
         self.defaults = defaults
+        self.authenticate = authenticate
         self.store = store
         appLockEnabled = defaults.bool(forKey: "mobile.appLockEnabled")
         store.setUnlocked(false)
         store.setApplicationLocked(appLocked)
     }
 
-    var appLocked: Bool { appLockEnabled && !authenticated }
+    var appLocked: Bool { appLockEnabled && !appUnlocked }
     func isProtected(noteID: String) -> Bool { store.isProtected(noteID: noteID) }
     func isProtected(notebookID: String) -> Bool { store.isProtected(notebookID: notebookID) }
     func allows(noteID: String, notebookID: String) -> Bool {
         !appLocked && store.canRead(noteID: noteID) && store.canRead(notebookID: notebookID)
     }
     func allows(notebookID: String) -> Bool { !appLocked && store.canRead(notebookID: notebookID) }
+
+    private static func deviceOwner(_ context: LAContext) async throws -> Bool? {
+        var failure: NSError?
+        guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &failure) else { return nil }
+        return try await context.evaluatePolicy(.deviceOwnerAuthentication,
+                                                localizedReason: "Unlock your private notes in Lots of Notes.")
+    }
 
     @discardableResult
     func unlock() async -> Bool {
@@ -41,21 +54,19 @@ final class MobilePrivacy: ObservableObject {
         let generation = session
         let challenge = LAContext()
         context = challenge
-        var failure: NSError?
         defer {
             if generation == session {
                 context = nil
                 authenticating = false
             }
         }
-        guard challenge.canEvaluatePolicy(.deviceOwnerAuthentication, error: &failure) else {
-            message = "Set a device passcode in iOS Settings to use note locks."
-            return false
-        }
         do {
-            let approved = try await challenge.evaluatePolicy(.deviceOwnerAuthentication,
-                localizedReason: "Unlock your private notes in Lots of Notes.")
+            guard let approved = try await authenticate(challenge) else {
+                if generation == session { message = "Set a device passcode in iOS Settings to use note locks." }
+                return false
+            }
             guard approved, generation == session else { return false }
+            appUnlocked = true
             authenticated = true
             store.setApplicationLocked(false)
             store.setUnlocked(true)
@@ -67,6 +78,13 @@ final class MobilePrivacy: ObservableObject {
     }
 
     func relock() {
+        appUnlocked = false
+        hideProtectedNotes()
+        store.setApplicationLocked(appLocked)
+    }
+
+    /// Protected notes need authentication again. The rest of the app stays open.
+    private func hideProtectedNotes() {
         session &+= 1
         context?.invalidate()
         context = nil
@@ -74,7 +92,6 @@ final class MobilePrivacy: ObservableObject {
         authenticated = false
         message = ""
         store.setUnlocked(false)
-        store.setApplicationLocked(appLocked)
     }
 
     func setAppLock(_ enabled: Bool) async {
@@ -89,7 +106,7 @@ final class MobilePrivacy: ObservableObject {
         guard await unlock() else { return }
         do {
             try store.setLocked(noteID: noteID, locked: locked)
-            if locked { relock() }
+            if locked { hideProtectedNotes() }
         } catch { message = error.localizedDescription }
     }
 
@@ -97,7 +114,7 @@ final class MobilePrivacy: ObservableObject {
         guard await unlock() else { return }
         do {
             try store.setLocked(notebookID: notebookID, locked: locked)
-            if locked { relock() }
+            if locked { hideProtectedNotes() }
         } catch { message = error.localizedDescription }
     }
 }

@@ -139,6 +139,30 @@ import Foundation
     }
     if local { changeSequence &+= 1 }
   }
+  /// Returns this device to an empty, unlinked library. Display choices and the
+  /// IDs of shared items already imported are kept.
+  func eraseLibrary() throws {
+    try transaction(local: false) { state in
+      var settings = LibrarySettings()
+      settings.preferences.sort = state.settings.preferences.sort
+      settings.preferences.descending = state.settings.preferences.descending
+      settings.preferences.showPreview = state.settings.preferences.showPreview
+      settings.captures = state.settings.captures
+      state.items = [:]
+      state.pending = [:]
+      state.history = [:]
+      state.baseline = [:]
+      state.settings = settings
+    }
+    issued.removeAll()
+    picks.removeAll()
+    referenceCache.removeAll()
+    attachmentViewers.removeAll()
+    for file in try FileManager.default.contentsOfDirectory(
+      at: resourceDirectory, includingPropertiesForKeys: nil)
+    { try FileManager.default.removeItem(at: file) }
+    try database.compact()
+  }
   /// Keep the sent token until acknowledged. An edit arriving during an upload
   /// has a separate token and cannot be cleared by the earlier response.
   func enqueue(

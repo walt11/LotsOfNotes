@@ -101,6 +101,10 @@ struct MobileSettingsView: View {
 
 private struct ServerSettingsView: View {
     @EnvironmentObject private var sync: JoplinSync
+    @EnvironmentObject private var store: LibraryStore
+    @EnvironmentObject private var privacy: MobilePrivacy
+    @State private var confirmSignOut = false
+    @State private var confirmRemoval = false
     @State private var masterPassword = ""
     @State private var renewSession = false
     @State private var address = ""
@@ -121,6 +125,7 @@ private struct ServerSettingsView: View {
                         email = sync.email
                         renewSession = true
                     }
+                    Button("Sign out") { confirmSignOut = true }.disabled(working)
                 }
             }
             if !sync.isConnected || renewSession {
@@ -161,6 +166,13 @@ private struct ServerSettingsView: View {
                     }
                 }
             }
+            if sync.hasLinkedAccount {
+                Section {
+                    Button("Remove notes and sign out", role: .destructive) { confirmRemoval = true }.disabled(working)
+                } header: { Text("Switch accounts") } footer: {
+                    Text("The notes on this device belong to one Joplin account. Remove them before connecting a different one. Notes already on your server are not affected.")
+                }
+            }
             Section {
                 if sync.isConnected {
                     Button("Sync now", systemImage: "arrow.triangle.2.circlepath") { run { try await sync.sync() } }
@@ -178,6 +190,36 @@ private struct ServerSettingsView: View {
             }
         }
         .navigationTitle("Sync settings").navigationBarTitleDisplayMode(.inline)
+        .alert("Sign out?", isPresented: $confirmSignOut) {
+            Button("Sign out") { run { try await sync.signOut(removingLibrary: false); renewSession = false } }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Your notes stay on this device. " + (store.waitingCount > 0 ? waitingText + " until you sign in again. " : "") +
+                 "Only the same account can reconnect to them.")
+        }
+        .alert("Remove all notes from this device?", isPresented: $confirmRemoval) {
+            Button("Remove notes", role: .destructive) {
+                run {
+                    // Deleting protected notes needs the same approval as reading them.
+                    if privacy.appLockEnabled || store.hasProtectedItems {
+                        guard await privacy.unlock() else { throw JoplinFault.message("Authenticate to remove notes from this device.") }
+                    }
+                    try await sync.signOut(removingLibrary: true)
+                    MobileBookCovers.eraseAll()
+                    LotsOfNotesApp.forgetLibraryChoices()
+                    renewSession = false
+                }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text((store.waitingCount > 0 ? waitingText + " and will be lost. " : "") +
+                 (store.syncIssues > 0 ? "Local conflict copies will be lost. " : "") +
+                 "Note history and Markdown drafts exist only on this device and will also be deleted. This cannot be undone.")
+        }
+    }
+
+    private var waitingText: String {
+        store.waitingCount == 1 ? "1 change has not uploaded" : "\(store.waitingCount) changes have not uploaded"
     }
 
     private func run(_ operation: @escaping @MainActor () async throws -> Void) {
@@ -548,14 +590,19 @@ struct RecoveryPanel: View {
                 if !saved.isEmpty { Text(saved).foregroundStyle(.secondary) }
             }
             if !sync.pausedItems.isEmpty {
-                Section("Paused changes") {
+                Section("Needs attention") {
                     ForEach(sync.pausedItems.keys.sorted(),id:\.self) { id in
                         if let title = store.note(id:id)?.title ?? store.visibleNotebooks.first(where:{ $0.id == id })?.title {
                             VStack(alignment:.leading,spacing:4) {
                                 Text(title.isEmpty ? "Untitled" : title).font(.headline)
                                 Text(sync.pausedItems[id] ?? "Retry sync").font(.footnote).foregroundStyle(.secondary)
                             }
-                        } else { Text("An item needs attention. Check access and retry sync.").font(.footnote) }
+                        } else {
+                            VStack(alignment:.leading,spacing:4) {
+                                Text("Item " + id.prefix(8)).font(.headline)
+                                Text(sync.pausedItems[id] ?? "Check access and retry sync.").font(.footnote).foregroundStyle(.secondary)
+                            }
+                        }
                     }
                 }
             }

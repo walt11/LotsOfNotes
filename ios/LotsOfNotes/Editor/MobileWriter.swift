@@ -13,7 +13,7 @@ extension LibraryNote {
         if isConflict { return ("Conflict copy", "Review this copy in Settings → Sync and recovery.") }
         guard readOnly else { return nil }
         if !shareID.isEmpty {
-            return ("View only", "This shared note is read only. Ask the notebook owner about edit access.")
+            return ("View only", "Ask the notebook owner about edit access. Shared notebooks are also view-only here while your account uses encryption.")
         }
         return ("Read only", "This note or its notebook is read only. Check its access in Joplin and sync again.")
     }
@@ -97,7 +97,16 @@ final class MobileWriter: NSObject, ObservableObject, WKNavigationDelegate, WKSc
     }
     private static var lastCursor: Cursor?
     private var tracksPosition: Bool { UIDevice.current.userInterfaceIdiom == .pad }
-    private var session = ""
+    private(set) var session = ""
+    /// The version that was on screen before the editor last reopened. Typing
+    /// already on its way from the web view still names that generation.
+    private struct Retired {
+        let generation: String
+        var note: LibraryNote
+        var newest: Int
+        var copyID: String?
+    }
+    private var retired: Retired?
     private var newestWrite = 0
     private var insertSession: String?
     private var selectedPicker: WriterSheet?
@@ -213,6 +222,7 @@ final class MobileWriter: NSObject, ObservableObject, WKNavigationDelegate, WKSc
             loaded = note
             return
         }
+        retired = loaded.map { Retired(generation: session, note: $0, newest: newestWrite) }
         loaded = note
         session = UUID().uuidString
         newestWrite = 0
@@ -239,6 +249,7 @@ final class MobileWriter: NSObject, ObservableObject, WKNavigationDelegate, WKSc
     func clear() {
         store?.showAttachments(in: nil, viewer: attachmentViewer)
         session = ""
+        retired = nil
         insertSession = nil
         selectedPicker = nil
         pickerID = UUID()
@@ -302,6 +313,11 @@ final class MobileWriter: NSObject, ObservableObject, WKNavigationDelegate, WKSc
             return
         }
         let payload = body["payload"] as? [String:Any] ?? [:]
+        if name == "change", let retired, body["generation"] as? String == retired.generation,
+           body["noteID"] as? String == retired.note.id {
+            replyHandler(nil, saveLateEdit(payload))
+            return
+        }
         guard let id = body["noteID"] as? String, id == loaded?.id, permitted, let store,
               body["generation"] as? String == session,
               let fresh = store.note(id:id), privacy?.allows(noteID:id,notebookID:fresh.notebookID) == true else {
@@ -378,6 +394,36 @@ final class MobileWriter: NSObject, ObservableObject, WKNavigationDelegate, WKSc
                 guard expected == session, privacy?.allows(noteID:id,notebookID:fresh.notebookID) == true else { throw LibraryError.unavailable }
                 replyHandler(response,nil)
             } catch { replyHandler(nil,error.localizedDescription) }
+        }
+    }
+
+    /// Saves typing that arrived after its editor generation was replaced. It
+    /// lands in the note if nothing else changed it, otherwise in one recovery copy.
+    private func saveLateEdit(_ payload: [String:Any]) -> String? {
+        guard var late = retired, let store, let fresh = store.note(id:late.note.id),
+              privacy?.allows(noteID:fresh.id,notebookID:fresh.notebookID) == true,
+              let revision = payload["revision"] as? Int, revision > late.newest, payload["id"] as? String == fresh.id,
+              let title = payload["title"] as? String, let text = payload["body"] as? String,
+              let format = payload["markupLanguage"] as? Int, [1,2].contains(format)
+        else { return "This note is no longer available." }
+        late.newest = revision
+        defer { retired = late }
+        func matches(_ note: LibraryNote) -> Bool { title == note.title && text == note.body && format == note.markupLanguage }
+        if late.copyID == nil && (matches(late.note) || matches(fresh)) { return nil }
+        if late.copyID == nil, let saved = try? store.saveNote(id:fresh.id,title:title,body:text,
+                                                               expectedUpdatedAt:late.note.updatedAt,markupLanguage:format) {
+            late.note = saved
+            return nil
+        }
+        do {
+            let first = late.copyID == nil
+            late.copyID = try store.preserveFailedEdit(id:fresh.id,title:title,text:text,format:format,updating:late.copyID)
+            if first { issue = "This note changed on another device while you were typing. Your last edit is saved as a copy in Settings → Sync and recovery." }
+            return nil
+        } catch {
+            let warning = "This note changed while you were typing, and your last edit could not be saved."
+            issue = warning
+            return warning
         }
     }
 

@@ -77,9 +77,12 @@ enum JoplinDeltaMutation: Sendable {
   func applySharedNotebook(id: String, shareID: String) throws
   func shareTransitionItems(notebookID: String) throws -> [JoplinSyncItem]
   func canFetchResource(id: String) -> Bool
+  func heldSyncItemIDs() -> Set<String>
+  func eraseLibrary() throws
 }
 
 extension JoplinSyncStore {
+  func heldSyncItemIDs() -> Set<String> { [] }
   func applyConcurrentRemote(_ item: JoplinSyncItem) throws { try applyRemote(item) }
   var syncIssues: Int { 0 }
   var waitingCount: Int { pendingSyncItems().count }
@@ -148,7 +151,7 @@ enum JoplinWire {
   }
   static func parse(_ bytes: Data, expectedID: String) throws -> JoplinSyncItem {
     guard let source = String(data: bytes, encoding: .utf8) else {
-      throw JoplinFault.message("A server note has an unsupported text encoding.")
+      throw JoplinFault.item("A server note has an unsupported text encoding.")
     }
     var lines = source.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")
     var fields: [String: String] = [:]
@@ -156,7 +159,7 @@ enum JoplinWire {
     while let last = lines.popLast() {
       if last.trimmingCharacters(in: .whitespaces).isEmpty { break }
       guard let split = last.firstIndex(of: ":") else {
-        throw JoplinFault.message("The server returned an invalid Joplin item.")
+        throw JoplinFault.item("The server returned an invalid Joplin item.")
       }
       let key = String(last[..<split]).trimmingCharacters(in: .whitespaces)
       let value = String(last[last.index(after: split)...]).trimmingCharacters(in: .whitespaces)
@@ -166,7 +169,7 @@ enum JoplinWire {
         } else if let parsed = date.date(from: value) {
           fields[key] = String(Int64((parsed.timeIntervalSince1970 * 1000).rounded()))
         } else {
-          throw JoplinFault.message("A server item has an invalid date.")
+          throw JoplinFault.item("A server item has an invalid date.")
         }
       } else {
         fields[key] = unescape(value)
@@ -175,7 +178,7 @@ enum JoplinWire {
     guard let id = fields.removeValue(forKey: "id"), validID(id), id == expectedID,
       let type = Int(fields.removeValue(forKey: "type_") ?? "")
     else {
-      throw JoplinFault.message("A server item does not match its Joplin identifier.")
+      throw JoplinFault.item("A server item does not match its Joplin identifier.")
     }
     let title = lines.first ?? ""
     return JoplinSyncItem(
