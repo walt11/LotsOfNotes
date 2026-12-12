@@ -296,7 +296,7 @@ struct LibraryView: View {
             }
             Button("Move to Trash", role: .destructive) {
                 switch item {
-                case .book(let id): run { try store.trashNotebook(id: id); choose(.all) }
+                case .book(let id): run { try store.trashNotebook(id: id); leaveTrashedNotebook() }
                 case .notes(let ids, _): moveToTrash(ids)
                 }
             }
@@ -525,6 +525,30 @@ struct LibraryView: View {
             if !collapsedBooks.isDisjoint(with: parents) { collapsedBooks.subtract(parents) }
         }
         notebookRevealID = id
+    }
+
+    /// The iPhone Library screen, with no list or note open above it.
+    var inNotebookTree: Bool { compact && path.isEmpty }
+
+    /// Changing a notebook keeps the current screen and shows the notebook's
+    /// place in the tree. Only a change of space has to leave an open list.
+    func returnToNotebook(_ id: String, in target: String? = nil) {
+        let moved = target.map { $0 != space } ?? false
+        if let target { space = target }
+        if moved {
+            if inNotebookTree { scope = .all }
+            else if !scope.isShelf { choose(.notebook(id)); return }
+        }
+        revealNotebook(id, in: catalog)
+    }
+
+    private func leaveTrashedNotebook() {
+        let library = catalog
+        if case .notebook(let id) = scope, !library.books.contains(where: { $0.id == id }) {
+            if inNotebookTree { scope = .all } else { choose(.all) }
+        } else if let id = selectedID, let note = store.note(id: id), note.deletedAt > 0 {
+            leaveNote(id)
+        }
     }
 
     private func locateCollection(_ filter: LibraryScope, fromTree: Bool = false) {

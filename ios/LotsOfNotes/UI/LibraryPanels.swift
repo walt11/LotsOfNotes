@@ -210,15 +210,6 @@ extension LibraryView {
             let manual = manualNotebookOrder
             let rows = library.rows(collapsed: collapsed, query: term, manual: manual)
             if filteringNotebooks { notebookFilterField }
-            if manual && term.isEmpty && hasNotebookSiblings(library) {
-                Button { arrangingNotebooks = true } label: {
-                    Label("Arrange notebooks", systemImage: "line.3.horizontal")
-                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
-                }
-                .buttonStyle(.borderless)
-                .accessibilityIdentifier("library.arrangeNotebooks")
-                .librarySidebarRow()
-            }
             if !term.isEmpty && rows.isEmpty {
                 Text("No matching notebooks").font(.footnote).foregroundStyle(.secondary)
                     .frame(minHeight: 44).librarySidebarRow()
@@ -276,6 +267,12 @@ extension LibraryView {
                 Text("Alphabetical").tag(false)
                 Text("Manual order").tag(true)
             }.pickerStyle(.inline)
+            // Arranging is what manual order is for, so this turns it on.
+            Button("Arrange…", systemImage: "line.3.horizontal") {
+                manualNotebookOrder = true
+                arrangingNotebooks = true
+            }.disabled(filtering || !hasNotebookSiblings(library))
+                .accessibilityIdentifier("library.arrangeNotebooks")
             Toggle("Show note counts", isOn: $showNotebookCounts)
             Divider()
             Button("Expand all", systemImage: "chevron.down.2") {

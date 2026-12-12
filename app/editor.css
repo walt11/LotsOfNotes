@@ -185,17 +185,19 @@
   .lon-touch .lon-tools .lon-style {width:clamp(56px,calc(100cqw - 308px),110px);}
   .lon-tool-row:has(.lon-hide-keyboard:not([hidden])) .lon-tools .lon-style {width:clamp(56px,calc(100cqw - 264px),110px);}
 }
+/* The system select cannot center its label, so draw one over it at every touch width. */
+.lon-touch .lon-tools .lon-style {opacity:0;}
+.lon-touch .lon-style-field:focus-within {outline:2px solid var(--le-accent);border-radius:5px;}
+.lon-touch .lon-style-field::before {
+  position:absolute;inset-inline:0;content:attr(data-name);pointer-events:none;
+  color:var(--le-muted);font-size:15px;font-weight:550;text-align:center;white-space:nowrap;
+}
+.lon-touch .lon-style-field::after {
+  position:absolute;right:4px;content:'';pointer-events:none;color:var(--le-muted);width:5px;height:5px;
+  border:solid currentColor;border-width:0 1.5px 1.5px 0;transform:translateY(-2px) rotate(45deg);
+}
 @container formatting (width < 422px) {
-  .lon-touch .lon-tools .lon-style {opacity:0;}
-  .lon-touch .lon-style-field:focus-within {outline:2px solid var(--le-accent);border-radius:5px;}
-  .lon-touch .lon-style-field::before {
-    position:absolute;inset-inline:0;content:attr(data-label);pointer-events:none;
-    color:var(--le-muted);font-size:14px;text-align:center;padding-inline-end:10px;
-  }
-  .lon-touch .lon-style-field::after {
-    position:absolute;right:4px;content:'';pointer-events:none;color:var(--le-muted);width:5px;height:5px;
-    border:solid currentColor;border-width:0 1.5px 1.5px 0;transform:translateY(-2px) rotate(45deg);
-  }
+  .lon-touch .lon-style-field::before {content:attr(data-label);font-size:14px;font-weight:400;padding-inline-end:10px;}
 }
 
 .lon-editor .lon-foot {display:flex;align-items:center;justify-content:space-between;line-height:1.5;color:var(--le-muted);padding:0 19px 6px;font-size:12.5px;}

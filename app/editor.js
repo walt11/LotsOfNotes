@@ -633,6 +633,7 @@
     function reflectStyle() {
       const value = style.value;
       styleField.dataset.label = ({p:'Body',blockquote:'Quote',pre:'Code'})[value] || value.toUpperCase();
+      styleField.dataset.name = style.selectedOptions[0]?.textContent || '';
     }
     reflectStyle();
     divider();

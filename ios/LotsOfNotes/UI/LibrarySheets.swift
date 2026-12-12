@@ -66,7 +66,9 @@ extension LibraryView {
                 MobileNameForm(title: parent == nil ? "New notebook" : "New subnotebook", field: "Notebook name") { title in
                     let created = try store.createNotebook(title: title, parentID: parent, spaceID: parent == nil && space != "personal" ? space : nil)
                     closeNotebookFilter()
-                    choose(.notebook(created.id))
+                    // From the tree or the gallery, stay there and show where it went.
+                    if inNotebookTree || scope.isShelf { returnToNotebook(created.id) }
+                    else { choose(.notebook(created.id)) }
                 }
             } else { unavailable }
         case .renameBook(let id):
@@ -81,7 +83,7 @@ extension LibraryView {
             if let book = data.byID[id], !book.readOnly {
                 MobileChoiceSheet(title: "Notebook space", context: moveSummary(book,data), options: store.spaces.map { .init(id: $0.id, title: $0.title, selected: $0.id == (book.spaceID ?? "personal")) }) { target in
                     try store.assignNotebook(id: id, spaceID: target == "personal" ? nil : target)
-                    space = target; choose(.notebook(id))
+                    returnToNotebook(id, in: target)
                 }
             } else { unavailable }
         case .moveBook(let id):
@@ -91,8 +93,7 @@ extension LibraryView {
                 MobileChoiceSheet(title:"Move notebook", context:moveSummary(book,data), options:roots + options, recent:recentDestinations) { target in
                     try store.moveNotebook(id: id, parentID: target.isEmpty ? nil : target)
                     rememberDestination(target)
-                    space = store.visibleNotebooks.first { $0.id == id }?.spaceID ?? "personal"
-                    choose(.notebook(id))
+                    returnToNotebook(id, in: store.visibleNotebooks.first { $0.id == id }?.spaceID ?? "personal")
                 }
             } else { unavailable }
         case .moveNote(let id), .useTemplate(let id):

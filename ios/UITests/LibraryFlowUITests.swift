@@ -333,6 +333,9 @@ final class LibraryFlowUITests: XCTestCase {
         field.tap()
         field.typeText("Soil samples")
         app.buttons["Save"].tap()
+        // Creating it from the tree stays there. Open it for the tests that follow.
+        XCTAssertTrue(book("Soil samples").waitForExistence(timeout: 5))
+        book("Soil samples").tap()
         XCTAssertTrue(waitForNotebook("Soil samples", in: app))
         return book("Soil samples")
     }
@@ -354,6 +357,50 @@ final class LibraryFlowUITests: XCTestCase {
         XCTAssertFalse(child.exists)
         expand.tap()
         XCTAssertTrue(child.waitForExistence(timeout: 5))
+    }
+
+    @MainActor
+    func testChangingNotebooksReturnsToTree() throws {
+        let app = newLibrary()
+        let child = createNestedNotebook(in: app)
+        navigateBack(app)
+        let settings = app.buttons["Settings"]
+        try XCTSkipUnless(settings.waitForExistence(timeout: 5) && app.buttons["library.home.search"].exists,
+                          "Requires compact library navigation.")
+        func organize(_ action: String) {
+            child.press(forDuration: 1)
+            app.buttons["Organize"].tap()
+            app.buttons[action].tap()
+        }
+        func expectTree(_ step: String) {
+            XCTAssertTrue(settings.waitForExistence(timeout: 5), step)
+            // A list would slide in after the sheet closes.
+            XCTAssertFalse(app.buttons["library.listOptions"].waitForExistence(timeout: 2), step)
+        }
+        organize("Move notebook")
+        let top = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Top level")).firstMatch
+        XCTAssertTrue(top.waitForExistence(timeout: 5))
+        top.tap()
+        expectTree("Moving left the tree.")
+        XCTAssertTrue(app.buttons["Collapse Fieldwork"].waitForNonExistence(timeout: 5))
+        XCTAssertTrue(child.exists)
+        organize("Move notebook")
+        let parent = app.buttons.matching(NSPredicate(format:
+            "label BEGINSWITH %@ AND NOT identifier BEGINSWITH %@", "Fieldwork", "library.book.")).firstMatch
+        XCTAssertTrue(parent.waitForExistence(timeout: 5))
+        parent.tap()
+        expectTree("Moving back left the tree.")
+        XCTAssertTrue(app.buttons["Collapse Fieldwork"].exists)
+        XCTAssertTrue(child.exists)
+        organize("Rename")
+        XCTAssertTrue(app.buttons["Save"].waitForExistence(timeout: 5))
+        app.buttons["Save"].tap()
+        expectTree("Renaming left the tree.")
+        child.swipeLeft()
+        app.buttons["Delete Notebook"].tap()
+        app.buttons["Move to Trash"].tap()
+        expectTree("Deleting left the tree.")
+        XCTAssertFalse(child.exists)
     }
 
     /// Rows low on the Library screen once ignored touches when it was opened soon after launch.
@@ -476,9 +523,7 @@ final class LibraryFlowUITests: XCTestCase {
         let first = notebook("Fieldwork"), last = notebook("Wildlife")
         let firstID = first.identifier.dropFirst("library.book.".count)
         let lastID = last.identifier.dropFirst("library.book.".count)
-        let arrange = app.buttons["library.arrangeNotebooks"]
-        XCTAssertTrue(arrange.waitForExistence(timeout: 5))
-        arrange.tap()
+        option("Arrange…")
         let all = app.descendants(matching: .any)
         let source = all["library.arrangeBook." + lastID]
         let target = all["library.arrangeBook." + firstID]
@@ -495,10 +540,10 @@ final class LibraryFlowUITests: XCTestCase {
         XCTAssertLessThan(last.frame.midY, first.frame.midY)
         XCTAssertGreaterThan(child.frame.midY, first.frame.midY)
         option("Alphabetical")
-        XCTAssertTrue(arrange.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(first.waitForExistence(timeout: 5))
         XCTAssertLessThan(first.frame.midY, last.frame.midY)
         option("Manual order")
-        XCTAssertTrue(arrange.waitForExistence(timeout: 5))
+        XCTAssertTrue(last.waitForExistence(timeout: 5))
         XCTAssertLessThan(last.frame.midY, first.frame.midY)
         option("Alphabetical")
     }

@@ -36,7 +36,7 @@ Tap the magnifying glass beside **Notebooks** to find a notebook by name. Matche
 
 In a narrow iPad sidebar, choose **Filter notebooks** from the **…** menu instead.
 
-Tap **…** beside **Notebooks** to expand or collapse all branches, toggle note counts or change the sort order. Choose **Manual order**, close any notebook filter and tap **Arrange notebooks**. Drag the handles within a group, then tap **Done**. Subnotebooks stay with their parent. Manual order syncs with the library. Each device remembers your choice of alphabetical or manual order for each space.
+Tap **…** beside **Notebooks** to expand or collapse all branches, toggle note counts or change the sort order. Close any notebook filter and choose **Arrange…**, which turns on manual order. Drag the handles within a group, then tap **Done**. Subnotebooks stay with their parent. Manual order syncs with the library. Each device remembers your choice of alphabetical or manual order for each space.
 
 Long-press a notebook and tap **Change cover**. Tap a folder, notebook or landscape to use it. Folders and notebooks share [16 matching colors](../assets/CoverColors.png) alongside their original designs. To use your own image, tap **Choose a photo**. The preview keeps transparency and offers **Remove white background** when it detects white around the subject. Tap **Use photo** to apply it. Covers are local to this device.
 
