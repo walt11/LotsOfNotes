@@ -4,6 +4,9 @@ extension LibraryView {
     @ViewBuilder func bookActions(_ book: LibraryNotebook, _ data: LibraryCatalog, includeDelete: Bool = true) -> some View {
         Button("Copy App Link", systemImage: "link") { routes.copy(.notebook, id: book.id, from: store) }
         Button { choose(.notebook(book.id)) } label: { Label("Open notebook", systemImage: "book") }
+        if !book.readOnly {
+            Button { sheet = .newBook(book.id) } label: { Label("New subnotebook", systemImage: "folder.badge.plus") }
+        }
         Button { run { try store.setNotebookShortcut(id: book.id, !book.shortcut) } } label: {
             Label(book.shortcut ? "Remove from Quick Access" : "Add to Quick Access", systemImage: book.shortcut ? "star.slash" : "star")
         }
@@ -25,7 +28,6 @@ extension LibraryView {
             Button { sheet = .share(book.id) } label: { Label("Share notebook", systemImage: "person.badge.plus") }
             Menu {
                 Button { sheet = .renameBook(book.id) } label: { Label("Rename", systemImage: "pencil") }
-                Button { sheet = .newBook(book.id) } label: { Label("New subnotebook", systemImage: "folder.badge.plus") }
                 Button { sheet = .moveBook(book.id) } label: { Label("Move notebook", systemImage: "folder") }
                 Button { sheet = .chooseSpace(book.id) } label: { Label("Change space", systemImage: "square.grid.2x2") }
             } label: { Label("Organize", systemImage: "folder") }
@@ -57,7 +59,7 @@ extension LibraryView {
 
     @ViewBuilder func noteActions(_ note: LibraryNote, _ data: LibraryCatalog) -> some View {
         Button("Copy App Link", systemImage: "link") { routes.copy(.note, id: note.id, from: store) }
-        Button { sheet = .portableNote(note.id) } label: { Label("Markdown with files and folders (ZIP)…",systemImage:"square.and.arrow.up") }
+        Button { sheet = .portableNote(note.id) } label: { Label("Export as Markdown (ZIP)…",systemImage:"square.and.arrow.up") }
         organizeNoteActions(note, data)
     }
 
@@ -65,11 +67,23 @@ extension LibraryView {
         !note.readOnly || (note.isConflict && (try? store.writableNote(note.id, trash: true)) != nil)
     }
 
+    func restoreNotes(_ ids: [String]) {
+        guard !ids.isEmpty else { return }
+        applyTrash(.restore(ids)) { _ in
+            picked = nil
+            // The detail pane can be showing a restored note even when
+            // several rows were selected. Let Trash pick its next result.
+            leaveAffectedNote(in: ids)
+            routes.restored(ids)
+            routes.announce(ids.count == 1 ? "Note restored" : "\(ids.count) notes restored")
+        }
+    }
+
     @ViewBuilder func organizeNoteActions(_ note: LibraryNote, _ data: LibraryCatalog) -> some View {
         if note.deletedAt > 0 {
             if canManageTrash(note) {
                 if data.byID[note.notebookID]?.deletedAt == 0 {
-                    Button { run { try store.restoreNote(id: note.id); leaveNote(note.id) } } label: { Label("Restore note", systemImage: "arrow.uturn.backward") }
+                    Button { restoreNotes([note.id]) } label: { Label("Restore note", systemImage: "arrow.uturn.backward") }
                 } else { Text("Restore the notebook first") }
             }
         } else {
@@ -88,7 +102,7 @@ extension LibraryView {
                 if !template {
                     Button { sheet = .memberships(note.id) } label: { Label("Add to notebooks", systemImage: "books.vertical") }
                     Button { sheet = .moveNote(note.id) } label: { Label("Move note", systemImage: "folder") }
-                    Button { run { try store.setTemplate(noteID: note.id, true) } } label: {
+                    Button { run { try store.setTemplate(noteID: note.id, true); routes.announce("Saved to Templates") } } label: {
                         Label("Save as template", systemImage: "square.on.square")
                     }
                 }
@@ -103,7 +117,7 @@ extension LibraryView {
                 } } label: { Label(locked ? "Remove note lock" : "Lock note", systemImage: locked ? "lock.open" : "lock") }
             }
             if canManageTrash(note) {
-                Button(role: .destructive) { trashRequest = .note(note.id) } label: {
+                Button(role: .destructive) { trash([note]) } label: {
                     Label(note.isConflict ? "Move conflict copy to Trash" : "Move to Trash", systemImage: "trash")
                 }
             }
@@ -159,47 +173,94 @@ extension LibraryView {
     }
 
     @ViewBuilder func listActions(_ filter: LibraryScope, _ data: LibraryCatalog) -> some View {
-        Button { isSearching = true } label: { Label("Search notes", systemImage: "magnifyingglass") }
+        let notes = data.notes(filter, query: query, preferences: store.preferences)
+        Section {
+            if filter != .tasks {
+                Button { picked = [] } label: { Label("Select notes", systemImage: "checkmark.circle") }
+                    .disabled(notes.isEmpty).accessibilityIdentifier("library.select")
+            }
+            sortMenu(filter, data)
+            Menu {
+                ForEach(LibraryQuery.Filter.allCases, id:\.self) { key in
+                    Button { toggleFilter(key) } label: {
+                        Label(key.label,systemImage:LibraryQuery(query).filters.contains(key) ? "checkmark" : key.icon)
+                    }
+                }
+            } label: { Label("Filter notes",systemImage:"line.3.horizontal.decrease.circle") }
+            Button { preference { $0.showPreview.toggle() } } label: {
+                Label(store.preferences.showPreview ? "Use compact list" : "Show note previews", systemImage: "list.bullet")
+            }
+        }
+        Section {
+            Menu {
+                Button { newNote(checklist: true) } label: { Label("Checklist", systemImage: "checklist") }
+                Button { beginCapture(.files) } label: { Label("Import files", systemImage: "folder") }
+                Button { beginCapture(.camera) } label: { Label("Take photo", systemImage: "camera") }
+                Button { beginCapture(.photos) } label: { Label("Photo library", systemImage: "photo.on.rectangle") }
+                Button { beginCapture(.scan) } label: { Label("Scan document", systemImage: "doc.viewfinder") }
+                Button { beginCapture(.drawing) } label: { Label("Drawing", systemImage: "pencil.tip") }
+            } label: { Label("New from…", systemImage: "plus") }
+            Button { sheet = .newBook(nil) } label: { Label("New notebook", systemImage: "book.closed") }
+        }
+        Section {
+            transferMenu(filter, data, notes)
+            if case .notebook(let id) = filter, let book = data.byID[id] {
+                Menu { bookActions(book, data, includeDelete: false) } label: { Label("Notebook actions", systemImage: "book") }
+                deleteNotebookButton(book)
+            }
+        }
+    }
+
+    private func transferMenu(_ filter: LibraryScope, _ data: LibraryCatalog, _ notes: [LibraryNote]) -> some View {
         Menu {
-            ForEach(LibraryQuery.Filter.allCases, id:\.self) { key in
-                Button { toggleFilter(key) } label: {
-                    Label(key.label,systemImage:LibraryQuery(query).filters.contains(key) ? "checkmark" : key.icon)
+            if case .notebook(let id) = filter, let book = data.byID[id] {
+                Button { sheet = .markdownFiles(id,book.shareID) } label: {
+                    Label(book.shareID.isEmpty ? "Import Markdown…" : "Import Markdown into shared notebook…", systemImage:"doc.badge.plus")
+                }.disabled(book.readOnly || book.locked)
+            } else {
+                Button { sheet = .markdownFiles(nil,"") } label: { Label("Import Markdown to Inbox…",systemImage:"doc.badge.plus") }
+            }
+            Button { sheet = .portableImport } label: { Label("Import portable folder…", systemImage: "folder.badge.plus") }
+            Divider()
+            Button { sheet = .export(filter) } label: { Label("Export notes…", systemImage: "square.and.arrow.up") }
+                .disabled(notes.isEmpty)
+            if filter != .templates && filter != .trash {
+                let eligible = notes.filter { store.canMerge($0, in: space) }
+                if Dictionary(grouping: eligible, by: \.shareID).values.contains(where: { $0.count > 1 }) {
+                    Button { sheet = .merge(filter) } label: { Label("Merge notes…", systemImage: "doc.on.doc") }
                 }
             }
-        } label: { Label("Filter notes",systemImage:"line.3.horizontal.decrease.circle") }
-        Button { sheet = .recovery } label: { Label("Sync and recovery",systemImage:"arrow.triangle.2.circlepath") }
-        sortMenu(filter, data)
-        Button { preference { $0.showPreview.toggle() } } label: {
-            Label(store.preferences.showPreview ? "Use compact list" : "Show note previews", systemImage: "list.bullet")
-        }
-        Button { sheet = .newBook(nil) } label: { Label("New notebook", systemImage: "book.closed") }
-        Menu {
-            Button { newNote(checklist: true) } label: { Label("Checklist", systemImage: "checklist") }
-            Button { beginCapture(.files) } label: { Label("Import files", systemImage: "folder") }
-            Button { beginCapture(.camera) } label: { Label("Take photo", systemImage: "camera") }
-            Button { beginCapture(.photos) } label: { Label("Photo library", systemImage: "photo.on.rectangle") }
-            Button { beginCapture(.scan) } label: { Label("Scan document", systemImage: "doc.viewfinder") }
-            Button { beginCapture(.drawing) } label: { Label("Drawing", systemImage: "pencil.tip") }
-        } label: { Label("Capture", systemImage: "plus") }
-        if filter != .templates && filter != .trash {
-            let eligible = data.notes(filter, query: query, preferences: store.preferences).filter { store.canMerge($0, in: space) }
-            if Dictionary(grouping: eligible, by: \.shareID).values.contains(where: { $0.count > 1 }) {
-                Button { sheet = .merge(filter) } label: { Label("Merge notes…", systemImage: "doc.on.doc") }
+        } label: { Label("Import, export and merge", systemImage: "square.and.arrow.up.on.square") }
+    }
+
+    /// Actions for the notes picked in the list.
+    func selectionBar(_ filter: LibraryScope, _ notes: [LibraryNote], _ data: LibraryCatalog) -> some View {
+        let chosen = notes.filter { picked?.contains($0.id) == true }
+        let ids = chosen.map(\.id)
+        let writable = !chosen.isEmpty && chosen.allSatisfy { !$0.readOnly && !$0.isConflict }
+        let removable = !chosen.isEmpty && chosen.allSatisfy(canManageTrash)
+        return HStack {
+            if filter == .trash {
+                Button("Restore") { restoreNotes(ids) }
+                    .disabled(!removable || !chosen.allSatisfy { data.byID[$0.notebookID]?.deletedAt == 0 })
+                    .frame(minWidth: 44, minHeight: 44)
+            } else {
+                if filter != .templates {
+                    Button { sheet = .moveNotes(ids) } label: { Label("Move", systemImage: "folder").frame(minWidth: 44, minHeight: 44) }
+                        .disabled(!writable || Set(chosen.map(\.shareID)).count != 1)
+                    Spacer()
+                    Button { sheet = .tagNotes(ids) } label: { Label("Add tags", systemImage: "number").frame(minWidth: 44, minHeight: 44) }
+                        .disabled(!writable)
+                    Spacer()
+                }
+                Button(role: .destructive) { trash(chosen) } label: {
+                    Label("Move to Trash", systemImage: "trash").frame(minWidth: 44, minHeight: 44)
+                }.disabled(!removable).accessibilityIdentifier("library.trashSelected")
             }
         }
-        if case .notebook(let id) = filter, let book = data.byID[id] {
-            Button { sheet = .markdownFiles(id,book.shareID) } label: {
-                Label(book.shareID.isEmpty ? "Import Markdown…" : "Import Markdown into shared notebook…", systemImage:"doc.badge.plus")
-            }.disabled(book.readOnly || book.locked)
-        } else {
-            Button { sheet = .markdownFiles(nil,"") } label: { Label("Import Markdown to Inbox…",systemImage:"doc.badge.plus") }
-        }
-        Button { sheet = .portableImport } label: { Label("Import portable folder…", systemImage: "folder.badge.plus") }
-        Button { sheet = .export(filter) } label: { Label("Export notes…", systemImage: "square.and.arrow.up") }
-            .disabled(data.notes(filter, query: query, preferences: store.preferences).isEmpty)
-        if case .notebook(let id) = filter, let book = data.byID[id] {
-            Menu { bookActions(book, data, includeDelete: false) } label: { Label("Notebook actions", systemImage: "book") }
-            deleteNotebookButton(book)
-        }
+        .font(.subheadline).labelStyle(.titleAndIcon).buttonStyle(.borderless)
+        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+        .padding(.horizontal, 18).padding(.vertical, 4)
+        .frame(maxWidth: .infinity).background(.bar)
     }
 }

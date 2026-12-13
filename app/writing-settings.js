@@ -2,13 +2,20 @@
 (() => {
   'use strict';
   const fonts = {
-    system: '-apple-system,BlinkMacSystemFont,sans-serif',
+    system: 'var(--ui-font,-apple-system,BlinkMacSystemFont,sans-serif)',
     serif: 'Georgia,serif',
     rounded: 'ui-rounded,"Hiragino Maru Gothic ProN",-apple-system,sans-serif',
     mono: 'ui-monospace,Menlo,monospace'
   };
+  // Classic choices recolor the controls. Workspace styles also restyle every surface and the typeface.
+  const classic = ['blue','sage','plum','graphite'], full = ['teal','indigo','rose','olive','mocha'];
+  const themes = [...classic, ...full];
+  const layouts = {teal:'Timeline', indigo:'Blueprint', rose:'Keepsake', olive:'Letterpress', mocha:'Field Journal'};
+  const themeOptions = names => names.map(name => `<option value="${name}">${layouts[name] || name[0].toUpperCase() + name.slice(1)}</option>`).join('');
   const defaults = Object.freeze({lineLength:17, font:'system', size:16, leading:1.5, paragraph:0.55,
     appearance:'light', theme:'blue', showTutorials:false});
+  // New libraries and Restore defaults use a 720 px column. Saved widths are kept.
+  const starting = () => ({...defaults, lineLength:6, autoWidth:false});
   const number = (value, min, max, fallback) =>
     Number.isFinite(value) && value >= min && value <= max ? value : fallback;
   function normalize(stored = {}) {
@@ -22,7 +29,7 @@
       leading:number(stored.leading, 1, 2, defaults.leading),
       paragraph:number(stored.paragraph, 0, 1.2, defaults.paragraph),
       appearance:['system','light','dark'].includes(stored.appearance) ? stored.appearance : defaults.appearance,
-      theme:['blue','sage','plum','graphite'].includes(stored.theme) ? stored.theme : defaults.theme
+      theme:themes.includes(stored.theme) ? stored.theme : defaults.theme
     };
   }
   // Preserve a saved width (including Full). A profile with no width yet gets a
@@ -42,6 +49,7 @@
     if (root === document.body) return;
     // The lock screen deliberately sits outside the protected workspace.
     const active = getComputedStyle(root);
+    document.documentElement.style.setProperty('--lots-lock-scheme', values.appearance === 'system' ? 'light dark' : values.appearance);
     for (const name of ['ink','dim','paper','accent','action-ink'])
       document.documentElement.style.setProperty('--lots-lock-' + name, active.getPropertyValue('--' + name));
   }
@@ -81,7 +89,7 @@
         <div data-section="appearance" class="ln-settings-fields" hidden>
         <h3>Appearance</h3>
         <label for="ln-appearance">Window</label><select id="ln-appearance" data-pref="appearance"><option value="system">Follow system</option><option value="light">Light</option><option value="dark">Dark</option></select>
-        <label for="ln-theme">Accent</label><select id="ln-theme" data-pref="theme"><option value="blue">Blue</option><option value="sage">Sage</option><option value="plum">Plum</option><option value="graphite">Graphite</option></select>
+        <label for="ln-theme">Theme</label><select id="ln-theme" data-pref="theme"><optgroup label="Classic">${themeOptions(classic)}</optgroup><optgroup label="Workspace styles">${themeOptions(full)}</optgroup></select>
         <label for="ln-tutorial">Joplin tutorial notes</label><select id="ln-tutorial" data-pref="showTutorials"><option value="false">Hide</option><option value="true">Show</option></select>
         </div>
         <div data-section="account" class="la-sheet" hidden></div>
@@ -208,7 +216,7 @@
         if (event.target === overlay || button === done) close();
         else if (button?.hasAttribute('data-reset')) {
           const {appearance,theme,showTutorials} = normalize(get());
-          save({...defaults,autoWidth:true,appearance,theme,showTutorials}); apply(); paint();
+          save({...starting(),appearance,theme,showTutorials}); apply(); paint();
         } else if (button?.dataset.page) select(button.dataset.page);
         else if (button?.dataset.open) onAction(button.dataset.open);
       });
@@ -227,6 +235,6 @@
     apply();
     return {open, apply};
   }
-  window.LotsWritingSettings = {mount,applyAppearance};
+  window.LotsWritingSettings = {mount,applyAppearance,starting};
 })();
 

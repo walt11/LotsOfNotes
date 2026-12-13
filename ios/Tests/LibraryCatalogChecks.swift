@@ -33,6 +33,20 @@ import Foundation
         precondition(studio.rows(collapsed: []).map(\.depth) == [0,1])
         precondition(studio.rows(collapsed: [project.id]).count == 1 && studio.nestedUnder(child.id, parent: project.id))
         precondition(studio.templates.count == 1 && studio.active.count == 1)
+        // The same note must reveal a different notebook in each space.
+        precondition(catalog.revealTarget(noteID: task.id, scope: .quick) == personal.id)
+        precondition(studio.revealTarget(noteID: task.id, scope: .all) == child.id)
+        precondition(studio.revealTarget(noteID: done.id, scope: .all) == nil)
+        precondition(studio.ancestorIDs(of: child.id) == [project.id])
+        precondition(catalog.revealTarget(noteID: task.id, scope: .templates) == nil)
+        precondition(LibraryCatalog(store: store, space: "personal", appLocked: true)
+            .revealTarget(noteID: task.id, scope: .all) == nil)
+        try store.setMembership(noteID: task.id, notebookID: project.id, included: true)
+        let multi = LibraryCatalog(store: store, space: space.id)
+        precondition(multi.revealTarget(noteID: task.id, scope: .notebook(project.id)) == project.id)
+        precondition(multi.revealTarget(noteID: task.id, scope: .all) == child.id)
+        try store.setMembership(noteID: task.id, notebookID: project.id, included: false)
+        print("PASS: Notebook location follows the active membership and never jumps between spaces.")
         let saved = try catalog.searchScope(.notebook(personal.id))
         try store.saveSearch(space:"personal",query:"Hull",scope:saved)
         let latest = try LibraryStore(directory:directory)
@@ -114,6 +128,26 @@ import Foundation
         try store.trashNote(id: done.id)
         let trash = LibraryCatalog(store: store, space: "personal")
         precondition(ids(trash.notes(.trash, query: "", preferences: prefs)) == [done.id])
+        // A second notebook gives a way back to Trash, not permanent deletion rights.
+        try store.trashNote(id: task.id)
+        precondition(studio.revealTarget(noteID: task.id, scope: .all) == nil)
+        let secondary = LibraryCatalog(store: store, space: "personal")
+        let home = LibraryCatalog(store: store, space: space.id)
+        precondition(ids(secondary.notes(.trash, query: "", preferences: prefs)) == [done.id, task.id])
+        precondition(ids(secondary.notes(.trash, query: "inspection", preferences: prefs)) == [task.id])
+        precondition(secondary.detail(task.id, scope: .trash, results: [])?.id == task.id)
+        precondition(secondary.inOtherTrash(task) && !home.inOtherTrash(task))
+        precondition(home.trash.map(\.id) == [task.id] && home.canEmptyTrash)
+        precondition(Set(store.trashSelection(space: "personal").notes.keys) == [done.id])
+        try store.restoreNote(id: done.id)
+        precondition(!LibraryCatalog(store: store, space: "personal").canEmptyTrash)
+        precondition(store.trashSelection(space: "personal").isEmpty)
+        precondition(LibraryCatalog(store: store, space: "personal", appLocked: true).trash.isEmpty)
+        try store.restoreNote(id: task.id)
+        precondition(LibraryCatalog(store: store, space: "personal").trash.isEmpty)
+        precondition(store.note(id: task.id)?.notebookIDs.contains(personal.id) == true)
+        try store.trashNote(id: done.id)
+        print("PASS: Multi-space Trash can restore through secondary notebooks and purge only at home.")
         let noteLink = LibraryAppLink(.note, id: task.id)!
         let notebookLink = LibraryAppLink(.notebook, id: child.id)!
         let trashLink = LibraryAppLink(.note, id: done.id)!
@@ -129,6 +163,7 @@ import Foundation
         precondition(noteLink.destination(in: store) == nil && notebookLink.destination(in: store) == nil)
         store.setApplicationLocked(false)
         try store.setLocked(notebookID: project.id, locked: true)
+        precondition(catalog.revealTarget(noteID: task.id, scope: .quick) == nil)
         for link in [noteLink, notebookLink] {
             precondition(link.requiresUnlock(in: store) && link.destination(in: store) == nil)
         }
@@ -248,6 +283,137 @@ import Foundation
         precondition(blockers.contains("11 · Locked in Joplin") && blockers.contains("1 · Read only"))
         precondition(!blockers.contains("Sensitive record") && blockers.contains("1 · Conflict copy"))
         print("PASS: scope persistence, accent matching, excerpts, selection stability, protected and deleted items, conflict blockers")
+        let titles = try store.createNotebook(title:"Display titles")
+        let styled = try store.createNote(notebookID:titles.id, body:"<p><strong>ÉCL</strong>AIR</p><p>Next</p>")
+        let styledCatalog = LibraryCatalog(store:store,space:"personal")
+        precondition(MobileNoteText.title(styled) == "ÉCLAIR")
+        precondition(MobileNoteText.plain(styled.body,markup:2) == "ÉCLAIR Next")
+        precondition(ids(styledCatalog.notes(.notebook(titles.id),query:"eclair",preferences:prefs)) == [styled.id])
+        try store.trashNote(id:styled.id)
+        let zulu = try store.createNote(notebookID:titles.id, body:"<p><br></p><h2>Zulu &amp; café</h2><p>Second</p>")
+        let apple = try store.createNote(notebookID:titles.id, title:"Apple")
+        let scope = LibraryScope.notebook(titles.id)
+        var alphabetical = LibraryPreferences()
+        alphabetical.changeSort(for:nil,field:.title,descending:false)
+        let names = LibraryCatalog(store:store,space:"personal")
+        precondition(ids(names.notes(scope,query:"",preferences:alphabetical)) == [apple.id,zulu.id])
+        alphabetical.changeSort(for:nil,descending:true)
+        precondition(ids(names.notes(scope,query:"",preferences:alphabetical)) == [zulu.id,apple.id])
+        precondition(MobileNoteText.title(zulu) == "Zulu & café")
+        precondition(store.noteLocation(zulu) == "Personal › Display titles")
+        precondition(MobileNoteText.title(zulu).localizedStandardContains("cafe"))
+        precondition(ids(names.notes(scope,query:"cafe",preferences:alphabetical)) == [zulu.id])
+        let merged = try store.mergeNotes([apple.id,zulu.id],versions:[apple.id:apple.updatedAt,zulu.id:zulu.updatedAt],
+                                          title:"Together",spaceID:"personal")
+        precondition(merged.body.contains("<h2>Zulu &amp; café</h2>"))
+        precondition(store.note(id:zulu.id)?.title == "")
+        print("PASS: Display titles sort, search and merge consistently without overwriting blank titles.")
+        try checkNotebookTree(directory.appendingPathComponent("notebook-tree"))
         print("Note and notebook links, access checks, catalog search, pins, notebook ordering, tags, tasks, spaces, tree, templates, trash and lock checks passed.")
+    }
+
+    @MainActor private static func checkNotebookTree(_ directory: URL) throws {
+        let store = try LibraryStore(directory: directory)
+        func catalog(_ space: String = "personal") -> LibraryCatalog {
+            LibraryCatalog(store: store, space: space)
+        }
+        func rejects(_ operation: () throws -> Void) throws {
+            do { try operation() } catch LibraryBatchError.changed { return }
+            preconditionFailure("Invalid or stale notebook arrangement was accepted")
+        }
+        let alpha = try store.createNotebook(title: "Alpha")
+        let beta = try store.createNotebook(title: "Beta")
+        let zulu = try store.createNotebook(title: "Zulu")
+        let first = try store.createNotebook(title: "Volume 2", parentID: alpha.id)
+        let last = try store.createNotebook(title: "Volume 10", parentID: alpha.id)
+        let target = try store.createNotebook(title: "Café", parentID: last.id)
+        let space = try store.createSpace(title: "Work")
+        let separate = try store.createNotebook(title: "Café Work", parentID: alpha.id, spaceID: space.id)
+        let workBook = try store.createNotebook(title: "Archive", spaceID: space.id)
+        let initial = catalog()
+        let alphabetic = [alpha.id, first.id, last.id, target.id, beta.id, zulu.id]
+        precondition(initial.rows(collapsed: []).map { $0.book.id } == alphabetic)
+        let filtered = initial.rows(collapsed: [alpha.id, last.id], query: " CAFE ")
+        precondition(filtered.map { $0.book.id } == [alpha.id, last.id, target.id])
+        precondition(filtered.map(\.depth) == [0, 1, 2] && filtered.map(\.hasChildren) == [true, true, false])
+        precondition(initial.rows(collapsed: [alpha.id], query: "  ").count == 3)
+        precondition(initial.rows(collapsed: [], query: "missing").isEmpty)
+        precondition(initial.ancestorIDs(of: target.id) == [alpha.id, last.id])
+        precondition(initial.ancestorIDs(of: separate.id).isEmpty && initial.siblings(of: separate.id).isEmpty)
+        let work = catalog(space.id)
+        precondition(work.visibleParentID(of: separate.id) == nil && work.ancestorIDs(of: separate.id).isEmpty)
+        precondition(work.siblings(of: separate.id).map(\.id) == [workBook.id, separate.id])
+        precondition(work.rows(collapsed: [], query: "work   CAFE").map(\.book.id) == [separate.id])
+        let originalBooks = store.visibleNotebooks
+        let rootOrder = [zulu.id, beta.id, alpha.id]
+        try initial.arrangeNotebooks(parentID: nil, orderedIDs: rootOrder)
+        try rejects { try initial.arrangeNotebooks(parentID: nil, orderedIDs: [beta.id, alpha.id, zulu.id]) }
+        try catalog().arrangeNotebooks(parentID: alpha.id, orderedIDs: [last.id, first.id])
+        try work.arrangeNotebooks(parentID: nil, orderedIDs: [separate.id, workBook.id])
+        precondition(store.visibleNotebooks == originalBooks)
+        let raw = LibraryOrganization(store.data).treeOrders
+        precondition(raw["tree.personal.root"] == rootOrder)
+        precondition(raw["tree.personal." + alpha.id] == [last.id, first.id])
+        precondition(raw["tree." + space.id + ".root"] == [separate.id, workBook.id])
+        let ordered = catalog()
+        precondition(ordered.rows(collapsed: []).map { $0.book.id } == alphabetic)
+        let custom = rootOrder + [last.id, target.id, first.id]
+        precondition(ordered.rows(collapsed: [], manual: true).map { $0.book.id } == custom)
+        precondition(ordered.rows(collapsed: [alpha.id], query: "volume", manual: true).map { $0.book.id }
+                     == [alpha.id, last.id, first.id])
+        try rejects { try ordered.arrangeNotebooks(parentID: alpha.id, orderedIDs: [target.id, last.id]) }
+        try rejects { try ordered.arrangeNotebooks(parentID: alpha.id, orderedIDs: [last.id, last.id]) }
+        try rejects { try ordered.arrangeNotebooks(parentID: nil, orderedIDs: [alpha.id, beta.id, separate.id]) }
+        let peer = try LibraryStore(directory: directory.appendingPathComponent("peer"))
+        try peer.applySyncPage(store.pendingSyncItems().map { .upsert($0.item) }, cursor: "1", account: "tree")
+        let synced = LibraryCatalog(store: peer, space: "personal")
+        precondition(synced.rows(collapsed: [], manual: true).map { $0.book.id } == custom)
+        precondition(synced.rows(collapsed: []).map { $0.book.id } == alphabetic)
+        try store.setLocked(notebookID: beta.id, locked: true)
+        let locked = catalog()
+        precondition(locked.rows(collapsed: [], query: "beta").isEmpty)
+        precondition(locked.siblings(of: alpha.id, manual: true).map(\.id) == [zulu.id, alpha.id])
+        try rejects { try ordered.arrangeNotebooks(parentID: nil, orderedIDs: rootOrder) }
+        try locked.arrangeNotebooks(parentID: nil, orderedIDs: [alpha.id, zulu.id])
+        precondition(store.isDirectlyLocked(id: beta.id))
+        store.setUnlocked(true)
+        precondition(catalog().siblings(of: alpha.id, manual: true).map(\.id) == [alpha.id, beta.id, zulu.id])
+        try store.trashNotebook(id: beta.id)
+        precondition(catalog().rows(collapsed: [], query: "beta").isEmpty)
+        try catalog().arrangeNotebooks(parentID: nil, orderedIDs: [zulu.id, alpha.id])
+        try store.restoreNotebook(id: beta.id)
+        precondition(catalog().siblings(of: alpha.id, manual: true).map(\.id) == rootOrder)
+        let old = catalog()
+        let added = try store.createNotebook(title: "Aardvark")
+        precondition(catalog().siblings(of: added.id, manual: true).map(\.id) == rootOrder + [added.id])
+        try rejects { try old.arrangeNotebooks(parentID: nil, orderedIDs: rootOrder) }
+        let beforeLock = catalog()
+        store.setApplicationLocked(true)
+        precondition(catalog().rows(collapsed: [], manual: true).isEmpty)
+        try rejects { try beforeLock.arrangeNotebooks(parentID: nil, orderedIDs: rootOrder + [added.id]) }
+        let reopened = try LibraryStore(directory: directory)
+        reopened.setUnlocked(true)
+        let saved = LibraryCatalog(store: reopened, space: "personal")
+        precondition(saved.siblings(of: alpha.id, manual: true).map(\.id) == rootOrder + [added.id])
+        let revision = reopened.changeSequence
+        try saved.arrangeNotebooks(parentID: nil, orderedIDs: rootOrder + [added.id])
+        precondition(reopened.changeSequence == revision)
+        try reopened.applySharedNotebook(id: added.id, shareID: "work-share")
+        try reopened.applySharePermissions(["work-share": false], owned: [])
+        let shared = reopened.data.items[added.id]
+        let sharedTree = LibraryCatalog(store: reopened, space: "personal")
+        precondition(sharedTree.byID[added.id]?.readOnly == true)
+        try sharedTree.arrangeNotebooks(parentID: nil, orderedIDs: [added.id] + rootOrder)
+        precondition(reopened.data.items[added.id] == shared)
+        let metadata = reopened.data.items.values.first(where: LibraryOrganization.isCatalog)!
+        try reopened.setLocked(notebookID: metadata.id, locked: true)
+        reopened.setUnlocked(false)
+        do {
+            try LibraryCatalog(store: reopened, space: "personal")
+                .arrangeNotebooks(parentID: alpha.id, orderedIDs: [first.id, last.id])
+            preconditionFailure("Cannot rewrite a protected organization catalog")
+        } catch LibraryError.unavailable {}
+        precondition(reopened.data.items[metadata.id] == metadata)
+        print("PASS: Notebook path filtering, sibling order, space boundaries, private sync, hidden slots and stale screens.")
     }
 }

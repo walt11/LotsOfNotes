@@ -8,8 +8,8 @@ struct LotsOfNotesApp: App {
     @StateObject private var routes = MobileRouteInbox()
     @State private var store: LibraryStore?
     @State private var openError: String?
-    @AppStorage("appAppearance") private var appearance = "System"
-    @AppStorage("appAccent") private var accent = "Ocean"
+    @AppStorage("appAppearance", store: Self.preferences) private var appearance = "System"
+    @AppStorage("appAccent", store: Self.preferences) private var accent = "Ocean"
 
     fileprivate static var uiTestID: UUID? {
         #if DEBUG
@@ -36,7 +36,8 @@ struct LotsOfNotesApp: App {
     static func forgetLibraryChoices() {
         let defaults = preferences
         for key in defaults.dictionaryRepresentation().keys
-        where ["capture.shareBook", "capture.quickBook", "library.mobile.space", "widgets.selectedNote"].contains(key)
+        where ["capture.shareBook", "capture.quickBook", "library.mobile.space", "library.mobile.place",
+               "widgets.selectedNote", "editor.scroll"].contains(key)
             || key.hasPrefix("capture.space.") {
             defaults.removeObject(forKey: key)
         }
@@ -161,6 +162,8 @@ enum AttachmentMaintenance {
 }
 
 enum MobileAccent {
+    static let names = ["Ocean", "Forest", "Plum", "Amber"]
+
     // The native controls and the embedded editor share the same color roles.
     static func rgb(_ name: String, dark: Bool, increasedContrast: Bool) -> Int {
         let palette: (light:Int, dark:Int, strongerLight:Int, strongerDark:Int)
@@ -168,6 +171,11 @@ enum MobileAccent {
         case "Forest": palette = (0x166E4D, 0x7AD7AB, 0x095236, 0xB2F9D7)
         case "Plum": palette = (0x864A92, 0xD7A7EC, 0x682B75, 0xF4D6FF)
         case "Amber": palette = (0x985309, 0xF9BE75, 0x743D03, 0xFFDCAB)
+        case "Teal": palette = (0x0A5F65, 0x74D5DA, 0x064C51, 0xB5F3F6)
+        case "Indigo": palette = (0x4546A8, 0xB3B6FF, 0x33348A, 0xDADCFF)
+        case "Rose": palette = (0x98305A, 0xFFA9C6, 0x7F2347, 0xFFD5E3)
+        case "Olive": palette = (0x222220, 0xECEBE6, 0x000000, 0xFFFFFF)
+        case "Mocha": palette = (0x6E462E, 0xDDB79E, 0x5A3822, 0xF5DCCB)
         default: palette = (0x1462AE, 0x8FC5FF, 0x084A87, 0xC5E3FF)
         }
         if increasedContrast { return dark ? palette.strongerDark : palette.strongerLight }
@@ -175,13 +183,21 @@ enum MobileAccent {
     }
 }
 
-func mobileAccent(_ name: String) -> Color {
-    Color(uiColor: UIColor { traits in
+func mobileAccent(_ name: String) -> Color { Color(uiColor: mobileAccentColor(name)) }
+
+// Menus tint symbols with the current accent, so a swatch has to carry its own color.
+func mobileAccentSwatch(_ name: String) -> Image {
+    let symbol = MobileTheme.symbols[name] ?? "circle.fill"
+    let circle = UIImage(systemName: symbol) ?? UIImage()
+    return Image(uiImage: circle.withTintColor(mobileAccentColor(name), renderingMode: .alwaysOriginal))
+}
+
+private func mobileAccentColor(_ name: String) -> UIColor {
+    UIColor { traits in
         let rgb = MobileAccent.rgb(name, dark:traits.userInterfaceStyle == .dark,
                                    increasedContrast:traits.accessibilityContrast == .high)
-        return UIColor(red:CGFloat((rgb >> 16) & 255) / 255, green:CGFloat((rgb >> 8) & 255) / 255,
-                       blue:CGFloat(rgb & 255) / 255, alpha:1)
-    })
+        return UIColor(rgb: rgb)
+    }
 }
 
 private struct NotesWorkspace: View {
@@ -190,6 +206,7 @@ private struct NotesWorkspace: View {
     @StateObject private var privacy: MobilePrivacy
     @Environment(\.scenePhase) private var phase
     @State private var captureError: String?
+    @AppStorage("appAccent") private var accent = "Ocean"
     @AppStorage("capture.shareBook") private var captureBook = ""
     @AppStorage("capture.retry") private var captureRetry = 0
     @AppStorage("capture.waiting") private var failedCaptures = 0
@@ -228,7 +245,7 @@ private struct NotesWorkspace: View {
         .environmentObject(privacy)
         .overlay {
             if phase != .active {
-                ZStack { Color(uiColor: .systemBackground); Image(systemName: "book.closed").font(.largeTitle).foregroundStyle(.secondary) }
+                ZStack { (MobileTheme.named(accent)?.color(.rail) ?? Color(uiColor: .systemBackground)); Image(systemName: "book.closed").font(.largeTitle).foregroundStyle(.secondary) }
                     .ignoresSafeArea().accessibilityHidden(true)
             }
         }

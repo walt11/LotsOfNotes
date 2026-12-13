@@ -47,8 +47,13 @@ import Foundation
   @Published var ownedShares: [String: String] = [:]
   var encryptedShares: Set<String> = []
   private var inFlight: Task<Void, Error>?
+  // A running pass keeps the session it started with, so remember which ended.
+  private var endedSessions: Set<String> = []
+  private var renewal: Task<JoplinCredentials?, Error>?
+  private var refusedPassword: String?
   private var timer: Task<Void, Never>?
   private var debounce: Task<Void, Never>?
+  private var closing: Task<Void, Never>?
   private var transfers: [String: Task<URL, Error>] = [:]
   private var foreground = false
   private var connecting = false
@@ -67,7 +72,7 @@ import Foundation
     self.pollInterval = pollInterval
     self.editDelay = editDelay
     self.store = store
-    self.client = client ?? JoplinServer(settings: defaults)
+    self.client = client?.separate() ?? JoplinServer(settings: defaults)
     self.writeCredentials = writeCredentials
     self.deleteCredentials = deleteCredentials
     let bound = store.syncCursor(for: "mobile-account")
@@ -89,6 +94,52 @@ import Foundation
       try? deleteCredentials()
       lastError = "This library has no linked account. Sign in again in Sync Settings to enable sync."
     }
+    self.client.currentSession = { [weak self] session in
+      guard let self, self.endedSessions.contains(session.sessionID),
+        let current = self.credentials, current.account == session.account
+      else { return session }
+      return current
+    }
+    self.client.renewSession = { [weak self] session in try await self?.renew(session) }
+  }
+
+  /// Joplin Server ends a session 12 hours after sign-in, however active it is.
+  private func renew(_ ended: JoplinCredentials) async throws -> JoplinCredentials? {
+    if let renewal { _ = await renewal.result }
+    // Connecting checks a new session before adopting it. Leave that one alone.
+    guard let current = credentials, current.account == ended.account else { return nil }
+    if endedSessions.contains(ended.sessionID) { return current }
+    guard current.sessionID == ended.sessionID else { return nil }
+    if let renewal { return try await renewal.value }
+    let task = Task<JoplinCredentials?, Error> {
+      guard try await self.client.sessionExpired(current) else { return nil }
+      // Repeating a refused password could lock the account.
+      guard let password = current.password, password != self.refusedPassword else {
+        throw JoplinFault.http(401, "")
+      }
+      let fresh: JoplinCredentials
+      do {
+        fresh = try await self.client.login(
+          base: current.base, email: current.email, password: password)
+      } catch JoplinFault.http(let status, _) where status == 401 || status == 403 {
+        self.refusedPassword = password
+        throw JoplinFault.message(
+          "Joplin Server did not accept your saved password. Sign in again in Sync Settings.")
+      }
+      guard fresh.account == current.account else {
+        throw JoplinFault.message("The server returned a different account for this library.")
+      }
+      // Signing out meanwhile must not bring the session back.
+      guard self.credentials?.sessionID == current.sessionID else { throw CancellationError() }
+      self.endedSessions.insert(current.sessionID)
+      self.credentials = fresh
+      // Without the saved copy, the next launch renews again.
+      try? self.writeCredentials(fresh)
+      return fresh
+    }
+    renewal = task
+    defer { renewal = nil }
+    return try await task.value
   }
 
   func connect(serverURL: String, email: String, password: String) async throws {
@@ -119,6 +170,7 @@ import Foundation
     try writeCredentials(session)
     try store.setSyncCursor(session.account, for: "mobile-account")
     credentials = session
+    refusedPassword = nil
     self.serverURL = address.absoluteString
     self.email = user
     isConnected = true
@@ -195,6 +247,7 @@ import Foundation
     checkingAccess?.cancel()
     cancelPass()
     await passFinished()
+    await store.waitForBatchWrite()
     try deleteCredentials()
     credentials = nil
     personalKey = nil
@@ -230,6 +283,7 @@ import Foundation
     guard isConnected, !requiresEncryptionPassword else { return }
     // A running pass may have read the queue before the last edit.
     await passFinished()
+    await store.waitForBatchWrite()
     guard !Task.isCancelled, !foreground, isConnected, store.waitingCount > 0 else { return }
     _ = try? await sync()
   }
@@ -239,6 +293,8 @@ import Foundation
     timer = nil
     debounce?.cancel()
     debounce = nil
+    closing?.cancel()
+    closing = nil
   }
   func scheduleSync() {
     guard isConnected, foreground else { return }
@@ -246,10 +302,27 @@ import Foundation
     let delay = editDelay
     debounce = Task { [weak self] in
       do { try await Task.sleep(for: delay) } catch { return }
-      _ = try? await self?.sync()
+      await self?.syncLatest()
     }
   }
+  /// Uploads waiting edits now, when a note closes or the connection returns.
+  func syncWaiting() {
+    guard isConnected, foreground, store.waitingCount > 0 else { return }
+    closing?.cancel()
+    closing = Task { [weak self] in await self?.syncLatest() }
+  }
+  /// A running pass may have read the queue before the last edit. Joining it
+  /// would leave that edit until the next periodic sync.
+  private func syncLatest() async {
+    if inFlight != nil {
+      await passFinished()
+      guard !Task.isCancelled, foreground, isConnected, store.waitingCount > 0 else { return }
+    }
+    guard !Task.isCancelled else { return }
+    _ = try? await sync()
+  }
   func sync() async throws {
+    await store.waitForBatchWrite()
     if let inFlight { return try await inFlight.value }
     let session = try requireSession()
     isSyncing = true
@@ -948,8 +1021,10 @@ import Foundation
           throw JoplinFault.message(
             "The decrypted file does not match the attachment's authenticated size.")
         }
+        await self.store.waitForBatchWrite()
         try self.store.storeDownloadedResource(resource, source: clear)
       } else {
+        await self.store.waitForBatchWrite()
         try self.store.storeDownloadedResource(resource, source: file)
       }
       guard let url = self.store.syncResourceURL(id: id) else {

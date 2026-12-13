@@ -3,6 +3,7 @@ import QuickLook
 
 struct NoteEditorView<LibraryActions: View>: View {
     private let libraryActions: (LibraryNote) -> LibraryActions
+    private let matches: [String]
     let noteID: String
     var initialCapture: String? = nil
     @EnvironmentObject private var store: LibraryStore
@@ -27,11 +28,15 @@ struct NoteEditorView<LibraryActions: View>: View {
     @AppStorage("editorLineWidth") private var width = "Full"
     @AppStorage("appAccent") private var accent = "Ocean"
 
-    init(noteID: String, initialCapture: String? = nil, anchor:String = "",
+    init(noteID: String, initialCapture: String? = nil, anchor:String = "", matches: [String] = [],
+         startsTyping: NewNoteFocus? = nil, closed: ((String) -> Void)? = nil,
          @ViewBuilder libraryActions: @escaping (LibraryNote) -> LibraryActions) {
         self.libraryActions = libraryActions
+        self.matches = matches
         let instance = MobileWriter()
         instance.anchor = anchor
+        instance.startsTyping = startsTyping
+        instance.closed = closed
         _writer = StateObject(wrappedValue:instance)
         self.noteID = noteID
         self.initialCapture = initialCapture
@@ -46,7 +51,10 @@ struct NoteEditorView<LibraryActions: View>: View {
     }
     private var writingPreferences: [String: Any] {
         let color = MobileAccent.rgb(accent, dark:scheme == .dark, increasedContrast:contrast == .increased)
-        return ["auto":autoDownload, "size":fontSize * Double(textScale), "font":fontStyle, "leading":leading,
+        let theme = MobileTheme.named(accent)
+        return ["auto":autoDownload, "theme":theme == nil ? "" : accent,
+                "colors":theme?.editorColors(dark:scheme == .dark, increasedContrast:contrast == .increased) ?? [:],
+                "typeface":theme?.design == .serif ? "serif" : theme?.design == .rounded ? "rounded" : "", "size":fontSize * Double(textScale), "font":fontStyle, "leading":leading,
                 "width":width, "accent":String(format:"#%06X", color), "isDark":scheme == .dark]
     }
 
@@ -65,7 +73,8 @@ struct NoteEditorView<LibraryActions: View>: View {
                         .font(.callout).padding(6)
                 }
                 if finding { searchBar }
-                WriterWebView(writer: writer, note: note, settings: writingPreferences,store:store,sync:sync,privacy:privacy)
+                WriterWebView(writer: writer, note: note, settings: writingPreferences, matches: matches,
+                              store: store, sync: sync, privacy: privacy)
                 if focus {
                     Button { focus = false } label: { Label("Leave focus mode",systemImage:"arrow.down.right.and.arrow.up.left") }
                         .font(.footnote).padding(6)
@@ -93,6 +102,9 @@ struct NoteEditorView<LibraryActions: View>: View {
                 ToolbarItemGroup(placement: .topBarTrailing) { actions(note) }
             }
         }
+        .background(Color(uiColor:.editorPaper(theme:accent)).ignoresSafeArea())
+        .toolbarBackground(Color(uiColor:.editorPaper(theme:accent)),for:.navigationBar)
+        .toolbarBackground(.visible,for:.navigationBar)
         .toolbar(focus ? .hidden : .automatic,for:.navigationBar)
         .navigationBarTitleDisplayMode(.inline)
         .onReceive(writer.appLinks) { routes.receive($0) }
@@ -120,7 +132,10 @@ struct NoteEditorView<LibraryActions: View>: View {
             }
         }
         .onReceive(NotificationCenter.default.publisher(for:UIApplication.willResignActiveNotification)) { _ in
-            writer.flushWebEdits()
+            writer.pause()
+        }
+        .onReceive(NotificationCenter.default.publisher(for:UIApplication.didBecomeActiveNotification)) { _ in
+            writer.resume()
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .background {
@@ -205,7 +220,7 @@ struct NoteEditorView<LibraryActions: View>: View {
     }
     private var insertMenu: some View {
         NavigationStack {
-            List {
+            ThemedList {
                 Button("Choose file",systemImage:"doc") { writer.chooseInsertion(.attach) }
                 Button("Take photo",systemImage:"camera") { writer.chooseInsertion(.camera) }
                 Button("Photo library",systemImage:"photo.on.rectangle") { writer.chooseInsertion(.photos) }
@@ -244,33 +259,20 @@ struct NoteEditorView<LibraryActions: View>: View {
         finding = false; search = ""; writer.find("", backwards: false)
     }
 
-    private func location(of target: LibraryNote) -> String {
-        var cursor: String? = target.notebookID
-        var seen = Set<String>()
-        var parts = [String]()
-        var space = "Personal"
-        while let id = cursor, seen.insert(id).inserted,
-              let book = store.visibleNotebooks.first(where: { $0.id == id }) {
-            if let name = store.spaces.first(where: { $0.id == book.spaceID })?.title { space = name }
-            parts.append(book.title)
-            cursor = book.parentID
-        }
-        return ([space] + parts.reversed()).joined(separator:" › ")
-    }
-
     private var pickNote: some View {
         NavigationStack {
             List(store.visibleNotes.filter { $0.id != noteID && $0.deletedAt == 0 && privacy.allows(noteID:$0.id,notebookID:$0.notebookID) &&
-                (pickerSearch.isEmpty || $0.title.localizedCaseInsensitiveContains(pickerSearch)) }) { target in
+                (pickerSearch.isEmpty || MobileNoteText.title($0).localizedStandardContains(pickerSearch)) }) { target in
                 Button {
                     writer.finishPick(target); writer.sheet = nil
                 } label: {
                     VStack(alignment:.leading) {
-                        Text(target.title.isEmpty ? "Untitled note" : target.title)
-                        Text(location(of:target)).font(.caption).foregroundStyle(.secondary)
+                        Text(MobileNoteText.title(target))
+                        Text(store.noteLocation(target)).font(.caption).foregroundStyle(.secondary)
                     }
-                }
+                }.themedRows(card:true)
             }
+            .themedSurface(.list)
             .searchable(text:$pickerSearch,prompt:"Find a note")
             .navigationTitle("Link to note")
             .toolbar { ToolbarItem(placement:.cancellationAction) { Button("Cancel") { writer.sheet = nil } } }
@@ -278,7 +280,7 @@ struct NoteEditorView<LibraryActions: View>: View {
     }
     private var details: some View {
         NavigationStack {
-            List {
+            ThemedList {
                 if let note {
                     Section("Note information") {
                         if let count = writer.wordCount { LabeledContent("Words",value:count.formatted()) }
@@ -286,7 +288,7 @@ struct NoteEditorView<LibraryActions: View>: View {
                             Label(info.label, systemImage:"eye")
                             Text(info.reason).font(.subheadline).foregroundStyle(.secondary)
                         }
-                        LabeledContent("Updated",value:Date(timeIntervalSince1970:Double(note.updatedAt)/1000).formatted(date:.abbreviated,time:.shortened))
+                        LabeledContent("Updated",value:Date(timeIntervalSince1970:Double(note.editedAt)/1000).formatted(date:.abbreviated,time:.shortened))
                         LabeledContent("Created",value:Date(timeIntervalSince1970:Double(note.createdAt)/1000).formatted(date:.abbreviated,time:.shortened))
                     }
                     if !writer.headings.isEmpty {
@@ -303,12 +305,13 @@ struct NoteEditorView<LibraryActions: View>: View {
                                     RevisionPreview(version:version,writer:writer)
                                 } label: {
                                     VStack(alignment:.leading) {
-                                        Text(version.title.isEmpty ? "Untitled note" : version.title)
+                                        Text(MobileNoteText.title(version.title, body: version.body, markup: version.markupLanguage))
                                         Text(Date(timeIntervalSince1970:Double(version.updatedAt)/1000).formatted())
                                             .font(.caption).foregroundStyle(.secondary)
                                     }
-                                }
+                                }.themedRows(card:true)
                             }
+                            .themedSurface(.list)
                             .navigationTitle("Note history")
                             .overlay { if store.revisions(noteID:noteID).isEmpty { ContentUnavailableView("No saved versions",systemImage:"clock") } }
                         }
@@ -322,7 +325,7 @@ struct NoteEditorView<LibraryActions: View>: View {
                         let linked = store.backlinks(noteID:noteID).filter { privacy.allows(noteID:$0.id,notebookID:$0.notebookID) }
                         if linked.isEmpty { Text("No notes link here.").foregroundStyle(.secondary) }
                         ForEach(linked) { target in
-                            Button(target.title.isEmpty ? "Untitled note" : target.title) {
+                            Button(MobileNoteText.title(target)) {
                                 writer.sheet = nil; writer.linkedAnchor = ""; writer.linkedNote = target.id
                             }
                         }
@@ -348,7 +351,7 @@ private struct RevisionPreview: View {
             if let note = store.note(id:version.noteID), privacy.allows(noteID:note.id,notebookID:note.notebookID) {
                 ScrollView {
                     VStack(alignment:.leading,spacing:12) {
-                        Text(version.title.isEmpty ? "Untitled note" : version.title).font(.title2.bold())
+                        Text(MobileNoteText.title(version.title, body: version.body, markup: version.markupLanguage)).font(.title2.bold())
                         Text(preview).frame(maxWidth:.infinity,alignment:.leading).textSelection(.enabled)
                     }.padding()
                 }

@@ -1,6 +1,6 @@
 html[data-lots-private] #lots-app { visibility: hidden !important; }
 html[data-lots-window] body > #lots-privacy-screen {
-  display: grid !important; place-items: center; position: fixed; inset: 0; z-index: 2147483647;
+  display: grid !important; place-items: center; color-scheme: var(--lots-lock-scheme,light dark); position: fixed; inset: 0; z-index: 2147483647;
   background: var(--lots-lock-paper,#fbfcfd); color: var(--lots-lock-ink,#263245); font: 14px -apple-system, BlinkMacSystemFont, sans-serif;
   -webkit-app-region: drag;
 }

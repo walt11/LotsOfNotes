@@ -6,6 +6,31 @@
   const knownFields = new Set(['updated', 'created', 'title']);
   const defaultDirection = field => field === 'title' ? 'asc' : 'desc';
 
+  const plainMarkdown = body => body.replace(/!\[[^\]]*\]\([^)]*\)/g, '')
+      .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+      .replace(/(^|\n)\s{0,3}[#>*-]+\s?/g, ' ')
+      .replace(/[*_~\x60]/g, '');
+  // Use the same label in lists, sorting and pickers. Cache by snapshot, never by
+  // ID alone, so a changed or locked note cannot reuse an earlier preview.
+  const firstLines = new WeakMap();
+  const lineBreaks = /<\/?(?:p|div|ul|ol|li|h[1-6]|pre|blockquote|table|tr|summary)\b[^>]*>|<br\b[^>]*>|\r?\n/i;
+  function noteName(note) {
+    if (note?.title) return note.title;
+    if (!note || note.privacyLocked || note.protected) return 'Untitled';
+    const {body = '', markupLanguage} = note;
+    const cached = firstLines.get(note);
+    if (cached && cached.body === body && cached.markupLanguage === markupLanguage) return cached.name;
+    let name = 'Untitled';
+    for (const line of (body || '').slice(0,4000).split(lineBreaks)) {
+      if (!line.trim() || /<[^>]*$/.test(line)) continue;
+      const value = markupLanguage === 2 ? window.notesAPI.textFromHtml(line) : plainMarkdown(line);
+      const text = value.replace(/\s+/g,' ').trim();
+      if (text) { name = Array.from(text).slice(0,120).join(''); break; }
+    }
+    firstLines.set(note,{body,markupLanguage,name});
+    return name;
+  }
+
   const scan = value => fold(value).normalize('NFD').replace(/\p{M}+/gu, '');
   const filters = Object.freeze({
     'is:task': 'Open tasks', 'has:attachment': 'Attachments', 'is:pinned':'Pinned', 'is:starred':'Quick Access',
@@ -53,6 +78,29 @@
       }
     }
     return (offset ? '…' : '') + body.slice(offset, offset + 260);
+  }
+  // Escaped text with each search word marked, found the same way as the search.
+  const safe = text => text.replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';');
+  function marked(text, words) {
+    text = String(text);
+    if (!words.length) return safe(text);
+    let folded = '';
+    const offsets = [];
+    for (let i = 0; i < text.length; i++) {
+      const part = text[i].normalize('NFD').replace(/\p{M}+/gu,'').toLocaleLowerCase();
+      for (let j = 0; j < part.length; j++) offsets.push(i);
+      folded += part;
+    }
+    const hits = new Uint8Array(text.length);
+    for (const word of words) for (let at = folded.indexOf(word); word && at >= 0; at = folded.indexOf(word,at + word.length))
+      hits.fill(1,offsets[at],offsets[at + word.length - 1] + 1);
+    let html = '';
+    for (let start = 0, end; start < text.length; start = end) {
+      for (end = start + 1; end < text.length && hits[end] === hits[start]; end++);
+      const part = safe(text.slice(start,end));
+      html += hits[start] ? '<mark>' + part + '</mark>' : part;
+    }
+    return html;
   }
   // iOS stores the same optional scope string. Older shortcuts search the whole space.
   const scopes = new Set(['tasks', 'quick', 'templates', 'trash']);
@@ -136,12 +184,12 @@
     return (a,b) => {
       const pin = Number(pinned.has(b.id)) - Number(pinned.has(a.id));
       if (pin) return pin;
-      const difference = value.field === 'title' ? (a.title || 'Untitled').localeCompare(b.title || 'Untitled')
+      const difference = value.field === 'title' ? noteName(a).localeCompare(noteName(b))
         : value.field === 'created' ? a.createdAt - b.createdAt : a.updatedAt - b.updatedAt;
       return sign * difference || a.id.localeCompare(b.id);
     };
   }
 
   window.LotsSearches = Object.freeze({saved, match, put, remove, sort, setSort, resetSort, hasSort, comparator,
-    filters, parse, toggle, includes, excerpt, location, shortcut});
+    filters, parse, toggle, includes, marked, excerpt, location, shortcut, plainMarkdown, noteName});
 })();

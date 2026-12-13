@@ -167,7 +167,7 @@
     function message(text) { if (!closed) status.textContent = text; }
 
     function renderPreview(version) {
-      q('.lh-preview h3').textContent = version?.title || (version ? 'Untitled note' : '');
+      q('.lh-preview h3').textContent = version ? window.LotsSearches.noteName(version) : '';
       const body = q('.lh-body');
       body.replaceChildren();
       if (version) {

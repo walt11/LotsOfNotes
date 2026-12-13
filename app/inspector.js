@@ -186,7 +186,7 @@
           }
           if (entry.links.has(id)) {
             const path = window.lotsLinkPath?.(source.notebookId);
-            rows.push({key:source.id,title:(source.title || 'Untitled note') + (path ? ' — ' + path : '')});
+            rows.push({key:source.id,title:window.LotsSearches.noteName(source) + (path ? ' — ' + path : '')});
           }
         }
       }

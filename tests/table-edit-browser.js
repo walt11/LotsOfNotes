@@ -121,8 +121,11 @@ async function runTableEditBrowserRegression(useDatabase = true) {
       locate(body.querySelector('p'));
       const more = host.querySelector('[data-writer-action="more"]');
       more.scrollIntoView({block:'nearest',inline:'nearest'}); more.click();
-      const insert = host.querySelector('.lon-format-menu [data-writer-action="table"]');
-      assert(insert, 'Formatting menu did not offer Table');
+      // Phones keep Table on the scrolling bar and leave it out of More.
+      const compact = host.classList.contains('lon-touch') || !!host.querySelector('.lon-touch');
+      const tableCommand = () => host.querySelector(compact ? '.lon-tools [data-writer-action="table"]' : '.lon-format-menu [data-writer-action="table"]');
+      const insert = tableCommand();
+      assert(insert, 'Formatting controls did not offer Table');
       insert.click();
       assert(table()?.tBodies[0]?.rows[0]?.cells[0], 'The editing toolbar did not insert a table body');
       assert(focusCell() === table().rows[0].cells[0], 'New table did not put the typing caret in its first cell');
@@ -145,7 +148,7 @@ async function runTableEditBrowserRegression(useDatabase = true) {
       assert(table().rows[0].cells.length === 3 && body.querySelectorAll('table').length === 1,
         'Toolbar table edit inserted a nested table or failed to add a column');
       more.scrollIntoView({block:'nearest', inline:'nearest'}); more.click();
-      host.querySelector('.lon-format-menu [data-writer-action="table"]').click();
+      tableCommand().click();
       assert(!menu().hidden, 'More formatting did not offer actions on the existing table');
       menu().querySelector('[data-table-action="delete-column"]').click();
       locate(table().tBodies[0].rows[0].cells[0]); type('Fresh cell');

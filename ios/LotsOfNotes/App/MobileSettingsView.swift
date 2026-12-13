@@ -19,7 +19,7 @@ struct MobileSettingsView: View {
 
     var body: some View {
         NavigationStack {
-            Form {
+            ThemedForm {
                 Section("Sync") {
                     NavigationLink { RecoveryPanel() } label: {
                         Label("Sync and recovery",systemImage:"arrow.clockwise.icloud")
@@ -61,12 +61,21 @@ struct MobileSettingsView: View {
                     Text(autoDownloads ? "Opening a note downloads its attachments for offline use. Synced files can be offloaded after the retention period." : "Tap a file to download it. Synced files can be offloaded after the retention period.")
                 }
                 Section("Appearance") {
-                    Picker("Theme", selection: $appearance) { ForEach(["System","Light","Dark"], id: \.self) { Text($0) } }
-                    Picker("Accent", selection: $accent) {
-                        ForEach(["Ocean","Forest","Plum","Amber"], id: \.self) { name in
-                            Label { Text(name) } icon: { Image(systemName: "circle.fill").foregroundStyle(mobileAccent(name)) }.tag(name)
+                    Picker("Appearance", selection: $appearance) { ForEach(["System","Light","Dark"], id: \.self) { Text($0) } }
+                        // Menu pickers keep their first tint until rebuilt with the new one.
+                        .tint(mobileAccent(accent)).id("appearance." + accent)
+                    Picker("Theme", selection: $accent) {
+                        ForEach([("Workspace styles", MobileTheme.names), ("Classic", MobileAccent.names)], id: \.0) { group in
+                            Section(group.0) {
+                                ForEach(group.1, id: \.self) { name in
+                                    Label {
+                                        Text(MobileTheme.layouts[name] ?? name)
+                                    } icon: { mobileAccentSwatch(name) }.tag(name)
+                                }
+                            }
                         }
                     }
+                    .tint(mobileAccent(accent)).id("theme." + accent)
                 }
                 Section("Home Screen") {
                     NavigationLink("Capture") { CapturePreferences() }
@@ -114,7 +123,7 @@ private struct ServerSettingsView: View {
     @State private var message = ""
 
     var body: some View {
-        Form {
+        ThemedForm {
             if sync.isConnected {
                 Section("Account") {
                     NavigationLink("Sync and recovery") { RecoveryPanel() }
@@ -133,7 +142,7 @@ private struct ServerSettingsView: View {
                     Text("Use HTTPS. If the server omits version headers, this device compares the server copy before and after each update. Avoid editing the same note simultaneously on two devices.")
                     Text("Personal sync supports native Joplin encryption keys. Use Joplin for legacy keys and encrypted shares. Note history stays on this device.")
                 }
-                Section("Server account") {
+                Section {
                     TextField("Server address", text: $address).textContentType(.URL).keyboardType(.URL)
                         .textInputAutocapitalization(.never).autocorrectionDisabled()
                     TextField("Email", text: $email).textContentType(.username).keyboardType(.emailAddress)
@@ -148,6 +157,8 @@ private struct ServerSettingsView: View {
                             renewSession = false
                         }
                     }.disabled(working || address.isEmpty || email.isEmpty || password.isEmpty)
+                } header: { Text("Server account") } footer: {
+                    Text("Your password is kept in this device's Keychain so sync can stay signed in. Signing out removes it.")
                 }
             }
             if sync.encryptionEnabled {
@@ -238,7 +249,7 @@ struct InvitationsView: View {
     @State private var working = false
     @State private var message = ""
     var body: some View {
-        List {
+        ThemedList {
             if !message.isEmpty { Text(message).foregroundStyle(.red) }
             if working { ProgressView() }
             if !working && sync.invitations.filter({$0.status == 0}).isEmpty && message.isEmpty {
@@ -367,7 +378,7 @@ struct NotebookSharingView: View {
 
     var body: some View {
         NavigationStack {
-            Form {
+            ThemedForm {
                 if !privacy.allows(notebookID: notebookID) {
                     Label("Unlock this notebook to share it.", systemImage: "lock")
                 } else if !sync.isConnected {
@@ -471,7 +482,7 @@ private struct CapturePreferences: View {
     }
 
     var body: some View {
-        Form {
+        ThemedForm {
             Section {
                 destinations("Widgets and shortcuts",selection:$quick,defaultName:"Current space default")
                 destinations("Share extension",selection:$share,defaultName:"Personal › Inbox")
@@ -558,7 +569,7 @@ struct RecoveryPanel: View {
 
     var body: some View {
         let pending = Set(store.data.pending.values.map(\.item.id))
-        List {
+        ThemedList {
             Section("Synchronization") {
                 Label(sync.recoverySummary, systemImage: sync.isSyncing ? "arrow.triangle.2.circlepath" :
                       (sync.lastError == nil ? "icloud" : "exclamationmark.icloud")).font(.headline)
@@ -617,7 +628,7 @@ struct RecoveryPanel: View {
                     Text("Changes show how each draft differs from the current version. Reviewing leaves both unchanged.")
                         .font(.footnote).foregroundStyle(.secondary)
                     ForEach(conflicts) { note in
-                        DisclosureGroup(note.title.isEmpty ? "Untitled draft" : note.title) {
+                        DisclosureGroup(MobileNoteText.title(note)) {
                             ConflictReview(note:note)
                             resolutionActions(note)
                         }
@@ -627,7 +638,7 @@ struct RecoveryPanel: View {
             let queued = store.visibleNotes.filter { pending.contains($0.id) }
             if !queued.isEmpty {
                 Section("Waiting to upload") {
-                    ForEach(queued) { note in Label(note.title.isEmpty ? "Untitled" : note.title,systemImage:"doc.text") }
+                    ForEach(queued) { note in Label(MobileNoteText.title(note),systemImage:"doc.text") }
                 }
             }
         }.navigationTitle("Sync and recovery").navigationBarTitleDisplayMode(.inline)
@@ -764,8 +775,8 @@ private struct ConflictReview: View {
                          edits: [Int:ConflictComparison.Change], active: ConflictComparison.Change?) -> some View {
         VStack(alignment:.leading,spacing:6) {
             Text(caption).font(.headline)
-            Text(note.title.isEmpty ? "Untitled" : note.title).font(.subheadline.weight(.semibold))
-            Text(Date(timeIntervalSince1970:Double(note.updatedAt)/1000).formatted(date:.abbreviated,time:.shortened)).font(.caption).foregroundStyle(.secondary)
+            Text(MobileNoteText.title(note)).font(.subheadline.weight(.semibold))
+            Text(Date(timeIntervalSince1970:Double(note.editedAt)/1000).formatted(date:.abbreviated,time:.shortened)).font(.caption).foregroundStyle(.secondary)
             if text.isEmpty { Text("No text").foregroundStyle(.secondary) }
             ForEach(text.indices,id:\.self) { i in
                 if let edit = edits[i] {

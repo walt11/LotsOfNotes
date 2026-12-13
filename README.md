@@ -10,16 +10,20 @@ Open `dist/LotsOfNotes.app` in Finder. To build from source, extract the entire 
 
 ## Write and navigate on Mac · Build 22
 
-Click **New Note** or press **⌘N**. Enter a title and press Return to write. Use **⇧⌘F** for Focus mode, which hides the library and note list.
+Click **New Note** or press **⌘N**. Enter a title and press Return to write. The note joins the notebook or tag you are viewing, starts a checklist in To-do, and otherwise goes to Inbox. An untouched draft is discarded when you leave it. Adding a tag, adding a second notebook or copying the note’s app link keeps it. Lists, title sorting and note pickers use the first line when a title is blank. Use **⇧⌘F** for Focus mode, which hides the library and note list.
 
-Open **Settings** with **⌘,**. Under **Writing**, adjust font, text size, spacing and line length. With **Use a comfortable line length in Focus mode** enabled, the column adapts to the window and narrows in Focus. Moving the line length slider sets a fixed preference for both views, including **Full width** at the right end. Existing widths are preserved. **Appearance** controls light or dark mode, accent color and visibility of the original Joplin tutorial notes.
+Open **Settings** with **⌘,**. Under **Writing**, adjust font, text size, spacing and line length. New libraries start with a 720-pixel column. With **Use a comfortable line length in Focus mode** enabled, the column adapts to the window and narrows in Focus. Moving the line length slider sets a fixed preference for both views, including **Full width** at the right end. Existing widths are preserved. **Appearance** controls light or dark mode, workspace style and visibility of the original Joplin tutorial notes.
+
+On Mac, iPhone and iPad, **Theme → Workspace styles** changes how you browse and write. On Mac, Timeline puts a connected strip of notes below the page. Blueprint places a table above dot paper. Keepsake pairs a card gallery with a loose sheet. Letterpress moves its numbered index to the right. Field Journal stacks the library above dated slips alongside a bound page. Short windows use side columns to leave room for typing.
+
+On iPhone and iPad the styles keep native navigation. In Keepsake, long-press a card for note actions. Tasks, Trash, templates, mixed collections and accessibility text sizes keep a single-column list. The Classic choices keep the original layout. Switching styles preserves notes and writing preferences.
 
 Use **Edit → Undo** (⌘Z) and **Edit → Redo** (⇧⌘Z) or the curved arrows on the formatting bar. Title and body share up to 100 steps for the open note, fewer for large notes. This includes checkboxes, formatting, attachments, tables and replacements. Reversals autosave. A new edit clears Redo. Reopening the note, loading another revision or locking the editor clears this history. The Markdown source sheet has separate Undo and Redo controls.
 
 | Action | Where to find it |
 | --- | --- |
-| Search the library | **⌘G** |
-| Find or replace in this note | **⌘F** or **⌘R** |
+| Search the library | **⌥⌘F** |
+| Find or replace in this note | **⌘F** or **⌘R**. **⌘G** and **⇧⌘G** move between matches. |
 | Show or hide formatting | **Aa** or **⇧⌘A** |
 | Apply styles, colors, lists and tables | Bottom formatting bar. **More** holds tools that do not fit. |
 | Insert a note link or collapsible section | Formatting bar → **More** |
@@ -37,9 +41,15 @@ In **Find and Replace**, enable **Match case** or **Whole words** to narrow matc
 
 Toggle the sidebar with the toolbar button or **View → Toggle Sidebar**. It opens over the library in narrow windows. Use the chevrons to collapse sections and expand notebook trees. Drag pane dividers to resize, or choose **View → Reset Pane Widths**. The list’s **Sort and display notes** menu switches between previews and compact rows and sets sorting for the current notebook or tag. Pin a note to group it above others or click its star for **Quick Access**.
 
-Search begins in the location shown in the field. Use the scope button above the results to widen a search to the space, return to the original scope or search all accessible spaces. Add **Open tasks** (`is:task`), **Attachments** (`has:attachment`), **Pinned** (`is:pinned`), **Quick Access** (`is:starred`), **Pending sync** (`is:pending`) and **Conflicts** (`is:conflict`) from the filter menu or type the tokens. Click a filter to remove it. Saved searches appear under **All Notes**. If an edit removes a match, the active note stays open. Choose **Show in notebook** under **Outside these results** to reveal its location.
+Search marks matching words in the results and scrolls the open note to the first match. It begins in the location shown in the field. Use the scope button above the results to widen a search to the space, return to the original scope or search all accessible spaces. Add **Open tasks** (`is:task`), **Attachments** (`has:attachment`), **Pinned** (`is:pinned`), **Quick Access** (`is:starred`), **Pending sync** (`is:pending`) and **Conflicts** (`is:conflict`) from the filter menu or type the tokens. Click a filter to remove it. Saved searches appear under **All Notes**. If an edit removes a match, the active note stays open. Choose **Show in notebook** under **Outside these results** to reveal its location.
 
 ### Spaces, notes and notebooks
+
+Use the magnifying glass beside **Notebooks** to filter notebook names. Matching notebooks appear with their parents, even in a collapsed branch. Press **Return** to open the first match or **Escape** to restore the previous tree. Opening a note from search reveals its notebook and keeps the note results in place.
+
+Use **…** beside **Notebooks** to expand or collapse the tree, show or hide note counts, or switch from alphabetical to **Manual order**. Drag a notebook above or below another notebook under the same parent. With a notebook focused, use **⌥↑** or **⌥↓** to reorder it. Plain arrow keys navigate and open or close branches. The manual order syncs with the library. Each device remembers its display choice for each space.
+
+The **+** beside **Notebooks** creates a top-level notebook. To create a child, right-click its parent and choose **New subnotebook**.
 
 Click the space name or press **⌘J** to switch, create or rename a space. New top-level notebooks belong to the selected space. Subnotebooks inherit their parent’s space unless explicitly reassigned.
 
@@ -50,7 +60,9 @@ Use **⋯** in the editor or notebook heading, or right-click the corresponding 
 - **Notebook actions → Organize** includes rename, cover, notebook space, move and **Set as capture default** for eligible private notebooks. **Access and storage** contains offline files and local locks. **Share notebook** invites people to the notebook.
 - Choose **Notebook cover** to pick a folder, notebook or landscape, or upload an image. Folders and notebooks share [16 matching colors](assets/CoverColors.png) alongside their original designs. The preview keeps transparent areas. When the app detects a white background around the subject, turn off **Remove white background** to keep it. Click **Save** to apply the preview.
 
-Drag a note onto a notebook to move it. Option-drag or choose **Organize → Add to notebooks** for additional memberships with compatible sharing permissions. Edits update one note everywhere. Stock Joplin shows the primary notebook and may display Lots of Notes metadata notebooks. Share through the primary notebook.
+**⌘-click** notes to select several, or **⇧-click** for a range, then move, tag or trash them from the bar above the list. Press **Delete** in the list to move a note to Trash. **Undo** in the message or **⌘Z** restores it.
+
+Choose **Move** and select a destination, or drag a note onto a notebook. The app asks for confirmation if the move changes who can read the note. Option-drag or choose **Organize → Add to notebooks** for additional memberships with compatible sharing permissions. Edits update one note everywhere. Stock Joplin shows the primary notebook and may display Lots of Notes metadata notebooks. Share through the primary notebook.
 
 **Note actions → Open in New Window** opens a single private, writable note for editing. The app lock must be off, and the note and its parent notebooks must be unprotected. Keep notes with attachments, embedded images or formulas in the main window. The second window supports Undo, Redo, Find and Replace and follows the writing preferences. Use **Return to main window** to resume editing there. Attachment, formula and internal link insertion, notebook controls and note information require the main editor.
 
@@ -115,7 +127,7 @@ Use **Note actions → Organize → Protect note** or **Notebook actions → Acc
 
 Choose **Move notebook to Trash** from the notebook menu. If blocked, expand the listed categories to review local locks, Joplin locks, encryption or permissions. Authenticate to unlock a local item, or resolve a remote restriction and sync before choosing **Check again**. Eligible notes can move separately to a private destination.
 
-Use **Trash** to restore a note or notebook. Restore the parent notebook first when prompted. Clear any search to reveal **Empty Trash**. Check the space and counts carefully. Permanent deletions sync and affect shared notebooks.
+Use **Trash** to restore a note or notebook. If a note appears in several notebooks, the app asks before trashing it everywhere and identifies the space to restore it from. To remove just one secondary location, uncheck it under **Organize → Add to notebooks**. Restore the parent notebook first when prompted. Clear any search to reveal **Empty Trash**. Check the space and counts carefully. Permanent deletions sync and affect shared notebooks.
 
 ## Sharing and publishing
 

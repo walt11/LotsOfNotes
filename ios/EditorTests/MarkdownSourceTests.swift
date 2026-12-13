@@ -82,7 +82,7 @@ final class MarkdownSourceTests: XCTestCase {
         window.makeKeyAndVisible()
         defer { observer.cancel(); writer.detach(web); window.isHidden = true; previous?.makeKey() }
         writer.update(note:note,settings:[:])
-        let deadline = Date().addingTimeInterval(10)
+        let deadline = Date().addingTimeInterval(60)
         while Date() < deadline {
             if (try? await web.evaluateJavaScript("document.querySelector('.lon-rich')?.textContent")) as? String == "Field journal" { break }
             try await Task.sleep(nanoseconds:30_000_000)

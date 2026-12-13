@@ -16,7 +16,7 @@ struct WidgetPrivacySettings: View {
     @AppStorage("widgets.selectedNote") private var selected = ""
 
     var body: some View {
-        Form {
+        ThemedForm {
             Section {
                 Toggle("Show notes on Home Screen", isOn: $allowed).disabled(privacy.appLockEnabled)
                 if allowed && !privacy.appLockEnabled {
@@ -30,7 +30,7 @@ struct WidgetPrivacySettings: View {
                         Picker("Single note", selection: choice) {
                             Text("Choose a note").tag("")
                             ForEach(candidates) { note in
-                                Text(note.title.isEmpty ? "Untitled" : note.title).tag(note.id)
+                                Text(MobileNoteText.title(note)).tag(note.id)
                             }
                         }.pickerStyle(.navigationLink)
                     }

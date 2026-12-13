@@ -16,7 +16,7 @@ struct PortableImportView: View {
 
   var body: some View {
     NavigationStack {
-      Form {
+      ThemedForm {
         Section {
           if !completed {
             Button("Choose extracted folder") { picker = true }

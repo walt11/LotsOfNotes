@@ -229,23 +229,69 @@
         page.scrollTop=position.top;
     }
     document.addEventListener('selectionchange',rememberPosition);
+    // The system's selection menu is built natively. Tell it which styles are
+    // already on, never the selected text.
+    let selectionState='null';
+    function reportSelection() {
+        const format=noteID ? editor.selectedFormat() : null, state=JSON.stringify(format);
+        if (state===selectionState) return;
+        selectionState=state;
+        send('selection',{format}).catch(()=>{});
+    }
+    document.addEventListener('selectionchange',reportSelection);
     page.addEventListener('scroll',rememberPosition,{passive:true});
+    // Reopening a note returns to where it was left.
+    let scrollTimer=0, sentTop=0, resting;
+    function sendScroll() {
+        clearTimeout(scrollTimer); scrollTimer=0;
+        const top=Math.round(page.scrollTop);
+        if (!noteID || top===sentTop) return;
+        sentTop=top;
+        send('scroll',{top}).catch(()=>{});
+    }
+    page.addEventListener('scroll',()=>{ clearTimeout(scrollTimer); scrollTimer=setTimeout(sendScroll,250); },{passive:true});
     window.phoneWriter = {
         keyboardDidSettle: fitKeyboard,
         open(note) {
             cancelReveal();
             cancelAnimationFrame(positionFrame); positionFrame=0;
             resetWrites();
+            clearTimeout(scrollTimer); scrollTimer=0; resting=null;
+            selectionState='null';
             trackPosition=note.trackPosition===true;
             generation=note.generation;noteID=note.id;
             editor.open(note,{readOnly:note.readOnly,readOnlyLabel:note.readOnlyLabel,readOnlyReason:note.readOnlyReason});
             lastSaved=lastObserved=editor.snapshot();saveFailure=null;
+            sentTop=note.top||0;
+            if(note.top && !note.position && !note.anchor && !note.focus && !note.matches?.length) {
+                page.scrollTop=note.top;
+                requestAnimationFrame(()=>{ if(generation===note.generation) page.scrollTop=note.top; });
+            }
             if(trackPosition && note.position && !note.anchor) requestAnimationFrame(()=>{
                 if(generation===note.generation && noteID===note.id) restorePosition(note.position);
             });
+            if(note.matches?.length && !note.anchor) editor.showMatches(note.matches);
+            if(note.focus && !note.position && !note.anchor && !note.title && !note.readOnly) this.focus(note.focus);
             if(note.anchor) requestAnimationFrame(()=>{
                 if (generation===note.generation) window.LotsEditor.revealHeading(article.querySelector('[data-lon-anchor="'+CSS.escape(note.anchor)+'"]'));
             });
+        },
+        format(action, value, expected) {
+            if (!noteID || generation!==expected) return;
+            editor.formatSelection(action,value);
+            reportSelection();
+        },
+        showMatches(words, expected) {
+            if (noteID && generation===expected) editor.showMatches(words);
+        },
+        // A new note is ready to type in. A checklist starts in its first item.
+        focus(target) {
+            if(!noteID) return;
+            if(target!=='checklist') { editor.focusTitle(); return; }
+            editor.focusBody();
+            const row=article.querySelector('li');
+            if(row) { const range=document.createRange(); range.selectNodeContents(row); range.collapse(false);
+                getSelection().removeAllRanges(); getSelection().addRange(range); }
         },
         clear() {
             cancelReveal();
@@ -259,8 +305,26 @@
             if(file.noteID===noteID && (!file.generation || file.generation===generation)) editor.insertAttachment(file);
         },
         status(text) {editor.setStatus(text);},
+        pause() {
+            const typing=document.activeElement;
+            resting=host.contains(typing) && typing.matches('.lon-rich,textarea,input') ? {typing,generation} : null;
+            return this.flush();
+        },
+        wasTyping(expected) {
+            const waiting=resting?.generation===expected && generation===expected && !host.contains(document.activeElement);
+            if (!waiting) resting=null;
+            return waiting;
+        },
+        resume(expected) {
+            const {typing}=resting || {};
+            resting=null;
+            if (!typing || generation!==expected || !typing.isConnected) return;
+            if (typing===article) { if (article.isContentEditable) editor.restoreSelection(); }
+            else typing.focus({preventScroll:true});
+        },
         async flush() {
             const active=generation;
+            sendScroll();
             // Resign the keyboard while its input context is still alive so
             // committed IME text reaches the same native write path.
             if (host.contains(document.activeElement)) document.activeElement.blur();
@@ -277,14 +341,22 @@
             if (lastSaved!==lastObserved) throw Error("Pending local edits");
         },
         preferences(values) {
+            host.dataset.theme = (values.theme || "").toLowerCase();
             const style=document.documentElement.style;
             style.setProperty('--writing-size',Math.max(12,Math.min(72,Number(values.size)||16))+'px');
+            for (const name of ['paper','header','ink','dim','muted','rule']) {
+                const color=values.colors?.[name];
+                if (/^#[0-9a-f]{6}$/i.test(color)) style.setProperty('--'+name,color);
+                else style.removeProperty('--'+name);
+            }
+            const face={serif:'ui-serif,Georgia,serif',rounded:'ui-rounded,-apple-system,sans-serif'}[values.typeface];
+            if (face) style.setProperty('--ui-font',face); else style.removeProperty('--ui-font');
             if (/^#[0-9a-f]{6}$/i.test(values.accent)) {
                 style.setProperty('--accent',values.accent);
                 style.setProperty('--active','color-mix(in srgb, var(--paper), var(--accent) 15%)');
                 style.setProperty('--hover','color-mix(in srgb, var(--paper), var(--accent) 8%)');
             }
-            style.setProperty('--writing-font',values.font==='Serif'?'Georgia,serif':values.font==='Monospaced'?'ui-monospace,monospace':'-apple-system,sans-serif');
+            style.setProperty('--writing-font',values.font==='Serif'?'Georgia,serif':values.font==='Monospaced'?'ui-monospace,monospace':'var(--ui-font,-apple-system,sans-serif)');
             style.setProperty('--writing-leading',String(Math.max(1,Math.min(2.5,values.leading))));
             style.setProperty('--writing-max',values.width==='Comfortable'?'680px':'none');
             autoDownload=values.auto!==false;window.dispatchEvent(new Event('lots-download-preference'));
@@ -310,5 +382,5 @@
             return target.innerHTML;}
     };
     // Paste, links and external images are sanitized by the shared rich editor.
-    send('ready').catch(()=>{});
+    send('ready',{palettes:editor.palettes}).catch(()=>{});
 })();

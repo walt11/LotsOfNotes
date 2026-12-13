@@ -2,6 +2,8 @@
 
 Lots of Notes saves notes on the device and can synchronize them with a Joplin Server. Tap a writable note to start editing. A visual edit to an imported Markdown note saves rich text under its existing Joplin ID. Recently opened attachments stay available offline.
 
+A new note opens with the keyboard ready for a title. In To-do it starts a checklist. Leaving an untouched draft discards it. Adding a tag, adding a second notebook or copying the note’s app link keeps it even if you leave it blank. A note without a title uses its first line in lists, title sorting and note pickers.
+
 **Undo and Redo** are the curved arrows beside the paperclip. They work on the title and body, including checkbox toggles and attachments. With a hardware keyboard use ⌘Z and ⇧⌘Z. Each reversal saves like any other edit. The Markdown source sheet keeps separate controls for the draft.
 
 Opening a note starts a new history. The rich editor retains up to 100 steps, fewer for large notes. Editing after Undo clears Redo. Use version history for earlier saved content.
@@ -26,11 +28,19 @@ Long-press a note or notebook and tap **Copy App Link**. You can also use **Note
 
 From **List options → Sort notes**, choose a field and direction in a notebook or tag. Each notebook remembers its own choice. Tags remember their sort separately in each space. Use **Use default sort** to follow the library setting again. If the notebook has a synced arrangement, **Use manual order** restores it. Sorting by date or title on one device leaves that arrangement intact.
 
-Note lists show the title and date together, with up to one line of preview underneath. The current notebook name is omitted from its own note list. For a single line at standard text sizes, choose **List options → Use compact list**. **Show note previews** restores previews. The library tree keeps its expandable hierarchy and notebook counts. Tap Notebooks for a grid of covers.
+Note lists show the title and date together, with up to one line of preview underneath. The current notebook name is omitted from its own note list. Choose **List options → Select notes** to move, tag or trash several notes together. Tap **Undo** to bring back the most recent group. If a note appears in several notebooks, the app asks before moving it to Trash everywhere. For a single note in a secondary notebook, choose **Remove from This Notebook** to keep the note elsewhere. You can restore a trashed note in any of its spaces. Only the primary notebook’s space includes it in **Empty Trash**.
+
+For a single line at standard text sizes, choose **List options → Use compact list**. **Show note previews** restores previews. Tap **Notebooks** for a grid of covers. Tap the chevron beside a notebook to open or close its branch. Use **+** for a top-level notebook or long-press a parent and choose **New subnotebook**.
+
+Tap the magnifying glass beside **Notebooks** to find a notebook by name. Matches appear with their parents. Closing the filter restores the branches you had open. Opening a note from a search reveals its notebook in the Library while preserving the search.
+
+In a narrow iPad sidebar, choose **Filter notebooks** from the **…** menu instead.
+
+Tap **…** beside **Notebooks** to expand or collapse all branches, toggle note counts or change the sort order. Close any notebook filter and choose **Arrange…**, which turns on manual order. Drag the handles within a group, then tap **Done**. Subnotebooks stay with their parent. Manual order syncs with the library. Each device remembers your choice of alphabetical or manual order for each space.
 
 Long-press a notebook and tap **Change cover**. Tap a folder, notebook or landscape to use it. Folders and notebooks share [16 matching colors](../assets/CoverColors.png) alongside their original designs. To use your own image, tap **Choose a photo**. The preview keeps transparency and offers **Remove white background** when it detects white around the subject. Tap **Use photo** to apply it. Covers are local to this device.
 
-Swipe horizontally across the formatting bar to reach text styles, colors, tables, links and **More**. The list and checklist buttons sit next to the paperclip. Tap the paperclip to choose a file, take a photo, open the photo library, scan a document or draw. Cancel returns to the previous insertion point. The top row contains Find, Note information and one Note actions menu (…). The lower status row appears for messages and code block controls. An inline save warning clears after the latest edit saves successfully. Other warnings stay visible.
+The formatting bar starts with text style, Bold, Italic, bullets, checklist and the paperclip. Swipe across it for numbering, underline, colors, tables, links and **More**. The fixed button at the right hides the keyboard. A shadow at either edge indicates more tools in that direction. Tap the paperclip to choose a file, take a photo, open the photo library, scan a document or draw. Cancel returns to the previous insertion point. The top row contains Find, Note information and one Note actions menu (…). The lower status row appears for messages and code block controls. An inline save warning clears after the latest edit saves successfully. Other warnings stay visible.
 
 Code blocks highlight syntax offline as you type. Tap inside a block and use the menu beside **Leave code** to choose a language, switch back to **Auto**, or turn off colors with **Plain text**. Markdown fences keep their language.
 
@@ -38,7 +48,7 @@ In the visual editor, Return creates another task. Backspace on an empty task or
 
 ## Markdown and collapsible sections
 
-Choose **Import Markdown** from the note list menu to open one or more UTF-8 `.md` or `.markdown` files. Each becomes a new note titled from its filename. Imports from a notebook go there. Other lists use the private Inbox. The file limit is 16 MiB each and 64 MiB per selection. **Capture → Import files** still adds files as attachments.
+Choose **List options → Import, export and merge → Import Markdown** to open one or more UTF-8 `.md` or `.markdown` files. Each becomes a new note titled from its filename. Imports from a notebook go there. Other lists use the private Inbox. The file limit is 16 MiB each and 64 MiB per selection. **List options → New from… → Import files** still adds files as attachments.
 
 Choose **Note actions → Export → Markdown only** to share one note. Use **Export notes… → Markdown only** from a list for a ZIP with one file per note. Markdown notes export their stored source. Rich-text notes are converted, so some styling and merged cells may change. Attachment references remain linked to the Joplin library. Use HTML for downloaded attachments.
 
@@ -67,7 +77,7 @@ The editor’s Find button searches the current note. Use the up and down arrows
 
 If a restored library does not match the saved Joplin account, the app pauses sync. Sign in again with the original account in Sync Settings. The app verifies uploads before clearing them from the queue when the server only supplies a date or a weak revision check.
 
-Open **Settings → Joplin Server** in the library sidebar. Enter the server’s HTTPS base address and the email and password for your Joplin account. Notes save locally as you type. While the app is open, it schedules sync after edits, checks when returning to the foreground, and checks every five minutes. When you leave the app, it uses the short time iOS allows to upload waiting edits. Anything left uploads the next time you open it. Sync brings in attachment metadata. Opening a note downloads all its attached files, including filename-only links. Turn off **Settings → Attachments → Download when opening a note** to fetch files by tapping them. Synced copies become eligible for background cleanup after the selected retention period (seven days by default) without use. iOS chooses when to run background refresh. The app also checks while open. Opening the note again can download an offloaded file. Pending uploads and files in an open note stay on the device.
+Open **Settings → Joplin Server** in the library sidebar. Enter the server’s HTTPS base address and the email and password for your Joplin account. Joplin Server ends each session after 12 hours, so the app keeps the password in this device's Keychain and signs in again by itself. Signing out removes it. Notes save locally as you type. The app reopens where you left it, including the open note and how far down you were. While the app is open, it syncs as soon as you leave a note you changed, or 15 seconds after your last edit, checks when returning to the foreground, sends waiting edits when the connection returns, and checks every five minutes. When you leave the app, it uses the short time iOS allows to upload waiting edits. Anything left uploads the next time you open it. Sync brings in attachment metadata. Opening a note downloads all its attached files, including filename-only links. Turn off **Settings → Attachments → Download when opening a note** to fetch files by tapping them. Synced copies become eligible for background cleanup after the selected retention period (seven days by default) without use. iOS chooses when to run background refresh. The app also checks while open. Opening the note again can download an offloaded file. Pending uploads and files in an open note stay on the device.
 
 The attachment display menu appears only after the file renders successfully. A file without a working preview appears as a filename link. Download and retry actions remain available when needed.
 

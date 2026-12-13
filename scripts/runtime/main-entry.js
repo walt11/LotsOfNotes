@@ -99,7 +99,9 @@ function getWorkspaceMenu() {
       { type: 'separator' },
       command('Find in Note…', 'find', 'Command+F'),
       command('Find and Replace…', 'replace', 'Command+R'),
-      command('Search Notes…', 'global-search', 'Command+G'),
+      command('Find Next', 'find-next', 'Command+G'),
+      command('Find Previous', 'find-previous', 'Command+Shift+G'), { type: 'separator' },
+      command('Search Notes…', 'global-search', 'Command+Alt+F'),
       command('Search All Accessible Spaces…','search-spaces'),
     ] },
     { label: 'View', submenu: [
@@ -138,7 +140,7 @@ function getWriterMenu(owner, child) {
     focusedContent === child.webContents && BrowserWindow.getFocusedWindow() === child;
   const send = (label,action,accelerator) => ({label,accelerator,click(){
     if (!active()) return;
-    if (['find', 'replace', 'undo', 'redo'].includes(action)) child.webContents.send('lots:load-editor',{action});
+    if (['find', 'find-next', 'find-previous', 'replace', 'undo', 'redo'].includes(action)) child.webContents.send('lots:load-editor',{action});
     else if (shellWindows.has(owner)) owner.send('lots:writer-command',action);
   }});
   const menu = Menu.buildFromTemplate([
@@ -146,6 +148,7 @@ function getWriterMenu(owner, child) {
     {label:'File',submenu:[send('Save Note','save','Command+S'), send('Sync Now','sync'), {role:'close'}]},
     {label:'Edit',submenu:[...historyItems(send),{type:'separator'},{role:'cut'},{role:'copy'},
       {role:'paste'},{role:'selectAll'},{type:'separator'},send('Find in Note…','find','Command+F'),
+      send('Find Next','find-next','Command+G'),send('Find Previous','find-previous','Command+Shift+G'),
       send('Find and Replace…','replace','Command+R')]},
     {label:'View',submenu:[{label:'Keep Window on Top',type:'checkbox',accelerator:'Command+Shift+K',
       click(item){ if (active()) child.setAlwaysOnTop(item.checked); }},{role:'togglefullscreen'}]},

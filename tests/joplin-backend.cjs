@@ -138,6 +138,7 @@ async function localClient(core) {
     require('../app/import-upnote.js');
     require('../app/templates.js');
     require('../app/export.js');
+    require('../app/saved-searches.js');
     require('../app/adapter.js');
     let opened = false;
     window.notesAPI.ready.then(() => { opened = true; });
@@ -260,6 +261,17 @@ async function verifyEditor(api, core) {
     assert.ok(!choices.some(target => target.id === legacy));
     assert.equal(choices.find(target => target.id === id).notebook, 'Home / Recipes');
     assert.equal((await api.linkTarget(id)).title, 'Edited');
+    const titleless = await api.createNote(folder, '', '<p><br></p><h2>Apricot &amp; lime</h2><p>Details</p>');
+    assert.equal((await api.linkChoices(id)).find(row => row.id === titleless).title, 'Apricot & lime');
+    assert.equal((await api.linkTarget(titleless, id)).title, 'Apricot & lime');
+    assert.equal((await api.noteTags(titleless)).title, 'Apricot & lime');
+    assert.equal((await core.Note.load(titleless)).title, '', 'The first line is a display label only');
+    const originalPolicy = window.LotsPrivacy;
+    window.LotsPrivacy = {canAccessNote:()=>true,canAccessFolder:()=>true,isProtected:key=>key===top};
+    try {
+        assert.equal((await api.linkTarget(titleless, id)).title, 'Untitled',
+            'Do not copy protected body text into a link label');
+    } finally { window.LotsPrivacy = originalPolicy; }
     await api.renameNotebook(folder, 'Dinner');
     const rootBook = await api.createNotebook('Disposable tree');
     const nested = await api.createNotebook('Nested', rootBook);
@@ -338,6 +350,38 @@ async function verifyEditor(api, core) {
     assert.ok(await core.Note.load(source));
     await api.trashNotebook(doomed);
     await api.emptyTrash(await selection());
+    // Leaving an untouched new note removes it for good. Any use keeps it.
+    {
+        const notebookId = await api.createNotebook('Discard checks');
+        const make = async (body = '', tag = '') => {
+            const id = await api.createNote(notebookId,'',body,2,'');
+            if (tag) await api.changeTag(id,{title:tag},true);
+            return {id, body, tag, notebookId, updatedAt:(await core.Note.load(id)).updated_time};
+        };
+        for (const made of [await make(), await make('<ul><li>x</li></ul>'), await make('','Discard tag')]) {
+            assert.equal(await api.discardNote(made.id,made), true);
+            assert.ok(!await core.Note.load(made.id));
+            assert.ok(!(await core.NoteTag.all()).some(row => row.note_id === made.id));
+        }
+        const written = await make(), tagged = await make(), trashed = await make();
+        const organized = await make(), retagged = await make('', 'Initial tag');
+        const otherNotebook = await api.createNotebook('Additional location');
+        await api.organization.setMembership(organized.id,otherNotebook,true);
+        await api.changeTag(retagged.id,{id:(await core.Tag.loadByTitle(retagged.tag)).id},false);
+        await api.changeTag(retagged.id,{title:'Replacement tag'},true);
+        await api.saveNote(written.id,{body:'<p>Keep</p>'},written.updatedAt);
+        await api.changeTag(tagged.id,{title:'Wanted'},true);
+        await api.trashNote(trashed.id);
+        for (const made of [written,tagged,trashed,organized,retagged]) {
+            assert.equal(await api.discardNote(made.id,made), false);
+            assert.ok(await core.Note.load(made.id));
+        }
+        await api.organization.setMembership(organized.id,otherNotebook,false);
+        await core.Folder.delete(otherNotebook,{toTrash:false});
+        for (const made of [written,tagged,organized,retagged]) await core.Note.batchDelete([made.id],{toTrash:false});
+        await core.Note.batchDelete([trashed.id],{toTrash:false});
+        await core.Folder.delete(notebookId,{toTrash:false});
+    }
     for (const key of [conflict,source]) assert.ok(!await core.Note.load(key));
     for (const key of [doomed,child]) assert.ok(!await core.Folder.load(key));
     assert.ok(!(await core.NoteTag.all()).some(j=>j.note_id===source));
@@ -402,12 +446,15 @@ async function verifyRoundTrip(core, primaryDb, id, edited) {
     assert.equal(copy.markup_language, 2);
     assert.deepEqual((await core.Tag.tagsByNoteId(id)).map(t => t.title), ['Reference']);
     const sharedTag = await core.Tag.loadByTitle('Reference');
+    assert.ok(!(await window.notesAPI.pendingNoteIds()).includes(id), 'synced note is absent from the pending list');
     await core.Tag.removeNote(sharedTag.id, id);
     await core.Tag.addNoteTagByTitle(id, 'Peer tag');
+    assert.ok((await window.notesAPI.pendingNoteIds()).includes(id), 'tag assignment alone is pending');
     assert.match(copy.body, /<strong>tomatoes<\/strong>/);
     assert.equal((await core.Folder.load(copy.parent_id)).title, 'Dinner');
     await core.Note.save({ id, body: '<p><u>Edit from second client</u></p>' });
     await peer.start({ throwOnError: true });
+    assert.ok(!(await window.notesAPI.pendingNoteIds()).includes(id), 'synced tag leaves the pending list');
     await core.ItemChange.waitForAllSaved();
     core.BaseModel.setDb(primaryDb);
     settings = primarySettings;
@@ -423,8 +470,19 @@ async function verifyProtectedRecords(core, api, id) {
     const shareId = 'c'.repeat(32);
     const privateFolder = (await core.Note.load(id)).parent_id;
     const sharedFolder = await api.createNotebook('Household');
+    const subfolder = await api.createNotebook('Household child', sharedFolder);
+    const move = {notebookId: sharedFolder, expectedNotebookId: privateFolder,
+        expectedShare: '', expectedDestinationShare: ''};
     await core.Folder.save({ id: sharedFolder, share_id: shareId });
-    await api.saveNote(id, { notebookId: sharedFolder });
+    await assert.rejects(() => api.saveNote(id, move), /sharing changed/);
+    await assert.rejects(() => api.saveNote(id, {...move, notebookId: subfolder}), /sharing changed/);
+    await assert.rejects(() => api.saveNote(id, {...move, expectedNotebookId: subfolder,
+        expectedDestinationShare: shareId}), /sharing changed/);
+    assert.equal((await core.Note.load(id)).parent_id, privateFolder);
+    await api.saveNote(id, {...move, expectedDestinationShare: shareId});
+    const privateLink = await api.createNote(privateFolder, '', '<p>Private first line</p>');
+    assert.equal((await api.linkTarget(privateLink, id)).title, 'Untitled',
+        'A recently shared destination cannot receive a private first line even before share IDs propagate');
     // Stock Synchronizer calls updateAllShareIds before uploads, including
     // updateNoteShareIds below. Verify transitions in both directions.
     await core.Folder.updateNoteShareIds();

@@ -65,7 +65,10 @@ extension LibraryView {
             if parent == nil || data.byID[parent ?? ""]?.readOnly == false {
                 MobileNameForm(title: parent == nil ? "New notebook" : "New subnotebook", field: "Notebook name") { title in
                     let created = try store.createNotebook(title: title, parentID: parent, spaceID: parent == nil && space != "personal" ? space : nil)
-                    collapsedBooks.remove(parent ?? ""); showBooks = true; choose(.notebook(created.id))
+                    closeNotebookFilter()
+                    // From the tree or the gallery, stay there and show where it went.
+                    if inNotebookTree || scope.isShelf { returnToNotebook(created.id) }
+                    else { choose(.notebook(created.id)) }
                 }
             } else { unavailable }
         case .renameBook(let id):
@@ -80,7 +83,7 @@ extension LibraryView {
             if let book = data.byID[id], !book.readOnly {
                 MobileChoiceSheet(title: "Notebook space", context: moveSummary(book,data), options: store.spaces.map { .init(id: $0.id, title: $0.title, selected: $0.id == (book.spaceID ?? "personal")) }) { target in
                     try store.assignNotebook(id: id, spaceID: target == "personal" ? nil : target)
-                    space = target; choose(.notebook(id))
+                    returnToNotebook(id, in: target)
                 }
             } else { unavailable }
         case .moveBook(let id):
@@ -90,8 +93,7 @@ extension LibraryView {
                 MobileChoiceSheet(title:"Move notebook", context:moveSummary(book,data), options:roots + options, recent:recentDestinations) { target in
                     try store.moveNotebook(id: id, parentID: target.isEmpty ? nil : target)
                     rememberDestination(target)
-                    space = store.visibleNotebooks.first { $0.id == id }?.spaceID ?? "personal"
-                    choose(.notebook(id))
+                    returnToNotebook(id, in: store.visibleNotebooks.first { $0.id == id }?.spaceID ?? "personal")
                 }
             } else { unavailable }
         case .moveNote(let id), .useTemplate(let id):
@@ -99,17 +101,37 @@ extension LibraryView {
                 let usingTemplate: Bool = { if case .useTemplate = item { true } else { false } }()
                 let options = bookOptions(data,selected:usingTemplate ? nil : note.notebookID,share:usingTemplate ? nil : note.shareID)
                 MobileChoiceSheet(title:usingTemplate ? "Create note in" : "Move note to", options:options, recent:recentDestinations) { target in
-                    let placed: LibraryNote
-                    if usingTemplate { placed = try store.createFromTemplate(id: id, notebookID: target) }
-                    else {
+                    if usingTemplate {
+                        let created = try store.createFromTemplate(id: id, notebookID: target)
+                        rememberDestination(target)
+                        space = data.byID[target]?.spaceID ?? "personal"; show(created, scope: .notebook(target))
+                    } else {
+                        // Stay in the list, or in the open note, as when moving several.
                         try store.moveNote(id: id, to: target)
-                        guard let moved = store.note(id: id) else { throw LibraryError.unavailable }
-                        placed = moved
+                        rememberDestination(target)
+                        routes.announce("Moved to " + (data.byID[target]?.title ?? "notebook"))
                     }
-                    rememberDestination(target)
-                    space = data.byID[target]?.spaceID ?? "personal"; show(placed, scope: .notebook(target))
                 }
             } else { unavailable }
+        case .moveNotes(let ids):
+            let chosen = ids.compactMap { store.note(id: $0) }
+            let books = Set(chosen.map(\.notebookID))
+            if let first = chosen.first, chosen.count == ids.count {
+                MobileChoiceSheet(title:ids.count == 1 ? "Move note to" : "Move \(ids.count) notes to",
+                    options:bookOptions(data,selected:books.count == 1 ? first.notebookID : nil,share:first.shareID),
+                    recent:recentDestinations) { target in
+                    try store.moveNotes(ids: ids, to: target)
+                    rememberDestination(target)
+                    picked = nil
+                    routes.announce("Moved to " + (data.byID[target]?.title ?? "notebook"))
+                }
+            } else { unavailable }
+        case .tagNotes(let ids):
+            MobileTagForm(title: ids.count == 1 ? "Add tags" : "Tag \(ids.count) notes", selected: [:], available: data.tags.map(\.title)) { titles, _ in
+                try store.addTags(noteIDs: ids, titles: titles)
+                picked = nil
+                if !titles.isEmpty { routes.announce("Tags added") }
+            }
         case .memberships(let id):
             if let note = store.note(id: id), privacy.allows(noteID: id, notebookID: note.notebookID), !note.readOnly {
                 let options = bookOptions(data,selected:note.notebookID,share:note.shareID,memberships:note.notebookIDs)
@@ -128,7 +150,7 @@ extension LibraryView {
     }
     private func blockerSummary(_ id:String, _ data:LibraryCatalog) -> some View {
         NavigationStack {
-            List {
+            ThemedList {
                 if !store.canRead(notebookID:id) || data.byID[id]?.deletedAt != 0 {
                     unavailable
                 } else if let message = store.notebookTrashIssue(id:id) {
@@ -170,7 +192,7 @@ extension LibraryView {
 
     private func relocateNotes(_ root:String,_ data:LibraryCatalog) -> some View {
         let notes = data.movableNotes(from:root)
-        return List {
+        return ThemedList {
             Text("Choose a note and a destination outside this notebook. Protected items and conflict drafts stay in place.")
                 .font(.footnote).foregroundStyle(.secondary)
             if notes.isEmpty { Text("No more eligible notes").foregroundStyle(.secondary) }
@@ -245,7 +267,7 @@ private struct MobileNameForm: View {
     }
     var body: some View {
         NavigationStack {
-            Form {
+            ThemedForm {
                 TextField(field, text: $text).focused($focused).submitLabel(.done).onSubmit(save)
                 if let error { Text(error).foregroundStyle(.red) }
             }.navigationTitle(title).navigationBarTitleDisplayMode(.inline)
@@ -298,7 +320,7 @@ private struct MobileChoiceSheet: View {
         let recentItems = recent.compactMap { id in matching.first { $0.id == id && !$0.selected && $0.reason == nil } }
         let rest = matching.filter { !$0.selected && $0.reason == nil && !recent.contains($0.id) }
         let unavailable = matching.filter { !$0.selected && $0.reason != nil }
-        return List {
+        return ThemedList {
             if !context.isEmpty { Text(context).font(.footnote).foregroundStyle(.secondary) }
             if !current.isEmpty { Section(multiple ? "Selected" : "Current location") { rows(current) } }
             if !recentItems.isEmpty { Section("Recent") { rows(recentItems) } }
@@ -345,8 +367,9 @@ private struct MobileTagForm: View {
     @State private var name = ""
     @State private var error: String?
     @State private var original: [String:String]
-    let available: [String], onSave: ([String], [String:String]) throws -> Void
-    init(selected: [String:String], available: [String], onSave: @escaping ([String], [String:String]) throws -> Void) {
+    let title: String, available: [String], onSave: ([String], [String:String]) throws -> Void
+    init(title: String = "Edit tags", selected: [String:String], available: [String], onSave: @escaping ([String], [String:String]) throws -> Void) {
+        self.title = title
         _original = State(initialValue: selected)
         _selected = State(initialValue: Set(selected.values)); self.available = available; self.onSave = onSave
     }
@@ -354,7 +377,7 @@ private struct MobileTagForm: View {
     private func add() { if !trimmed.isEmpty { selected.insert(trimmed); name = "" } }
     var body: some View {
         NavigationStack {
-            Form {
+            ThemedForm {
                 HStack {
                     TextField("New tag", text: $name).textInputAutocapitalization(.never).submitLabel(.done).onSubmit(add)
                     Button("Add", action: add).disabled(trimmed.isEmpty)
@@ -369,7 +392,7 @@ private struct MobileTagForm: View {
                     }
                 }
                 if let error { Text(error).foregroundStyle(.red) }
-            }.navigationTitle("Edit tags").navigationBarTitleDisplayMode(.inline)
+            }.navigationTitle(title).navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                     ToolbarItem(placement: .confirmationAction) {

@@ -12,7 +12,8 @@ struct JoplinSyncItem: Codable, Equatable, Sendable {
   // The wire reader normalizes CRLF and decodes empty dates as zero.
   // Acknowledgement and conflict detection must use the same representation.
   private var wireBody: String {
-    body.contains("\r\n") ? body.replacingOccurrences(of: "\r\n", with: "\n") : body
+    // Most bodies use LF only. Skip the full string search when there is no CR.
+    body.utf8.contains(0x0D) ? body.replacingOccurrences(of: "\r\n", with: "\n") : body
   }
   private static func wireValue(_ key: String, _ value: String) -> String {
     JoplinWire.dates.contains(key) && value.isEmpty ? "0" : value
@@ -58,6 +59,7 @@ enum JoplinDeltaMutation: Sendable {
 }
 
 @MainActor protocol JoplinSyncStore: AnyObject {
+  func waitForBatchWrite() async
   var syncIssues: Int { get }
   var waitingCount: Int { get }
   func isCurrent(_ change: LibrarySyncChange) -> Bool
@@ -82,6 +84,7 @@ enum JoplinDeltaMutation: Sendable {
 }
 
 extension JoplinSyncStore {
+  func waitForBatchWrite() async {}
   func heldSyncItemIDs() -> Set<String> { [] }
   func applyConcurrentRemote(_ item: JoplinSyncItem) throws { try applyRemote(item) }
   var syncIssues: Int { 0 }
@@ -113,7 +116,7 @@ enum JoplinFault: LocalizedError {
     case .waitingForWifi: return "Waiting for Wi-Fi"
     case .http(let status, let code):
       switch status {
-      case 401: return "Your server session expired. Connect again."
+      case 401: return "Your server sign-in expired. Sign in again in Sync Settings."
       case 403: return "Joplin Server denied access. Check your notebook permissions."
       case 404: return "The requested item is no longer on this server."
       default: return "Joplin Server returned HTTP \(status)" + (code.isEmpty ? "." : " (\(code)).")

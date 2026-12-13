@@ -162,7 +162,16 @@
         await ready;
         const target = Number(core.Setting.value('sync.target'));
         if (!target) return [];
-        const rows = await core.Note.db().selectAll('SELECT n.id FROM notes n LEFT JOIN sync_items s ON s.item_id=n.id AND s.sync_target=? AND s.item_type=? WHERE n.is_conflict=0 AND (s.sync_time IS NULL OR n.updated_time>s.sync_time OR s.force_sync=1)',[target,core.Note.modelType()]);
+        // Adding a tag queues a separate NoteTag record without touching the note.
+        const rows = await core.Note.db().selectAll(`
+            SELECT n.id FROM notes n
+            LEFT JOIN sync_items s ON s.item_id=n.id AND s.sync_target=? AND s.item_type=?
+            WHERE n.is_conflict=0 AND (s.sync_time IS NULL OR n.updated_time>s.sync_time OR s.force_sync=1)
+            UNION
+            SELECT nt.note_id FROM note_tags nt JOIN notes n ON n.id=nt.note_id
+            LEFT JOIN sync_items s ON s.item_id=nt.id AND s.sync_target=? AND s.item_type=?
+            WHERE n.is_conflict=0 AND (s.sync_time IS NULL OR nt.updated_time>s.sync_time OR s.force_sync=1)`,
+            [target, core.Note.modelType(), target, core.NoteTag.modelType()]);
         return rows.map(r => r.id);
     }
     async function renameNotebook(id, title) {
@@ -362,6 +371,23 @@
         return core.Note.save(patch, options);
     }
 
+    // A parent can become shared before sync propagates its share_id to child
+    // folders. Check the live path, including missing or conflicting parents.
+    async function folderScope(folder, excludeProtected = false) {
+        const seen = new Set();
+        let share = '';
+        while (folder) {
+            if (seen.has(folder.id) || folder.deleted_time || folder.encryption_applied ||
+                (excludeProtected && window.LotsPrivacy?.isProtected?.(folder.id)) ||
+                !canAccessFolder(folder.id) || (share && folder.share_id && share !== folder.share_id)) return null;
+            seen.add(folder.id);
+            share = folder.share_id || share;
+            if (!folder.parent_id) return share;
+            folder = await core.Folder.load(folder.parent_id);
+        }
+        return null;
+    }
+
     // Serialize local edits. An editor that kept an older note open must reload or
     // explicitly preserve its draft before writing over a version received by sync.
     let writeQueue = Promise.resolve();
@@ -377,6 +403,11 @@
                 window.LotsPrivacy?.isProtected?.(destination.id) || window.LotsPrivacy?.isNoteProtected?.(id)))
                 throw Error('Sharing or protection changed. Review the destination again.');
             if (!note || !canEdit(note)) throw new Error('This note is unavailable for editing.');
+            if (changes.expectedDestinationShare !== undefined && (
+                note.parent_id !== changes.expectedNotebookId || (note.share_id || '') !== changes.expectedShare ||
+                await folderScope(await core.Folder.load(note.parent_id)) !== changes.expectedShare ||
+                await folderScope(destination) !== changes.expectedDestinationShare))
+                throw Error('The notebook or sharing changed. Review the move again.');
             if (changes.expectedShare !== undefined && (note.share_id || '') !== changes.expectedShare) {
                 const error = new Error('Note sharing changed. Review the destination before saving this draft.');
                 error.code = 'NOTE_CHANGED';
@@ -445,6 +476,11 @@
         return write;
     }
 
+    // Only call after access checks. The source title stays empty in storage.
+    function displayTitle(note) {
+        return window.LotsSearches.noteName({title:note.title, body:note.body, markupLanguage:note.markup_language});
+    }
+
     async function noteTags(noteId) {
         await ready;
         const [note, all, linked] = await Promise.all([
@@ -463,7 +499,7 @@
             for (const link of links) (allowed.has(link.note_id) ? visible : hidden).add(link.tag_id);
         }
         return {
-            title: note.title || 'Untitled', writable: canEdit(note),
+            title: displayTitle(note), writable: canEdit(note),
             tags: all.filter(tag => tag.title && !tag.encryption_applied && (!hidden.has(tag.id) || visible.has(tag.id)))
                 .map(tag => ({ id: tag.id, title: tag.title, applied: selected.has(tag.id) }))
                 .sort((a,b) => a.title.localeCompare(b.title)),
@@ -505,7 +541,11 @@
     async function linkChoices(excludeId) {
         await ready;
         const [items, notebooks] = await Promise.all([
-            core.Note.all({ fields: ['id','title','parent_id','updated_time','deleted_time','is_locked','encryption_applied','is_conflict'] }),
+            // Keep the picker lightweight, even with many long notes. The first
+            // line helper only needs a bounded sample for titleless notes.
+            core.Note.db().selectAll(`SELECT id, title, parent_id, updated_time, markup_language,
+                CASE WHEN coalesce(title, '') = '' THEN substr(body, 1, 4000) END AS body
+                FROM notes WHERE deleted_time = 0 AND is_locked = 0 AND encryption_applied = 0 AND is_conflict = 0`),
             core.Folder.all({ includeDeleted: false }),
         ]);
         const folders = new Map(notebooks.filter(f => !f.encryption_applied).map(f => [f.id, f]));
@@ -524,20 +564,28 @@
             return path;
         }
         return items.filter(n => n.id !== excludeId && folders.has(n.parent_id) && canAccessNote(n, notebooks) &&
-            window.lotsCanPickNote?.(n.id) !== false && !n.deleted_time &&
-            !n.is_conflict && !protectedBody(n)).map(n => ({
-                id: n.id, title: n.title || 'Untitled', notebook: window.lotsLinkPath?.(n.parent_id) || notebookPath(n.parent_id), updatedAt: n.updated_time,
+            window.lotsCanPickNote?.(n.id) !== false).map(n => ({
+                id: n.id, title: displayTitle(n), notebook: window.lotsLinkPath?.(n.parent_id) || notebookPath(n.parent_id), updatedAt: n.updated_time,
             })).sort((a,b) => b.updatedAt - a.updatedAt || a.title.localeCompare(b.title));
     }
 
-    async function linkTarget(id) {
+    async function linkTarget(id, sourceId) {
         await ready;
-        const note = await core.Note.load(id);
+        const [note, source] = await Promise.all([
+            core.Note.load(id), sourceId ? core.Note.load(sourceId, {fields:['id','parent_id','share_id']}) : null,
+        ]);
         if (!note || !canAccessNote(note) || window.lotsCanPickNote?.(id) === false ||
             note.deleted_time || note.is_conflict || protectedBody(note)) {
             throw new Error('This note is no longer available.');
         }
-        return {id: note.id, title: note.title || 'Untitled'};
+        // The picker is local. A link label is saved into the source note, so
+        // never copy body text across shares or out of a protected notebook.
+        const scope = note.share_id || '';
+        const labelAllowed = !note.title && (!sourceId || (source && (source.share_id || '') === scope &&
+            await folderScope(await core.Folder.load(source.parent_id)) === scope)) &&
+            await folderScope(await core.Folder.load(note.parent_id), true) === scope &&
+            !window.LotsPrivacy?.isNoteProtected?.(id) && canAccessNote(note);
+        return {id: note.id, title: note.title || (labelAllowed ? displayTitle(note) : 'Untitled')};
     }
 
     function writeHistory(id, expected, revisionId) {
@@ -653,6 +701,36 @@
         }
     }
 
+    // Remove a note that was created in this session and never changed. Anything
+    // written, moved, shared, tagged or organized since then keeps the note.
+    function discardNote(id, made) {
+        const work = writeQueue.then(async () => {
+            await ready;
+            // Secondary notebook memberships, pins and stars live on a catalog
+            // folder. Changing them leaves the note revision untouched.
+            const folders = await core.Folder.all({includeDeleted:false});
+            for (const folder of folders) {
+                const entries = window.LotsOrganization.fields(folder);
+                if (entries && Object.keys(entries).some(key => !entries[key]?.d &&
+                    (key === 'pin.'+id || key === 'star.'+id || key.startsWith('member.'+id+'.')))) return false;
+            }
+            const joins = await core.Note.db().selectAll('SELECT id, tag_id FROM note_tags WHERE note_id=?', [id]);
+            if (joins.length !== (made.tag ? 1 : 0)) return false;
+            if (made.tag && (await core.Tag.load(joins[0].tag_id))?.title !== made.tag) return false;
+            const note = await core.Note.load(id);
+            if (!note || note.deleted_time || note.is_conflict || note.share_id || note.title || (note.body || '') !== made.body ||
+                note.parent_id !== made.notebookId || note.updated_time !== made.updatedAt ||
+                Object.keys(window.LotsOrganization.fields(note) || {}).length || !canEdit(note)) return false;
+            const options = {toTrash:false, sourceDescription:'Discard an empty new note'};
+            if (joins.length) await core.NoteTag.batchDelete(joins.map(row => row.id), options);
+            await core.Note.batchDelete([id], options);
+            clearPickedResources(id);
+            return true;
+        });
+        writeQueue = work.catch(() => {});
+        return work;
+    }
+
     async function trashNote(id) {
         await ready;
         const note = await core.Note.load(id);
@@ -665,10 +743,12 @@
         clearPickedResources(id);
     }
 
-    async function restoreNote(id) {
+    async function restoreNote(id, expectedDeletion) {
         await ready;
         const note = await core.Note.load(id);
         if (!note || !canAccessNote(note) || !note.deleted_time) throw new Error('This note is unavailable.');
+        if (expectedDeletion !== undefined && expectedDeletion !== note.deleted_time)
+            throw Error('This note was trashed again. Review it in Trash before restoring.');
         if ((await core.Folder.load(note.parent_id))?.deleted_time) throw Error('Restore the notebook first.');
         checkTrashAccess(core.Note, note);
         if (note.is_conflict) {
@@ -1395,7 +1475,7 @@
         notebookTrashIssues,
         trashNotebook: (id, beforeMove) => setNotebookTrash(id, false, beforeMove),
         restoreNotebook: id => setNotebookTrash(id, true),
-        ready, snapshot, createNotebook, renameNotebook, createNote, chooseMarkdownFiles, saveNote, trashNote, restoreNote, emptyTrash,
+        ready, snapshot, createNotebook, renameNotebook, createNote, chooseMarkdownFiles, saveNote, trashNote, discardNote, restoreNote, emptyTrash,
         shareNotebook, invitations, settings, sync, pickAttachment, pickRichAttachment, resourceURL, openResource, openExternal,
         attachmentInfo, previewAttachment, downloadAttachment, viewAttachments,
         configureCache:(ids,days)=>attachmentCache.configure(ids,days),

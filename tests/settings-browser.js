@@ -49,7 +49,12 @@ function run() {
     assert(trigger.inert && root.dataset.measure==='automatic','default Focus measure');
     change('lineLength','3');
     assert(root.style.getPropertyValue('--writing-max')==='600px','custom width');
-    change('lineLength','17');change('font','serif');page('appearance');change('appearance','dark');change('theme','sage');
+    change('lineLength','17');change('font','serif');page('appearance');change('appearance','dark');
+    for(const option of root.querySelectorAll('[data-pref="theme"] option')) {
+        change('theme',option.value);
+        assert(root.dataset.theme===option.value&&getComputedStyle(root).getPropertyValue('--rail').trim()!=='','theme '+option.value);
+    }
+    change('theme','sage');
     assert(root.dataset.measure==='custom'&&root.dataset.appearance==='dark'&&root.dataset.theme==='sage','explicit full width and theme');
     page('sync');await settle();
     const password=q('input[type=password]');
@@ -64,7 +69,7 @@ function run() {
     settings.open();
     assert(q('[aria-current=page]').dataset.page==='import','last category retained');
     page('writing');q('[data-reset]').click();
-    assert(prefs.autoWidth&&prefs.font==='system'&&prefs.theme==='sage','reset leaves appearance alone');
+    assert(prefs.lineLength===6&&!prefs.autoWidth&&root.style.getPropertyValue('--writing-max')==='720px'&&prefs.font==='system'&&prefs.theme==='sage','reset leaves appearance alone');
     page('sync');await settle();
     window.dispatchEvent(new Event('lots-privacy-change'));
     assert(!q('.ln-settings-panel')&&!q('input[type=password]'),'privacy cleanup');

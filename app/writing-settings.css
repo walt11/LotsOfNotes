@@ -8,6 +8,39 @@
   --rail-label:var(--accent); --rail-selected:var(--active); --selected-secondary:var(--ink);
   --action-ink:var(--paper); --rail-hover:color-mix(in srgb,var(--paper) 90%,var(--accent));
 }
+/* Full themes replace every surface, the text and the typeface. MobileTheme.swift
+   holds the same colors for iPhone and iPad; tests/themes.cjs compares them. */
+#lots-app[data-theme="teal"] {
+  --paper:light-dark(#f3fafa,#0d2226); --list:light-dark(#e7f4f4,#10282c); --rail:light-dark(#d3e9ea,#091a1d); --header:light-dark(#dff0f0,#132e33);
+  --ink:light-dark(#12323a,#e2f5f5); --dim:light-dark(#34565a,#a9cacc); --rule:light-dark(#b5d4d6,#2c4d52); --accent:light-dark(#0a5f65,#74d5da);
+  --ui-font:"Avenir Next",-apple-system,sans-serif;
+}
+#lots-app[data-theme="indigo"] {
+  --paper:light-dark(#f6f6ff,#15152e); --list:light-dark(#ececfc,#1a1a37); --rail:light-dark(#dcdcf6,#101024); --header:light-dark(#e5e5fa,#202042);
+  --ink:light-dark(#22224a,#ececff); --dim:light-dark(#4a4a76,#b8b8de); --rule:light-dark(#c6c6e8,#393963); --accent:light-dark(#4546a8,#b3b6ff);
+}
+#lots-app[data-theme="rose"] {
+  --paper:light-dark(#fff7f9,#29151d); --list:light-dark(#fdebf0,#301a23); --rail:light-dark(#f8dbe4,#1f0f16); --header:light-dark(#fbe4eb,#391f2a);
+  --ink:light-dark(#43202d,#ffeaf0); --dim:light-dark(#704755,#deb7c4); --rule:light-dark(#eabfcd,#59343f); --accent:light-dark(#98305a,#ffa9c6);
+  --ui-font:"Avenir Next",-apple-system,sans-serif;
+}
+#lots-app[data-theme="olive"] {
+  --paper:light-dark(#faf9f5,#191918); --list:light-dark(#f4f3ef,#20201f); --rail:light-dark(#ebeae6,#141413); --header:light-dark(#f6f5f1,#262625);
+  --ink:light-dark(#191917,#f7f6f1); --dim:light-dark(#474743,#cac9c4); --rule:light-dark(#bebdb8,#53534d); --accent:light-dark(#222220,#ecebe6);
+  --ui-font:Georgia,serif; font-variant-numeric:lining-nums;
+}
+#lots-app[data-theme="mocha"] {
+  --paper:light-dark(#fbf5ee,#231a15); --list:light-dark(#f4eadf,#2a201a); --rail:light-dark(#e9dacb,#1a130f); --header:light-dark(#f1e5d8,#33271f);
+  --ink:light-dark(#3a271b,#f8ece2); --dim:light-dark(#654b3b,#d0b8a7); --rule:light-dark(#d8c1ac,#503e32); --accent:light-dark(#6e462e,#ddb79e);
+  --ui-font:Georgia,serif; font-variant-numeric:lining-nums;
+}
+#lots-app:is([data-theme="teal"],[data-theme="indigo"],[data-theme="rose"],[data-theme="olive"],[data-theme="mocha"]) {
+  --muted:var(--dim); --button-blue:var(--accent); --action-ink:var(--paper); --selected-secondary:var(--dim);
+  --active:color-mix(in srgb,var(--list),var(--accent) 16%); --hover:color-mix(in srgb,var(--list),var(--accent) 9%);
+  --rail-selected:color-mix(in srgb,var(--rail),var(--accent) 12%); --rail-hover:color-mix(in srgb,var(--rail),var(--accent) 7%);
+  --rail-label:var(--accent); --favorite:light-dark(#814b00,#ffd28a);
+}
+#lots-app:is([data-theme="teal"],[data-theme="indigo"],[data-theme="rose"],[data-theme="olive"],[data-theme="mocha"]) ::selection {background:color-mix(in srgb,var(--paper),var(--accent) 30%);color:var(--ink);}
 #lots-app[data-theme] :is(.org-primary,.la-primary) {color:var(--action-ink,var(--paper));}
 #lots-app[data-theme] button:focus-visible {outline-color:var(--accent);}
 #lots-app.focus-mode[data-measure="automatic"] .lon-page {
@@ -21,8 +54,8 @@
   box-shadow:0 15px 52px #16263442;
 }
 #lots-app .ln-settings-panel header {display:flex;align-items:center;justify-content:space-between;padding:11px 18px;border-bottom:1px solid var(--rule);}
-#lots-app .ln-settings-panel h2 {margin:0;font:630 17px/1.3 -apple-system,sans-serif;letter-spacing:-.02em;color:var(--ink);}
-#lots-app .ln-settings-panel h3 {grid-column:1/-1;margin:0;font:630 16px/1.3 -apple-system,sans-serif;color:var(--ink);}
+#lots-app .ln-settings-panel h2 {margin:0;font:630 17px/1.3 var(--ui-font,-apple-system,sans-serif);letter-spacing:-.02em;color:var(--ink);}
+#lots-app .ln-settings-panel h3 {grid-column:1/-1;margin:0;font:630 16px/1.3 var(--ui-font,-apple-system,sans-serif);color:var(--ink);}
 #lots-app .ln-settings-panel h4 {font-size:14px;margin:25px 0 0;}
 #lots-app .ln-settings-inside {display:flex;align-items:stretch;flex:1;min-height:0;}
 #lots-app .ln-settings-inside nav {flex:0 0 150px;overflow:auto;display:flex;flex-direction:column;align-items:stretch;gap:3px;padding:16px 9px;background:var(--rail);border-right:1px solid var(--rule);}
@@ -55,4 +88,238 @@
  #lots-app .ln-settings-content {padding:16px;}
  #lots-app .ln-settings-fields {gap:8px 14px;}
  #lots-app .ln-settings-fields .ln-type-preview {display:none;}
+}
+
+/* Stored theme keys are stable across upgrades. Keep pane resizing, custom
+   widths and compact rows independent of the workspace's visual style. */
+
+/* Timeline — a continuous track with a stop at each note. */
+#lots-app[data-theme="teal"] {--toolbar-height:49px;}
+#lots-app[data-theme="teal"] :is(.ln-nav,.ln-bookrow,.ln-group,.ln-search,.ln-icon) {border-radius:30px;}
+#lots-app[data-theme="teal"] .ln-side-scroll > .ln-nav {min-height:37px;margin-bottom:2px;}
+#lots-app[data-theme="teal"] .ln-nav .count {background:var(--paper);padding:1px 7px;border-radius:16px;}
+#lots-app[data-theme="teal"] :is(.ln-space,.ln-listbar,.ln-editorbar) {border-bottom:0;}
+#lots-app[data-theme="teal"] .ln-listbar {background:var(--list);}
+#lots-app[data-theme="teal"] .ln-row {
+  padding-inline-start:32px;border-radius:14px;
+  background-image:linear-gradient(var(--rule),var(--rule));background-size:2px 100%;
+  background-position:15px 0;background-repeat:no-repeat;
+}
+#lots-app[data-theme="teal"]:not(.compact-list) .ln-row {padding-block:13px;}
+#lots-app[data-theme="teal"] .ln-row::before {
+  content:"";position:absolute;left:11px;top:18px;width:10px;height:10px;
+  background:var(--paper);border:2px solid var(--accent);border-radius:50%;
+}
+#lots-app[data-theme="teal"].compact-list .ln-row::before {top:11px;}
+#lots-app[data-theme="teal"] .ln-row::after {display:none;}
+#lots-app[data-theme="teal"] .ln-row:is(.selected,.picked) {box-shadow:none;background-color:var(--active);}
+#lots-app[data-theme="teal"] .ln-row:is(.selected,.picked)::before {background:var(--accent);box-shadow:0 0 0 4px var(--paper);}
+#lots-app[data-theme="teal"] .ln-row .ln-thumb {border-radius:50%;}
+
+/* Blueprint — squared-off instruments and a compact two-column index. */
+#lots-app[data-theme="indigo"] {--toolbar-height:37px;}
+#lots-app[data-theme="indigo"] :is(.ln-nav,.ln-group,.ln-bookrow,.ln-row,.ln-icon,.ln-search,.ln-thumb) {border-radius:0;}
+#lots-app[data-theme="indigo"] :is(.ln-list-title,.ln-space-switch,.ln-list-group,.ln-meta,.ln-nav .count,.ln-listfoot) {
+  font-family:ui-monospace,Menlo,monospace;font-size:11px;font-weight:600;letter-spacing:.045em;
+}
+#lots-app[data-theme="indigo"] :is(.ln-list-title,.ln-space-switch,.ln-list-group) {text-transform:uppercase;}
+#lots-app[data-theme="indigo"] :is(.ln-search,.ln-titlebar .ln-icon) {box-shadow:inset 0 0 0 1px var(--rule);}
+#lots-app[data-theme="indigo"] .ln-results {padding:0;}
+#lots-app[data-theme="indigo"] .ln-row {border-bottom:1px solid var(--rule);padding-inline:10px;}
+#lots-app[data-theme="indigo"] .ln-row::after {display:none;}
+#lots-app[data-theme="indigo"]:not(.compact-list) .ln-row:where(:not(:has(.ln-thumb:not([hidden])))) {
+  display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;column-gap:5px;
+}
+#lots-app[data-theme="indigo"]:not(.compact-list) .ln-row .ln-meta {grid-area:1/2;margin:0;gap:3px;}
+#lots-app[data-theme="indigo"] .ln-row :is(.excerpt,.ln-path) {grid-column:1/-1;}
+#lots-app[data-theme="indigo"] .ln-row .excerpt {-webkit-line-clamp:1;}
+@container notes (max-width:250px) {
+  #lots-app[data-theme="indigo"]:not(.compact-list) .ln-row .ln-meta {grid-area:auto/1/-1;margin-top:3px;}
+}
+
+/* Keepsake — a stack of rounded journal entries with a dateline. */
+#lots-app[data-theme="rose"] {--toolbar-height:50px;}
+#lots-app[data-theme="rose"] :is(.ln-search,.ln-nav,.ln-bookrow,.ln-group,.ln-icon) {border-radius:24px;}
+#lots-app[data-theme="rose"] .ln-side-scroll > .ln-nav {min-height:38px;margin-bottom:3px;}
+#lots-app[data-theme="rose"] .ln-side-scroll > .ln-nav.selected {background:var(--paper);box-shadow:0 2px 6px #52112e14;}
+#lots-app[data-theme="rose"] :is(.ln-space-switch,.ln-list-title) {font:italic 18px Georgia,serif;}
+#lots-app[data-theme="rose"] .ln-results {padding:9px;}
+#lots-app[data-theme="rose"] .ln-row {border-radius:15px;margin-bottom:4px;box-shadow:inset 0 0 0 1px var(--rule);}
+#lots-app[data-theme="rose"] .ln-row:not(:is(.selected,.picked,:hover)) {background:var(--paper);}
+#lots-app[data-theme="rose"] .ln-row:is(.selected,.picked) {box-shadow:inset 0 0 0 2px var(--accent);}
+#lots-app[data-theme="rose"] .ln-row::after {display:none;}
+#lots-app[data-theme="rose"]:not(.compact-list) .ln-row > * {flex:none;}
+#lots-app[data-theme="rose"]:not(.compact-list) .ln-row {
+  padding:15px;margin-bottom:10px;display:flex;flex-direction:column;align-items:stretch;gap:3px;
+}
+#lots-app[data-theme="rose"]:not(.compact-list) .ln-row .ln-meta {order:-2;margin:0 0 4px;font-weight:600;}
+#lots-app[data-theme="rose"]:not(.compact-list) .ln-row strong {font:italic 18px/1.25 Georgia,serif;}
+#lots-app[data-theme="rose"]:not(.compact-list) .ln-row .ln-thumb {order:-1;width:100%;aspect-ratio:2.6;border-radius:9px;margin:0 0 6px;}
+
+/* Letterpress — newspaper mastheads, fine rules and multi-line headlines. */
+#lots-app[data-theme="olive"] :is(.ln-space,.ln-listbar,.ln-editorbar) {border-bottom:4px double var(--ink);}
+#lots-app[data-theme="olive"] :is(.ln-list-title,.ln-space-switch) {font:bold 19px/1.2 "Iowan Old Style",Georgia,serif;}
+#lots-app[data-theme="olive"] :is(.ln-list-group,.ln-meta,.ln-group .ln-nav) {font-variant:small-caps;letter-spacing:.06em;}
+#lots-app[data-theme="olive"] :is(.ln-search,.ln-row,.ln-nav,.ln-bookrow,.ln-group,.ln-icon) {border-radius:0;}
+#lots-app[data-theme="olive"] .ln-search {background:transparent;border-bottom:1px solid var(--ink);}
+#lots-app[data-theme="olive"] .ln-side-scroll > .ln-nav {border-bottom:1px solid var(--rule);min-height:34px;}
+#lots-app[data-theme="olive"]:not(.compact-list) .ln-row {padding-block:15px;}
+#lots-app[data-theme="olive"]:not(.compact-list) .ln-row strong {
+  font:bold 19px/1.14 "Iowan Old Style",Georgia,serif;white-space:normal;overflow-wrap:anywhere;
+  display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;
+}
+#lots-app[data-theme="olive"]:not(.compact-list) .ln-row .excerpt {line-height:1.4;margin-block:6px;-webkit-line-clamp:3;}
+#lots-app[data-theme="olive"] .ln-row:is(.selected,.picked) {box-shadow:inset 0 -2px var(--accent),inset 0 1px var(--accent);}
+#lots-app[data-theme="olive"] .ln-row .ln-thumb {border-radius:0;filter:grayscale(1);}
+
+/* Field Journal — stitched binding, tabbed dividers and paper slips. */
+#lots-app[data-theme="mocha"] .ln-side-scroll {
+  padding-inline-start:15px;box-shadow:inset 6px 0 var(--accent),inset 8px 0 var(--rule);
+}
+#lots-app[data-theme="mocha"] .ln-side-scroll > .ln-nav {
+  min-height:35px;border-radius:4px 15px 15px 4px;margin-bottom:3px;background:var(--header);
+}
+#lots-app[data-theme="mocha"] .ln-side-scroll > .ln-nav:hover {background:var(--rail-hover);}
+#lots-app[data-theme="mocha"] .ln-side-scroll > .ln-nav.selected {background:var(--paper);box-shadow:inset 5px 0 var(--accent);}
+#lots-app[data-theme="mocha"] :is(.ln-space,.ln-listbar,.ln-editorbar) {border-bottom:1px dashed var(--accent);}
+#lots-app[data-theme="mocha"] .ln-row {
+  border-radius:3px;margin-block:3px;box-shadow:inset 3px 0 var(--rule),0 1px var(--rule);padding-inline-start:14px;
+}
+#lots-app[data-theme="mocha"] .ln-row:not(:is(.selected,.picked,:hover)) {background:var(--paper);}
+#lots-app[data-theme="mocha"] .ln-row:is(.selected,.picked) {box-shadow:inset 6px 0 var(--accent),0 1px var(--rule);}
+#lots-app[data-theme="mocha"] .ln-row::after {display:none;}
+#lots-app[data-theme="mocha"]:not(.compact-list) .ln-row {padding-block:12px;}
+#lots-app[data-theme="mocha"]:not(.compact-list) .ln-meta {
+  border-top:1px dashed var(--rule);margin-top:8px;padding-top:5px;font:11px ui-monospace,Menlo,monospace;
+}
+
+/* The workspace owns the arrangement. Reuse the live editor and results so
+   swapping styles never reparents an active text selection or a dragged note.
+   The shelf, focus mode and detached editors keep their own layout. */
+@media (min-height:620px) {
+  #lots-app:is([data-theme="teal"],[data-theme="indigo"]):not(.focus-mode,.show-shelf,.detached) {
+    grid-template-columns:var(--visible-sidebar) minmax(0,1fr);
+    --dock:clamp(210px,29vh,340px);
+  }
+  #lots-app[data-theme="teal"]:not(.focus-mode,.show-shelf) {
+    grid-template-rows:var(--titlebar-height) minmax(0,1fr) var(--dock);
+  }
+  #lots-app[data-theme="indigo"]:not(.focus-mode,.show-shelf) {
+    grid-template-rows:var(--titlebar-height) var(--dock) minmax(0,1fr);
+  }
+  #lots-app:is([data-theme="teal"],[data-theme="indigo"]):not(.focus-mode,.show-shelf) .ln-list {
+    --toolbar-height:34px;grid-column:2;border:0;overflow:auto;
+  }
+  #lots-app:is([data-theme="teal"],[data-theme="indigo"]):not(.focus-mode,.show-shelf) .ln-list .ln-resizer {display:none;}
+  #lots-app:is([data-theme="teal"],[data-theme="indigo"]):not(.focus-mode,.show-shelf) .ln-results {min-height:80px;}
+  #lots-app:is([data-theme="teal"],[data-theme="indigo"]):not(.focus-mode,.show-shelf) .ln-listfoot {
+    padding-block:2px;font-size:11px;flex:none;
+  }
+  #lots-app[data-theme="teal"]:not(.focus-mode,.show-shelf) .ln-list {grid-row:3;border-top:1px solid var(--rule);}
+  #lots-app[data-theme="teal"]:not(.focus-mode,.show-shelf) .ln-editorpane {grid-area:2/2;}
+  #lots-app[data-theme="teal"]:not(.focus-mode,.show-shelf) .ln-results:not(:has(.ln-task-jump)) {
+    display:grid;grid-template-columns:repeat(auto-fill,minmax(min(195px,100%),1fr));
+    grid-auto-rows:max-content;align-content:start;
+  }
+  #lots-app[data-theme="teal"]:not(.focus-mode,.show-shelf) .ln-results > :not(.ln-row) {grid-column:1/-1;}
+  #lots-app[data-theme="teal"]:not(.focus-mode,.show-shelf) .ln-results:not(:has(.ln-task-jump)) .ln-row {
+    /* Buttons center their content, so a stretched row would drop short titles. */
+    min-width:0;align-self:start;padding:23px 14px 10px;
+    background-size:100% 2px;background-position:0 10px;
+  }
+  #lots-app[data-theme="teal"]:not(.focus-mode,.show-shelf) .ln-results:not(:has(.ln-task-jump)) .ln-row::before {top:6px;left:16px;}
+  #lots-app[data-theme="teal"]:not(.compact-list,.focus-mode,.show-shelf) .ln-row .ln-meta {margin-top:5px;font-weight:600;}
+  #lots-app[data-theme="teal"][data-measure="automatic"]:not(.focus-mode) .ln-editorpane .lon-page {max-width:850px;}
+  #lots-app[data-theme="indigo"]:not(.focus-mode,.show-shelf) .ln-editorpane {grid-area:3/2;border-top:2px solid var(--accent);}
+  #lots-app[data-theme="indigo"]:not(.focus-mode,.show-shelf) .ln-listbar {background:var(--header);}
+  #lots-app[data-theme="indigo"]:not(.focus-mode,.show-shelf,.compact-list) .ln-list .ln-results .ln-row {
+    display:grid;grid-template-columns:minmax(110px,28%) minmax(0,1fr) auto;
+    gap:0 12px;align-items:center;min-height:35px;padding:5px 12px;
+  }
+  #lots-app[data-theme="indigo"]:not(.compact-list) .ln-results .ln-row strong {grid-area:1/1;}
+  #lots-app[data-theme="indigo"]:not(.compact-list) .ln-results .ln-row .excerpt {grid-area:1/2;margin:0;border-left:1px solid var(--rule);padding-left:12px;}
+  #lots-app[data-theme="indigo"]:not(.compact-list) .ln-results .ln-row .ln-meta {grid-area:1/3;margin:0;}
+  #lots-app[data-theme="indigo"]:not(.compact-list) .ln-results .ln-row .ln-thumb {display:none;}
+  #lots-app[data-theme="indigo"]:not(.compact-list) .ln-results .ln-row .ln-path {grid-area:2/1/3/3;}
+  #lots-app[data-theme="indigo"] .ln-results .ln-row:nth-child(even):not(:hover,.picked,.selected) {background:var(--paper);}
+}
+@media (min-width:940px) and (min-height:620px) {
+  #lots-app:is([data-theme="teal"],[data-theme="indigo"]):not(.focus-mode,.show-shelf) .ln-sidebar {grid-row:2/-1;}
+}
+
+/* Keepsake's cards sit alongside a loose sheet of paper. */
+#lots-app[data-theme="rose"]:not(.focus-mode,.show-shelf,.detached) {
+  background:var(--list);
+  --list-width:clamp(352px,33vw,452px);
+}
+#lots-app[data-theme="rose"]:not(.focus-mode,.show-shelf) .ln-editorpane {
+  margin:12px 14px 14px 5px;border-radius:18px;box-shadow:0 4px 16px #42122514;
+}
+#lots-app[data-theme="rose"] .ln-editorbar {border-radius:18px 18px 0 0;}
+#lots-app[data-theme="rose"] .ln-list {border:0;}
+#lots-app[data-theme="rose"] .ln-listbar {background:var(--list);border:0;}
+#lots-app[data-theme="rose"] .ln-results:not(:has(.ln-task-jump)) {
+  display:grid;grid-template-columns:repeat(auto-fill,minmax(min(156px,100%),1fr));grid-auto-rows:max-content;gap:10px;
+  align-content:start;align-items:stretch;
+}
+#lots-app[data-theme="rose"] .ln-results > :not(.ln-row) {grid-column:1/-1;}
+#lots-app[data-theme="rose"]:not(.compact-list) .ln-results .ln-row {margin:0;min-width:0;min-height:154px;padding:14px;}
+#lots-app[data-theme="rose"]:not(.compact-list) .ln-results .ln-row strong {
+  white-space:normal;overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;
+}
+#lots-app[data-theme="rose"]:not(.compact-list) .ln-results .excerpt {-webkit-line-clamp:3;}
+
+/* Letterpress reserves the middle for a feature and the right for the index. */
+#lots-app[data-theme="olive"]:not(.focus-mode,.show-shelf,.detached) {
+  grid-template-columns:var(--visible-sidebar) minmax(0,1fr) var(--visible-list);
+}
+#lots-app[data-theme="olive"]:not(.focus-mode,.show-shelf) .ln-editorpane {grid-column:2;}
+#lots-app[data-theme="olive"]:not(.focus-mode,.show-shelf) .ln-list {grid-column:3;border-left:1px solid var(--ink);border-right:0;}
+#lots-app[data-theme="olive"] .ln-list .ln-resizer {right:auto;left:-3px;}
+#lots-app[data-theme="olive"] .ln-list .ln-list-title {text-transform:uppercase;letter-spacing:.04em;font-size:14px;}
+#lots-app[data-theme="olive"] .ln-results {counter-reset:folio;}
+#lots-app[data-theme="olive"] .ln-results .ln-row {counter-increment:folio;}
+#lots-app[data-theme="olive"] .ln-results .ln-row::before {
+  display:block;content:counter(folio,decimal-leading-zero) "  /";font:italic 12px Georgia,serif;color:var(--dim);margin-bottom:4px;
+}
+
+/* A bound spread with the library and index on the same leaf. */
+@media (min-width:940px) and (min-height:620px) {
+  #lots-app[data-theme="mocha"]:not(.focus-mode,.show-shelf,.detached) {
+    grid-template-columns:minmax(0,var(--list-width)) minmax(0,1fr);
+    grid-template-rows:var(--titlebar-height) minmax(0,38%) minmax(0,1fr);
+    background:var(--rail);
+  }
+  #lots-app[data-theme="mocha"]:not(.focus-mode,.show-shelf) .ln-sidebar {grid-area:2/1;border-bottom:1px solid var(--accent);}
+  #lots-app[data-theme="mocha"]:not(.focus-mode,.show-shelf) .ln-sidebar .ln-resizer {display:none;}
+  #lots-app[data-theme="mocha"]:not(.focus-mode,.show-shelf) .ln-list {grid-area:3/1;}
+  #lots-app[data-theme="mocha"].no-sidebar:not(.focus-mode,.show-shelf) .ln-list {grid-row:2/-1;}
+  #lots-app[data-theme="mocha"]:not(.focus-mode,.show-shelf) .ln-editorpane {grid-area:2/2/-1/3;margin:10px 12px 12px 0;box-shadow:2px 3px 0 var(--rule),4px 6px 0 var(--paper);}
+  #lots-app[data-theme="mocha"] .ln-listbar {background:var(--header);}
+}
+
+/* Compact mode still uses the workspace's layout but omits body previews. */
+#lots-app[data-theme="rose"].compact-list .ln-results:not(:has(.ln-task-jump)) .ln-row {
+  display:flex;flex-direction:column;align-items:stretch;justify-content:flex-start;
+  min-height:86px;padding:12px;margin:0;gap:5px;min-width:0;
+}
+#lots-app[data-theme="rose"].compact-list .ln-row .ln-meta {order:-1;font-size:11px;}
+#lots-app[data-theme="rose"].compact-list .ln-row strong {
+  font:italic 17px/1.24 Georgia,serif;overflow-wrap:anywhere;white-space:normal;
+  display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;flex:none;
+}
+#lots-app[data-theme="olive"].compact-list .ln-results .ln-row {
+  display:grid;grid-template-columns:28px minmax(0,1fr) auto;gap:3px;min-height:43px;
+  border-bottom:1px solid var(--rule);
+}
+#lots-app[data-theme="olive"].compact-list .ln-results .ln-row::before {margin:0;grid-area:1/1;}
+#lots-app[data-theme="olive"].compact-list .ln-results .ln-meta {grid-area:1/3;font:11px Georgia,serif;}
+#lots-app[data-theme="olive"].compact-list .ln-results strong {font:bold 15px/1.18 Georgia,serif;}
+#lots-app[data-theme="olive"] .ln-space-switch {font-family:Georgia,serif;}
+@media (min-height:620px) {
+  #lots-app[data-theme="teal"].compact-list .ln-results:not(:has(.ln-task-jump)) .ln-row {
+    display:flex;flex-direction:column;align-items:stretch;justify-content:flex-start;gap:2px;
+  }
+  #lots-app[data-theme="teal"].compact-list .ln-row strong {white-space:normal;overflow-wrap:anywhere;flex:none;font-weight:650;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;}
+  #lots-app[data-theme="teal"].compact-list .ln-row .ln-meta {font-size:11px;}
 }

@@ -18,9 +18,41 @@ private extension View {
     }
 }
 
+private struct HomeButtonSurface: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(iOS 26.0, *) { content.glassEffect(.regular.interactive(), in: Circle()) }
+        else { content.background(.regularMaterial, in: Circle()) }
+    }
+}
+
 extension LibraryView {
-    func sidebar(_ library: LibraryCatalog) -> some View {
+    @ViewBuilder func sidebar(_ library: LibraryCatalog) -> some View {
+        if arrangingNotebooks && manualNotebookOrder && !privacy.appLocked && notebookRevealID == nil {
+            notebookArrangement(library)
+                .onDisappear { arrangingNotebooks = false }
+                .onChange(of: space) { _, _ in arrangingNotebooks = false }
+        } else {
+            ScrollViewReader { proxy in
+                sidebarContent(library)
+                    .background {
+                        GeometryReader { geometry in
+                            Color.clear.onChange(of: geometry.size.width, initial: true) { _, width in
+                                if width > 0 { notebookSidebarWidth = width }
+                            }
+                        }
+                    }
+                    .onChange(of: !compact || path.isEmpty ? notebookRevealID : nil, initial: true) { _, id in
+                        guard let id else { return }
+                        proxy.scrollTo("tree." + id, anchor: .center)
+                        notebookRevealID = nil
+                    }
+            }
+        }
+    }
+
+    private func sidebarContent(_ library: LibraryCatalog) -> some View {
         List {
+            Group {
             Section {
                 sidebarLink("All Notes", "doc.on.doc", .all, library.active.count).librarySidebarRow()
                 sidebarLink("To-do", "checklist", .tasks, nil, color: .red).librarySidebarRow()
@@ -38,13 +70,15 @@ extension LibraryView {
                     }
                     ForEach(library.books.filter(\.shortcut)) { book in
                         Button { choose(.notebook(book.id)) } label: {
-                            Label { Text(book.title).lineLimit(1) } icon: { bookCover(book, width: 14) }
+                            Label { Text(book.title).lineLimit(1) } icon: { bookCover(book, width: 20) }
                                 .padding(.leading, 15)
                                 .frame(maxWidth: .infinity, minHeight: 36, alignment: .leading).contentShape(Rectangle())
                         }.buttonStyle(.plain).librarySidebarRow()
                             .contextMenu { bookActions(book, library) }
                     }
-                    ForEach(library.active.filter(\.shortcut).sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }.prefix(6)) { note in
+                    ForEach(library.active.filter(\.shortcut).sorted {
+                        MobileNoteText.title($0).localizedStandardCompare(MobileNoteText.title($1)) == .orderedAscending
+                    }.prefix(6)) { note in
                         Button { show(note, scope: .quick) } label: {
                             Label { Text(displayTitle(note)).lineLimit(1) } icon: { Image(systemName: "doc.text").foregroundStyle(.secondary) }
                                 .padding(.leading, 15)
@@ -55,40 +89,15 @@ extension LibraryView {
                 }
             }
             Section {
-                HStack(spacing: 0) {
-                    sidebarLink("Notebooks", "books.vertical", .shelf)
-                    Button { sheet = .newBook(nil) } label: { Image(systemName: "plus").frame(width: 44, height: 44).contentShape(Rectangle()) }
-                        .buttonStyle(.borderless).accessibilityLabel("New notebook")
-                    disclosure($showBooks, label: "Notebooks")
-                }.librarySidebarRow()
-                if showBooks {
-                    ForEach(library.rows(collapsed: collapsedBooks), id: \.book.id) { row in
-                        let book = row.book
-                        HStack(spacing: 0) {
-                            sidebarNotebook(book,library)
-                            if row.hasChildren {
-                                Button {
-                                    if !collapsedBooks.insert(book.id).inserted { collapsedBooks.remove(book.id) }
-                                } label: { Image(systemName: collapsedBooks.contains(book.id) ? "chevron.right" : "chevron.down")
-                                        .font(.caption2.weight(.semibold)).foregroundStyle(.secondary).frame(width: 44, height: 44).contentShape(Rectangle()) }
-                                    .buttonStyle(.borderless).accessibilityLabel((collapsedBooks.contains(book.id) ? "Expand " : "Collapse ") + book.title)
-                            }
-                        }
-                        .padding(.leading, CGFloat(min(row.depth, 4)) * 7)
-                        .librarySidebarRow()
-                        .contextMenu { bookActions(book, library) }
-                        .swipeActions(edge: .trailing, allowsFullSwipe: false) { deleteNotebookButton(book) }
-                        .listRowBackground(selectionColor(.notebook(book.id)))
-                    }
-                }
+                notebookTree(library)
                 sidebarLink("Shared Notebooks", "person.2", .shared).librarySidebarRow()
             }
             Section {
                 Button { showTags.toggle() } label: {
                     HStack {
-                        Label("Tags", systemImage: "number"); Spacer()
+                        Label { Text("Tags") } icon: { Image(systemName: "number").foregroundStyle(libraryAccent) }; Spacer()
                         Image(systemName: showTags ? "chevron.down" : "chevron.right").font(.caption2)
-                    }.frame(minHeight: 36).contentShape(Rectangle())
+                    }.frame(minHeight: 36).contentShape(Rectangle()).themedText()
                 }.buttonStyle(.plain).librarySidebarRow()
                 if showTags {
                     if library.tags.isEmpty {
@@ -104,8 +113,11 @@ extension LibraryView {
             if store.hasProtectedItems && !store.isUnlocked {
                 Button { unlock() } label: { Label("Unlock protected items", systemImage: "lock.open") }.librarySidebarRow()
             }
+            }.themedRows()
         }
+        .themedSurface(.rail)
         .listStyle(.plain)
+        .scrollDismissesKeyboard(.interactively)
         .refreshable { await synchronize() }
         .environment(\.defaultMinListRowHeight, 36)
         .listRowSpacing(0)
@@ -137,6 +149,29 @@ extension LibraryView {
                 Button { sheet = .settings } label: { Image(systemName: "gearshape") }.accessibilityLabel("Settings")
             }
         }
+        // Not a .bottomBar toolbar: adding one to the stack's root while it is
+        // being revealed leaves the lower rows unable to receive touches.
+        .safeAreaInset(edge: .bottom, spacing: 0) { if compact && !notebookFilterFocused { homeBar } }
+    }
+
+    private var homeBar: some View {
+        HStack {
+            homeButton("Search all notes", "magnifyingglass") { searchEverything() }
+                .accessibilityIdentifier("library.home.search")
+            Spacer()
+            homeButton("New note", "square.and.pencil") { choose(.all); newNote() }
+                .accessibilityIdentifier("library.home.newNote").keyboardShortcut("n", modifiers: .command)
+        }
+        .padding(.horizontal, 28).padding(.vertical, 6)
+    }
+
+    private func homeButton(_ title: LocalizedStringKey, _ icon: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: icon).font(.title3).foregroundStyle(libraryAccent)
+                .frame(width: 48, height: 48).contentShape(Circle())
+                .modifier(HomeButtonSurface())
+        }
+        .buttonStyle(.plain).accessibilityLabel(title)
     }
 
     private func disclosure(_ expanded: Binding<Bool>, label: String) -> some View {
@@ -145,56 +180,339 @@ extension LibraryView {
         }.buttonStyle(.borderless).foregroundStyle(.secondary)
             .accessibilityLabel((expanded.wrappedValue ? "Collapse " : "Expand ") + label)
     }
-    private func sidebarNotebook(_ book: LibraryNotebook, _ library: LibraryCatalog) -> some View {
-        let count = library.counts[book.id, default:0]
-        let progress = offlineProgress[book.id]
-        let label = [bookPath(book,library), book.title, noteCount(count), book.shareID.isEmpty ? nil : "Shared",
-                     book.readOnly ? "Read only" : nil, progress?.label].compactMap { $0 }.joined(separator:", ")
-        return Button { choose(.notebook(book.id)) } label: {
-            HStack(spacing:7) {
-                bookCover(book,width:14)
-                ViewThatFits(in:.horizontal) {
-                    HStack(spacing:6) {
-                        Text(book.title).fixedSize(horizontal:true,vertical:false)
-                        Spacer(minLength:1)
-                        if let progress {
-                            Image(systemName:progress.complete ? "checkmark.icloud" : progress.running ? "icloud.and.arrow.down" : "exclamationmark.icloud")
-                                .font(.caption2).foregroundStyle(.secondary)
-                        }
-                        if !book.shareID.isEmpty { Image(systemName:"person.2").font(.caption2).foregroundStyle(.secondary) }
-                        Text(count,format:.number).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+    @ViewBuilder private func notebookTree(_ library: LibraryCatalog) -> some View {
+        HStack(spacing: 0) {
+            disclosure($showBooks, label: "Notebooks")
+            Button { choose(.shelf) } label: {
+                HStack(spacing: 6) {
+                    if notebookSidebarWidth >= 240 {
+                        Image(systemName: "books.vertical").foregroundStyle(libraryAccent)
                     }
-                    Text(book.title).lineLimit(typeSize.isAccessibilitySize ? nil : 2)
-                        .frame(maxWidth:.infinity,alignment:.leading)
+                    Text("Notebooks").fontWeight(.semibold).multilineTextAlignment(.leading)
+                }.frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle()).themedText()
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("library.scope.shelf")
+            .accessibilityAddTraits(scope == .shelf ? .isSelected : [])
+            // A narrow iPad sidebar keeps this in the options menu to leave room for the title.
+            if notebookSidebarWidth >= 280 {
+                Button { toggleNotebookFilter() } label: { treeIcon("magnifyingglass", active: filteringNotebooks) }
+                    .buttonStyle(.borderless)
+                    .accessibilityLabel(filteringNotebooks ? "Close notebook filter" : "Filter notebooks")
+                    .accessibilityIdentifier("library.filterNotebooks")
+            }
+            Button { sheet = .newBook(nil) } label: { treeIcon("plus") }
+                .buttonStyle(.borderless).accessibilityLabel("New notebook")
+            notebookOptions(library)
+        }
+        .librarySidebarRow(leading: 0)
+        .listRowBackground(selectionColor(.shelf))
+        if showBooks {
+            let term = notebookFilter.trimmingCharacters(in: .whitespacesAndNewlines)
+            let collapsed = collapsedBooks
+            let manual = manualNotebookOrder
+            let rows = library.rows(collapsed: collapsed, query: term, manual: manual)
+            if filteringNotebooks { notebookFilterField }
+            if !term.isEmpty && rows.isEmpty {
+                Text("No matching notebooks").font(.footnote).foregroundStyle(.secondary)
+                    .frame(minHeight: 44).librarySidebarRow()
+            }
+            ForEach(notebookBranches(rows, library), id: \.book.id) { row in
+                notebookRow(row, library, collapsed: collapsed.contains(row.book.id), term: term)
+                    .id("tree." + row.book.id)
+            }
+        }
+    }
+
+    private func treeIcon(_ name: String, active: Bool = false) -> some View {
+        Image(systemName: name).fontWeight(active ? .bold : .regular)
+            .frame(width: notebookSidebarWidth >= 280 ? 44 : 36, height: 44).contentShape(Rectangle())
+    }
+
+    private func toggleNotebookFilter() {
+        if filteringNotebooks { closeNotebookFilter() } else {
+            showBooks = true
+            filteringNotebooks = true
+        }
+    }
+
+    private var notebookFilterField: some View {
+        HStack(spacing: 0) {
+            TextField("Filter notebooks", text: $notebookFilter)
+                .autocorrectionDisabled().textInputAutocapitalization(.never)
+                .focused($notebookFilterFocused)
+                .submitLabel(.search).frame(minHeight: 44)
+                .accessibilityIdentifier("library.notebookFilter")
+                // Only opening the field should raise the keyboard, not returning to the Library.
+                .onAppear { if notebookFilter.isEmpty { notebookFilterFocused = true } }
+            Button { closeNotebookFilter() } label: {
+                Image(systemName: "xmark").font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
+                    .frame(width: 44, height: 44).contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless).accessibilityLabel("Close notebook filter")
+            .accessibilityIdentifier("library.clearNotebookFilter")
+        }
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(notebookFilterFocused ? libraryAccent : Color(uiColor: .separator))
+                .frame(height: 1).padding(.bottom, 5).padding(.trailing, 14)
+        }
+        .listRowInsets(EdgeInsets(top: 0, leading: 44, bottom: 0, trailing: 0)).listRowSeparator(.hidden)
+    }
+
+    private func notebookOptions(_ library: LibraryCatalog) -> some View {
+        let filtering = !notebookFilter.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        return Menu {
+            if notebookSidebarWidth < 280 {
+                Button(filteringNotebooks ? "Close notebook filter" : "Filter notebooks", systemImage: "magnifyingglass") { toggleNotebookFilter() }
+                Divider()
+            }
+            Picker("Notebook order", selection: Binding(get: { manualNotebookOrder }, set: { manualNotebookOrder = $0 })) {
+                Text("Alphabetical").tag(false)
+                Text("Manual order").tag(true)
+            }.pickerStyle(.inline)
+            // Arranging is what manual order is for, so this turns it on.
+            Button("Arrange…", systemImage: "line.3.horizontal") {
+                manualNotebookOrder = true
+                arrangingNotebooks = true
+            }.disabled(filtering || !hasNotebookSiblings(library))
+                .accessibilityIdentifier("library.arrangeNotebooks")
+            Toggle("Show note counts", isOn: $showNotebookCounts)
+            Divider()
+            Button("Expand all", systemImage: "chevron.down.2") {
+                collapsedBooks.subtract(library.books.map(\.id))
+            }.disabled(filtering || library.books.isEmpty)
+            Button("Collapse all", systemImage: "chevron.up.2") {
+                collapsedBooks.formUnion(library.books.compactMap { library.visibleParentID(of: $0.id) })
+            }.disabled(filtering || library.books.isEmpty)
+        } label: { treeIcon("ellipsis") }
+            .buttonStyle(.borderless).accessibilityLabel("Notebook options")
+            .accessibilityIdentifier("library.notebookOptions")
+    }
+
+    private struct NotebookBranch {
+        let book: LibraryNotebook
+        let depth: Int
+        let overflow: Bool
+        let hasChildren: Bool
+        let continuing: Set<Int>
+    }
+
+    /// Only draw guides for ancestors which have a later sibling in the visible tree.
+    private func notebookBranches(_ rows: [(book: LibraryNotebook, depth: Int, hasChildren: Bool)],
+                                  _ library: LibraryCatalog) -> [NotebookBranch] {
+        // Keep at least 100 points for names after the 44-point disclosure,
+        // 25-point cover, spacing and trailing inset. Cap guide storage too.
+        let maxDepth = max(0, Int((notebookSidebarWidth - 44 - 25 - 7 - 8 - 100) / 14))
+        var last: [String?: String] = [:]
+        for row in rows { last[library.visibleParentID(of: row.book.id)] = row.book.id }
+        var continuing = Set<Int>()
+        return rows.map { row in
+            let depth = min(row.depth, maxDepth)
+            continuing = continuing.filter { $0 < depth }
+            if last[library.visibleParentID(of: row.book.id)] != row.book.id { continuing.insert(depth) }
+            return NotebookBranch(book: row.book, depth: depth, overflow: depth < row.depth,
+                                  hasChildren: row.hasChildren, continuing: continuing)
+        }
+    }
+
+    private func notebookRow(_ row: NotebookBranch, _ library: LibraryCatalog, collapsed: Bool, term: String) -> some View {
+        let book = row.book
+        let depth = row.depth
+        let selected = (!compact && scope == .notebook(book.id)) || isRevealedNotebook(book.id)
+        return HStack(spacing: 0) {
+            if row.hasChildren && term.isEmpty {
+                Button {
+                    if !collapsedBooks.insert(book.id).inserted { collapsedBooks.remove(book.id) }
+                } label: {
+                    Image(systemName: collapsed ? "chevron.forward" : "chevron.down")
+                        .font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
+                        .frame(width: 44, height: 44).contentShape(Rectangle()).themedText()
                 }
-            }.frame(minHeight:36).contentShape(Rectangle())
-        }.buttonStyle(.plain).accessibilityLabel(label)
-            .accessibilityAddTraits(scope == .notebook(book.id) ? .isSelected : [])
-            .accessibilityIdentifier("library.book." + book.id)
+                .buttonStyle(.borderless)
+                .accessibilityLabel((collapsed ? "Expand " : "Collapse ") + book.title)
+            } else {
+                Color.clear.frame(width: 44, height: 1).accessibilityHidden(true)
+            }
+            sidebarNotebook(book, library, term: term, overflow: row.overflow, selected: selected).themedText()
+        }
+        .padding(.leading, CGFloat(depth) * 14)
+        .background {
+            if depth > 0 {
+                Canvas { context, size in
+                    var guides = Path()
+                    for level in 1...depth {
+                        let x = CGFloat(level - 1) * 14 + 22
+                        let continues = row.continuing.contains(level)
+                        if continues || level == depth {
+                            guides.move(to: CGPoint(x: x, y: 0))
+                            guides.addLine(to: CGPoint(x: x, y: continues ? size.height : size.height / 2))
+                        }
+                        if level == depth {
+                            guides.move(to: CGPoint(x: x, y: size.height / 2))
+                            guides.addLine(to: CGPoint(x: x + (row.hasChildren && term.isEmpty ? 7 : 25), y: size.height / 2))
+                        }
+                    }
+                    context.stroke(guides, with: .color(.secondary.opacity(0.5)), lineWidth: 1)
+                }.flipsForRightToLeftLayoutDirection(true).allowsHitTesting(false)
+            }
+        }
+        .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 8))
+        .listRowSeparator(.hidden)
+        .contextMenu { bookActions(book, library) }
+        .swipeActions(edge: .trailing, allowsFullSwipe: false) { deleteNotebookButton(book) }
+        .listRowBackground(selectionBackground(selected))
+    }
+
+    private func sidebarNotebook(_ book: LibraryNotebook, _ library: LibraryCatalog,
+                                 term: String, overflow: Bool, selected: Bool) -> some View {
+        let count = library.counts[book.id, default: 0]
+        let progress = offlineProgress[book.id]
+        let path = bookPath(book, library)
+        let label = [path, book.title, showNotebookCounts ? noteCount(count) : nil, book.shareID.isEmpty ? nil : "Shared",
+                     book.readOnly ? "Read only" : nil, progress?.label].compactMap { $0 }.joined(separator: ", ")
+        let name = Text(MobileNoteText.marked(book.title, words: term.split(whereSeparator: \.isWhitespace).map(String.init)))
+            .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
+            .multilineTextAlignment(.leading)
+            .frame(minWidth: 100, maxWidth: .infinity, alignment: .leading)
+        let badges = HStack(spacing: 5) {
+            if let progress {
+                Image(systemName: progress.complete ? "checkmark.icloud" : progress.running ? "icloud.and.arrow.down" : "exclamationmark.icloud")
+            }
+            if !book.shareID.isEmpty { Image(systemName: "person.2") }
+            if showNotebookCounts { Text(count, format: .number).monospacedDigit() }
+        }.font(.caption).foregroundStyle(.secondary)
+        return Button {
+            notebookFilterFocused = false
+            choose(.notebook(book.id), fromTree: true)
+        } label: {
+            HStack(spacing: 7) {
+                bookCover(book, width: 20)
+                VStack(alignment: .leading, spacing: 2) {
+                    if overflow {
+                        Text(path).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                            .truncationMode(.head).multilineTextAlignment(.leading)
+                    }
+                    if showNotebookCounts || progress != nil || !book.shareID.isEmpty {
+                        ViewThatFits(in: .horizontal) {
+                            HStack(spacing: 5) { name; badges.fixedSize() }
+                            VStack(alignment: .leading, spacing: 2) { name; badges }
+                        }
+                    } else { name }
+                }.padding(.vertical, 4)
+            }.frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).accessibilityLabel(label)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityIdentifier("library.book." + book.id)
+    }
+
+    private func hasNotebookSiblings(_ library: LibraryCatalog) -> Bool {
+        var parents = Set<String?>()
+        return library.books.contains { !parents.insert(library.visibleParentID(of: $0.id)).inserted }
+    }
+
+    private struct NotebookGroup: Identifiable {
+        let id: String?
+        let books: [LibraryNotebook]
+    }
+
+    private func notebookGroups(_ library: LibraryCatalog) -> [NotebookGroup] {
+        var seen = Set<String?>()
+        return library.rows(collapsed: [], manual: true).compactMap { row in
+            let parent = library.visibleParentID(of: row.book.id)
+            guard seen.insert(parent).inserted else { return nil }
+            let books = library.siblings(of: row.book.id, manual: true)
+            return books.count > 1 ? NotebookGroup(id: parent, books: books) : nil
+        }
+    }
+
+    // Keep each drag inside a single sibling list. Reparenting always requires
+    // the separate Move notebook action and its destination checks.
+    private func notebookArrangement(_ library: LibraryCatalog) -> some View {
+        let groups = notebookGroups(library)
+        return List {
+            Group {
+            Text("Drag the handles to change the order within each group. Subnotebooks stay with their parent.")
+                .font(.footnote).foregroundStyle(.secondary)
+            ForEach(groups) { group in
+                Section {
+                    ForEach(Array(group.books.enumerated()), id: \.element.id) { index, book in
+                        HStack(spacing: 8) {
+                            bookCover(book, width: 20)
+                            Text(book.title).lineLimit(typeSize.isAccessibilitySize ? nil : 2)
+                        }
+                        .frame(minHeight: 44)
+                        .accessibilityElement(children: .combine)
+                        .accessibilityIdentifier("library.arrangeBook." + book.id)
+                        .accessibilityActions {
+                            if index > 0 {
+                                Button("Move up") { moveBooks(group, in: library, from: [index], to: index - 1) }
+                            }
+                            if index + 1 < group.books.count {
+                                Button("Move down") { moveBooks(group, in: library, from: [index], to: index + 2) }
+                            }
+                        }
+                    }
+                    .onMove { from, to in moveBooks(group, in: library, from: from, to: to) }
+                } header: {
+                    if let id = group.id, let parent = library.byID[id] {
+                        Text(bookPath(parent, library) + " › " + parent.title)
+                    } else { Text("Top level") }
+                }
+            }
+            }.themedRows()
+        }
+        .themedSurface(.rail)
+        .listStyle(.plain)
+        .environment(\.editMode, .constant(.active))
+        .navigationTitle("Arrange notebooks").navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .confirmationAction) {
+                Button("Done") { arrangingNotebooks = false }.accessibilityIdentifier("library.arrangeBooksDone")
+            }
+        }
+        .onChange(of: groups.isEmpty, initial: true) { _, empty in
+            if empty { arrangingNotebooks = false }
+        }
+    }
+
+    private func moveBooks(_ group: NotebookGroup, in library: LibraryCatalog, from: IndexSet, to: Int) {
+        guard arrangingNotebooks, manualNotebookOrder, !privacy.appLocked, !from.isEmpty,
+              from.allSatisfy(group.books.indices.contains), (0...group.books.count).contains(to) else { return }
+        let original = group.books.map(\.id)
+        var ordered = original
+        ordered.move(fromOffsets: from, toOffset: to)
+        guard ordered != original else { return }
+        run { try library.arrangeNotebooks(parentID: group.id, orderedIDs: ordered) }
     }
 
     private func selectionColor(_ filter: LibraryScope) -> some View {
         selectionBackground(!compact && scope == filter)
     }
 
-    private func selectionBackground(_ selected: Bool) -> some View {
-        Color.clear.overlay {
-            if selected {
-                RoundedRectangle(cornerRadius:8)
-                    .fill(libraryAccent.opacity(0.13))
-                    .overlay(alignment:.leading) { Capsule().fill(libraryAccent).frame(width:3).padding(.vertical,5) }
-                    .padding(.horizontal,5).padding(.vertical,1)
-            }
-        }.allowsHitTesting(false)
+    private func selectionBackground(_ selected: Bool, note: Bool = false) -> some View {
+        LibraryRowSurface(accent: accent, tint: libraryAccent, selected: selected, note: note,
+                          compact: !store.preferences.showPreview).allowsHitTesting(false)
     }
     private func sidebarLink(_ title: String, _ icon: String, _ filter: LibraryScope, _ count: Int? = nil,
                              color: Color? = nil) -> some View {
         Button { choose(filter) } label: {
             HStack {
-                Label { Text(title).lineLimit(1) } icon: { Image(systemName: icon).foregroundStyle(color ?? libraryAccent) }
+                Label {
+                    Text(title).lineLimit(1)
+                        .fontDesign(accent == "Indigo" ? .monospaced : MobileTheme.named(accent)?.design)
+                } icon: {
+                    Image(systemName: icon).foregroundStyle(color ?? libraryAccent)
+                        .symbolVariant(accent == "Rose" || accent == "Teal" ? .fill : .none)
+                }
                 Spacer(minLength: 3)
-                if let count { Text("\(count)").font(.caption.monospacedDigit()).foregroundStyle(.secondary) }
-            }.frame(minHeight: 36).contentShape(Rectangle())
+                if let count {
+                    Text("\(count)").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                        .padding(.horizontal, accent == "Teal" ? 8 : 0)
+                        .padding(.vertical, accent == "Teal" ? 3 : 0)
+                        .background(accent == "Teal" ? libraryAccent.opacity(0.09) : .clear, in: Capsule())
+                }
+            }.frame(minHeight: 36).themedText().contentShape(Rectangle())
         }.buttonStyle(.plain).listRowBackground(selectionColor(filter))
             .accessibilityAddTraits(scope == filter ? .isSelected : [])
             .accessibilityIdentifier("library.scope." + String(describing: filter))
@@ -223,13 +541,14 @@ extension LibraryView {
                                 bookCover(book, width: 54)
                                 Text(book.title).font(.footnote.weight(.medium)).foregroundStyle(.primary).multilineTextAlignment(.center).lineLimit(2)
                                 Text(noteCount(library.counts[book.id, default: 0])).font(.caption).foregroundStyle(.secondary)
-                            }.frame(maxWidth: .infinity, alignment: .top)
+                            }.frame(maxWidth: .infinity, alignment: .top).themedText()
                         }.buttonStyle(.plain).accessibilityElement(children: .combine)
                             .contextMenu { bookActions(book, library) }
                     }
                 }.padding(.horizontal, 12).padding(.vertical, 10)
             }
         }
+        .themedSurface(.list)
         .scrollBounceBehavior(.always, axes: .vertical)
         .refreshable { await synchronize() }
         .navigationTitle(library.title(filter)).navigationBarTitleDisplayMode(.inline)
@@ -247,7 +566,7 @@ extension LibraryView {
     func bookCover(_ book: LibraryNotebook, width: CGFloat) -> some View {
         MobileBookCover(style: covers.style(book.id), photo: covers.image(book.id), width: width)
     }
-    func displayTitle(_ note: LibraryNote) -> String { (note.isConflict ? "Local conflict · " : (note.shareID.isEmpty ? "" : "Shared · ")) + (note.title.isEmpty ? "Untitled" : note.title) }
+    func displayTitle(_ note: LibraryNote) -> String { (note.isConflict ? "Local conflict · " : (note.shareID.isEmpty ? "" : "Shared · ")) + MobileNoteText.title(note) }
 
     @ViewBuilder private func savedSearchActions(_ item: LibrarySearch) -> some View {
         Button("Rename search", systemImage:"pencil") { sheet = .renameSearch(item) }
@@ -331,69 +650,143 @@ extension LibraryView {
                     scrollTarget = nil
                 }
         }
+        // Automatic search starts hidden above Keepsake's cards, which are not a List.
         .searchable(text:binding,isPresented:Binding(get:{ filter == scope && isSearching }, set:{ value in
             if scope == filter { isSearching = value }
-        }),placement:.navigationBarDrawer(displayMode:.automatic),prompt:Text("Search " + library.title(filter) + " · " + spaceTitle))
+        }),placement:.navigationBarDrawer(displayMode:accent == "Rose" ? .always : .automatic),prompt:Text("Search " + library.title(filter) + " · " + spaceTitle))
         .safeAreaInset(edge:.top,spacing:0) {
             if !search.isEmpty { filterChips(filter,library,query:search) }
         }
+        .safeAreaInset(edge:.bottom,spacing:0) {
+            if filter == scope, picked != nil { selectionBar(filter,notes,library) }
+        }
         .navigationTitle(library.title(filter)).navigationBarTitleDisplayMode(.inline)
-        .toolbar { listToolbar(filter,library) }
+        .navigationBarBackButtonHidden(compact && filter == scope && picked != nil)
+        .toolbar {
+            if filter == scope, picked != nil { selectionToolbar(notes) }
+            else { listToolbar(filter,library) }
+        }
     }
 
+    private func keepsakeHeader(_ title: String) -> some View {
+        Text(title).font(.headline).foregroundStyle(themedSecondary)
+            .padding(.leading, 6).accessibilityAddTraits(.isHeader)
+    }
+
+    // Use a lazy gallery only for note collections. Tasks and mixed results
+    // need their native sections. Large type keeps the single-column list.
+    private func keepsakeCards(_ notes: [LibraryNote], _ filter: LibraryScope,
+                               _ library: LibraryCatalog, _ highlighted: String?) -> some View {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 156), spacing: 8)], spacing: 10) {
+            ForEach(notes) { note in
+                noteButton(note, filter, library, highlighted, card: true)
+                    .contextMenu { if picked == nil { noteActions(note, library) } }
+            }
+        }
+    }
+
+    @ViewBuilder
     private func results(_ filter: LibraryScope,_ library:LibraryCatalog,_ notes:[LibraryNote],search:String) -> some View {
         let highlighted = LibraryCatalog.selection(selectedID, in:notes)?.id
-        let pinned = notes.filter(\.pinned), regular = notes.filter { !$0.pinned }
+        let local = filter == .trash ? notes.filter { !library.inOtherTrash($0) } : notes
+        let elsewhere = filter == .trash ? notes.filter(library.inOtherTrash) : []
+        let pinned = local.filter(\.pinned), regular = local.filter { !$0.pinned }
         let showShortcuts = filter == .quick && search.isEmpty
         let shortcuts = showShortcuts ? library.books.filter(\.shortcut) : []
         let searches = showShortcuts ? store.searches.filter { $0.spaceId == space } : []
         let hasLinks = !shortcuts.isEmpty || !searches.isEmpty
-        return List {
-            if hasLinks { quickLinks(shortcuts,searches,library) }
-            if filter == .tasks { taskSections(notes,library,highlighted) }
-            if filter != .tasks && !pinned.isEmpty { Section("Pinned") { noteRows(pinned, filter, library, highlighted) } }
-            if filter != .tasks && !regular.isEmpty {
-                if !pinned.isEmpty || hasLinks { Section("Notes") { noteRows(regular, filter, library, highlighted) } }
-                else { noteRows(regular, filter, library, highlighted) }
+        if accent == "Rose", !typeSize.isAccessibilitySize, !hasLinks, !notes.isEmpty,
+           filter != .tasks, filter != .trash, filter != .templates {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    if !pinned.isEmpty {
+                        keepsakeHeader("Pinned")
+                        keepsakeCards(pinned, filter, library, highlighted)
+                    }
+                    if !regular.isEmpty {
+                        if !pinned.isEmpty { keepsakeHeader("Notes") }
+                        keepsakeCards(regular, filter, library, highlighted)
+                    }
+                }.padding(10)
             }
-            if filter == .trash && search.isEmpty && !library.trashedBooks.isEmpty {
-                Section("Notebooks") {
-                    ForEach(library.trashedBooks) { book in
+            .themedSurface(.list)
+            .scrollBounceBehavior(.always, axes: .vertical)
+            .refreshable { await synchronize() }
+        } else {
+            List {
+                if accent == "Olive", !notes.isEmpty, search.isEmpty {
+                    VStack(spacing: 6) {
+                        Text(spaceTitle).font(.system(.title, design: .serif).bold())
+                            .multilineTextAlignment(.center)
+                        Divider()
                         HStack {
-                            bookCover(book, width: 21); Text(book.title)
+                            Text(library.title(filter)).lineLimit(1)
                             Spacer()
-                            if !book.readOnly && (book.parentID.flatMap { library.byID[$0]?.deletedAt } ?? 0) == 0 {
-                                Button("Restore") { run { try store.restoreNotebook(id: book.id) } }.buttonStyle(.borderless)
+                            Text(notes.count.formatted()).monospacedDigit()
+                        }.font(.caption.smallCaps())
+                        Divider()
+                    }
+                    .themedText()
+                    .listRowSeparator(.hidden).listRowBackground(Color.clear)
+                }
+                Group {
+                if hasLinks { quickLinks(shortcuts,searches,library) }
+                if filter == .tasks { taskSections(notes,library,highlighted) }
+                if filter != .tasks && !pinned.isEmpty { Section("Pinned") { noteRows(pinned, filter, library, highlighted) } }
+                if filter != .tasks && !regular.isEmpty {
+                    if !pinned.isEmpty || hasLinks { Section("Notes") { noteRows(regular, filter, library, highlighted) } }
+                    else { noteRows(regular, filter, library, highlighted) }
+                }
+                if filter == .trash && search.isEmpty && !library.trashedBooks.isEmpty {
+                    Section("Notebooks") {
+                        ForEach(library.trashedBooks) { book in
+                            HStack {
+                                bookCover(book, width: 21); Text(book.title)
+                                Spacer()
+                                if !book.readOnly && (book.parentID.flatMap { library.byID[$0]?.deletedAt } ?? 0) == 0 {
+                                    Button("Restore") { run { try store.restoreNotebook(id: book.id) } }.buttonStyle(.borderless)
+                                }
                             }
                         }
                     }
                 }
-            }
-            if notes.isEmpty && !hasLinks && (filter != .trash || library.trashedBooks.isEmpty || !search.isEmpty) {
-                ContentUnavailableView {
-                    Label(search.isEmpty ? emptyTitle(filter) : "No matching notes", systemImage: search.isEmpty ? "note.text" : "magnifyingglass")
-                } description: {
-                    if filter == .quick && search.isEmpty { Text("Star notes or notebooks, or save a search to keep it here.") }
-                } actions: {
-                    if !search.isEmpty { Button("Clear filters") { clearSearch() } }
-                    else if filter == .templates { Button("Choose a note as template") { sheet = .makeTemplate } }
-                    else if search.isEmpty && [.all, .tasks].contains(filter) { Button("New note") { newNote(checklist: filter == .tasks) } }
-                    else if case .notebook(let id) = filter, search.isEmpty, library.byID[id]?.readOnly == false {
-                        Button("New note") { newNote() }
+                if !elsewhere.isEmpty {
+                    Section {
+                        noteRows(elsewhere, filter, library, highlighted)
+                    } header: {
+                        Text("Trash in other spaces")
+                    } footer: {
+                        Text("You can restore these notes here. Emptying Trash in \(spaceTitle) won’t delete them.")
                     }
                 }
-                .padding(.top, 58)
-                .buttonStyle(.borderless)
-                .listRowSeparator(.hidden)
-                .listRowBackground(Color.clear)
+                if notes.isEmpty && !hasLinks && (filter != .trash || library.trashedBooks.isEmpty || !search.isEmpty) {
+                    ContentUnavailableView {
+                        Label(search.isEmpty ? emptyTitle(filter) : "No matching notes", systemImage: search.isEmpty ? "note.text" : "magnifyingglass")
+                    } description: {
+                        if filter == .quick && search.isEmpty { Text("Star notes or notebooks, or save a search to keep it here.") }
+                    } actions: {
+                        if !search.isEmpty { Button("Clear filters") { clearSearch() } }
+                        else if filter == .templates { Button("Choose a note as template") { sheet = .makeTemplate } }
+                        else if search.isEmpty && [.all, .tasks].contains(filter) { Button("New note") { newNote(checklist: filter == .tasks) } }
+                        else if case .notebook(let id) = filter, search.isEmpty, library.byID[id]?.readOnly == false {
+                            Button("New note") { newNote() }
+                        }
+                    }
+                    .padding(.top, 58)
+                    .buttonStyle(.borderless)
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(Color.clear)
+                }
+                }.themedRows()
             }
+            .themedSurface(.list)
+            .listStyle(.plain)
+            .listRowSpacing(0)
+            .listSectionSpacing(4)
+            .environment(\.defaultMinListRowHeight, 40)
+            .scrollBounceBehavior(.always, axes: .vertical)
+            .refreshable { await synchronize() }
         }
-        .listStyle(.plain)
-        .listRowSpacing(0)
-        .listSectionSpacing(4)
-        .environment(\.defaultMinListRowHeight, 40)
-        .scrollBounceBehavior(.always, axes: .vertical)
-        .refreshable { await synchronize() }
     }
 
     private func filterChips(_ filter:LibraryScope, _ library:LibraryCatalog, query:String) -> some View {
@@ -414,6 +807,20 @@ extension LibraryView {
         }.background(.bar)
     }
 
+    @ToolbarContentBuilder private func selectionToolbar(_ notes:[LibraryNote]) -> some ToolbarContent {
+        let all = Set(notes.map(\.id))
+        let count = picked?.intersection(all).count ?? 0
+        ToolbarItem(placement:.topBarLeading) {
+            Button(count == all.count ? "Deselect all" : "Select all") { picked = count == all.count ? [] : all }
+        }
+        ToolbarItem(placement:.principal) {
+            Text(count == 0 ? "Select notes" : "\(count) selected").font(.subheadline.weight(.semibold))
+        }
+        ToolbarItem(placement:.confirmationAction) {
+            Button("Done") { picked = nil }.accessibilityIdentifier("library.selectDone")
+        }
+    }
+
     @ToolbarContentBuilder private func listToolbar(_ filter:LibraryScope, _ library:LibraryCatalog) -> some ToolbarContent {
         ToolbarItem(placement:.principal) { statusTitle(filter,library) }
         ToolbarItem(placement: .topBarTrailing) {
@@ -431,7 +838,7 @@ extension LibraryView {
                 Button("Empty Trash", role: .destructive) {
                     pendingPurge = store.trashSelection(space: space)
                 }
-                .disabled(!query.isEmpty || (library.trash.isEmpty && library.trashedBooks.isEmpty))
+                .disabled(!query.isEmpty || !library.canEmptyTrash)
                 .accessibilityIdentifier("library.emptyTrash")
             } else if filter == .templates {
                 Button { sheet = .makeTemplate } label: { Image(systemName: "plus") }.accessibilityLabel("Add template")
@@ -474,11 +881,15 @@ extension LibraryView {
             }
         } label: {
             VStack(spacing:1) {
-                Text(library.title(filter)).font(.subheadline.weight(.semibold)).foregroundStyle(.primary)
+                Text(library.title(filter))
+                    .font(accent == "Olive" ? .system(.headline, design: .serif).bold() : .subheadline.weight(.semibold))
+                    .fontDesign(accent == "Indigo" ? .monospaced : MobileTheme.named(accent)?.design)
+                    .textCase(accent == "Indigo" ? .uppercase : nil)
+                    .foregroundStyle(.primary)
                 HStack(spacing:3) {
                     Image(systemName:attention ? "exclamationmark.icloud" : "icloud")
                     Text(status)
-                }.font(.caption2).foregroundStyle(attention ? libraryAccent : Color.secondary)
+                }.font(.caption2).foregroundStyle(attention ? libraryAccent : themedSecondary)
             }.lineLimit(1).dynamicTypeSize(...DynamicTypeSize.xLarge).frame(minHeight:44)
         }.accessibilityLabel(library.title(filter) + ", " + sync.recoverySummary + (progress.map { ", " + $0.label } ?? ""))
     }
@@ -493,22 +904,33 @@ extension LibraryView {
         }
     }
 
-    private func noteButton(_ note: LibraryNote, _ filter:LibraryScope, _ library:LibraryCatalog, _ highlighted:String?) -> some View {
+    private func noteButton(_ note: LibraryNote, _ filter:LibraryScope, _ library:LibraryCatalog, _ highlighted:String?, card: Bool = false) -> some View {
+        let words = LibraryQuery(query).words
+        let chosen = picked.map { $0.contains(note.id) }
         let match = LibraryQuery(query).excerpt(in:note,tags:note.tagIDs.compactMap { library.tagNames[$0] },filenames:library.filenames(note))
-        let preview = !match.isEmpty ? match : store.preferences.showPreview ? MobileNoteText.preview(note) : ""
+        let preview = !match.isEmpty ? match : store.preferences.showPreview ? MobileNoteText.rowPreview(note) : ""
         let notebook = library.byID[note.notebookID]
         let fullPath = notebook.map { bookPath($0,library) + " › " + $0.title }
         let subtitle = !match.isEmpty || filter == .notebook(note.notebookID) ? nil : notebook?.title
         let created = store.preferences.sortRule(for:library.sortKey(filter)).sort == .created
-        let time = created ? note.createdAt : note.updatedAt
+        let time = created ? note.createdAt : note.editedAt
         let date: Date? = time > 0 ? Date(timeIntervalSince1970:Double(time)/1000) : nil
         let stamp = date.map { (created ? "Created " : "Edited ") + $0.formatted(date:.abbreviated,time:.shortened) }
         let labels: [String] = [displayTitle(note), note.pinned ? "Pinned" : "", note.shortcut ? "Starred" : "", preview,
                                 fullPath ?? "", stamp ?? "", note.readOnly ? "Read only" : ""]
-        let selected = !compact && highlighted == note.id
-        return Button { show(note) } label: {
-            MobileNoteRow(note:note,preview:preview,book:subtitle,compact:!store.preferences.showPreview && match.isEmpty,date:date)
-                .frame(maxWidth:.infinity,alignment:.leading).contentShape(Rectangle())
+        let selected = chosen ?? (!compact && highlighted == note.id)
+        return Button {
+            if chosen == nil { show(note) }
+            else if picked?.insert(note.id).inserted == false { picked?.remove(note.id) }
+        } label: {
+            MobileNoteRow(accent:accent,card:card,note:note,preview:preview,words:words,chosen:chosen,book:subtitle,compact:!store.preferences.showPreview && match.isEmpty,date:date)
+                .padding(.horizontal, card ? 5 : 0)
+                .frame(maxWidth:.infinity, minHeight:card ? (store.preferences.showPreview ? 154 : 98) : nil,
+                       alignment:card ? .topLeading : .leading)
+                .background {
+                    if card { selectionBackground(selected, note: true).padding(.horizontal, -6) }
+                }
+                .themedText().contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(selected ? .isSelected : [])
@@ -516,7 +938,7 @@ extension LibraryView {
         .accessibilityIdentifier("library.note." + note.id)
         .listRowInsets(EdgeInsets(top:0,leading:16,bottom:0,trailing:14))
         .listRowSeparator(.hidden)
-        .listRowBackground(selectionBackground(selected))
+        .listRowBackground(selectionBackground(selected, note: true))
         .id(note.id)
         .onAppear { visibleRows.ids.insert(note.id) }
         .onDisappear { visibleRows.ids.remove(note.id) }
@@ -525,9 +947,10 @@ extension LibraryView {
     private func noteRows(_ notes: [LibraryNote], _ filter: LibraryScope, _ library: LibraryCatalog, _ highlighted: String?) -> some View {
         ForEach(notes) { note in
             noteButton(note, filter, library, highlighted)
-            .contextMenu { noteActions(note, library) }
+            .contextMenu { if picked == nil { noteActions(note, library) } }
             .swipeActions(edge: .leading, allowsFullSwipe: false) {
-                if filter == .templates {
+                if picked != nil { EmptyView() }
+                else if filter == .templates {
                     Button { sheet = .useTemplate(note.id) } label: { Label("Use template", systemImage: "doc.badge.plus") }.tint(.blue)
                 } else if note.deletedAt == 0 {
                     Button { run { try store.setNoteShortcut(id: note.id, !note.shortcut) } } label: {
@@ -539,13 +962,13 @@ extension LibraryView {
                 }
             }
             .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                if canManageTrash(note) {
+                if picked == nil && canManageTrash(note) {
                     if filter == .trash {
                         if library.byID[note.notebookID]?.deletedAt == 0 {
-                            Button("Restore") { run { try store.restoreNote(id: note.id) } }.tint(.green)
+                            Button("Restore") { restoreNotes([note.id]) }.tint(.green)
                         }
                     } else {
-                        Button(role: .destructive) { trashRequest = .note(note.id) } label: { Label("Trash", systemImage: "trash") }
+                        Button(role: .destructive) { trash([note]) } label: { Label("Trash", systemImage: "trash") }
                     }
                 }
             }
@@ -553,17 +976,51 @@ extension LibraryView {
     }
 }
 
+private struct DashedRule: Shape {
+    func path(in rect: CGRect) -> Path {
+        Path { $0.move(to: CGPoint(x: rect.minX, y: rect.midY)); $0.addLine(to: CGPoint(x: rect.maxX, y: rect.midY)) }
+    }
+}
+
 private struct MobileNoteRow: View {
+    let accent: String
+    let card: Bool
     let note: LibraryNote
     let preview: String
+    let words: [String]
+    /// Nil unless the list is selecting notes.
+    let chosen: Bool?
     let book: String?
     let compact: Bool
     let date: Date?
     @Environment(\.dynamicTypeSize) private var typeSize
 
+    private var titleFont: Font {
+        switch accent {
+        case "Teal": return .headline.weight(.bold)
+        case "Indigo": return .subheadline.weight(.semibold)
+        case "Rose": return .system(.headline, design: .serif).italic()
+        case "Olive": return .system(.title3, design: .serif).bold()
+        case "Mocha": return .system(.headline, design: .serif)
+        default: return .subheadline.weight(.medium)
+        }
+    }
+
+    private var breathingRoom: CGFloat {
+        switch accent {
+        case "Teal": return 10
+        case "Indigo": return 4
+        case "Rose": return 16
+        case "Olive": return 13
+        case "Mocha": return 12
+        default: return 6
+        }
+    }
+
     private var title: some View {
-        Text(note.title.isEmpty ? "Untitled" : note.title)
-            .font(.subheadline.weight(.medium)).lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+        Text(MobileNoteText.marked(MobileNoteText.title(note),words:words))
+            // The list's own design would replace the one in titleFont, and rounded has no italic.
+            .font(titleFont).fontDesign(accent == "Rose" ? .serif : MobileTheme.named(accent)?.design).lineLimit(typeSize.isAccessibilitySize ? nil : card || (accent == "Olive" && !compact) ? 2 : 1)
     }
 
     @ViewBuilder private var badges: some View {
@@ -583,38 +1040,92 @@ private struct MobileNoteRow: View {
         }
     }
 
+    // One run of text, so the preview starts right after the notebook name at
+    // any width or type size. A long name gives way before the preview does.
+    private var details: Text {
+        let text = Text(MobileNoteText.marked(preview,words:words))
+        guard let book else { return text }
+        let limit = preview.isEmpty || typeSize.isAccessibilitySize ? 80 : 20
+        let name = book.count > limit ? book.prefix(limit - 1).trimmingCharacters(in:.whitespaces) + "…" : book
+        let label = Text(name).fontWeight(.medium)
+        return preview.isEmpty ? label : label + Text(" · ") + text
+    }
+
     var body: some View {
-        VStack(alignment:.leading,spacing:2) {
-            if typeSize.isAccessibilitySize {
-                title
-                HStack { badges; dateLabel }.font(.caption).foregroundStyle(.secondary)
-            } else {
-                ViewThatFits(in:.horizontal) {
-                    HStack(spacing:6) {
-                        title.fixedSize(horizontal:true,vertical:false)
-                        Spacer(minLength:2)
-                        badges
-                        dateLabel.foregroundStyle(.secondary)
+        HStack(spacing:12) {
+            if accent == "Mocha", !compact, !typeSize.isAccessibilitySize, chosen == nil, let date {
+                VStack(spacing: 0) {
+                    Text(date, format: .dateTime.month(.abbreviated)).font(.caption2).textCase(.uppercase)
+                    Text(date, format: .dateTime.day()).font(.title2.weight(.medium))
+                    if !Calendar.current.isDate(date, equalTo: .now, toGranularity: .year) {
+                        Text(date, format: .dateTime.year()).font(.caption2)
                     }
+                }.frame(minWidth: 38).foregroundStyle(.secondary).accessibilityHidden(true)
+            }
+            if let chosen {
+                Image(systemName:chosen ? "checkmark.circle.fill" : "circle").font(.title3)
+                    .foregroundStyle(chosen ? Color.accentColor : .secondary)
+            }
+            VStack(alignment:.leading,spacing: compact ? 2 : accent == "Rose" ? 6 : 2) {
+                if !compact && accent == "Mocha" {
+                    title
+                } else if card || (!compact && (accent == "Rose" || accent == "Teal")) {
+                    HStack(spacing: 6) {
+                        dateLabel
+                        badges
+                    }
+                    .font(.caption.bold())
+                    .foregroundStyle(.secondary)
+                    title
+                } else if typeSize.isAccessibilitySize {
+                    title
+                    HStack { badges; dateLabel }.font(.caption).foregroundStyle(.secondary)
+                } else {
                     HStack(spacing:6) {
                         title
-                        Spacer(minLength:0)
+                        Spacer(minLength:2)
+                        badges
+                        dateLabel.fontDesign(accent == "Indigo" ? .monospaced : MobileTheme.named(accent)?.design).foregroundStyle(.secondary).fixedSize().layoutPriority(1)
+                    }.font(.caption)
+                }
+                if !compact || typeSize.isAccessibilitySize {
+                    if accent == "Indigo" && !typeSize.isAccessibilitySize {
+                        HStack(spacing: 8) {
+                            if let book {
+                                Text(book).font(.system(.caption, design: .monospaced))
+                                    .lineLimit(1).frame(maxWidth: 100, alignment: .leading)
+                                if !preview.isEmpty { Divider().frame(height: 14) }
+                            }
+                            Text(MobileNoteText.marked(preview, words: words)).lineLimit(1).font(.footnote)
+                        }.foregroundStyle(.secondary)
+                    } else if book != nil || !preview.isEmpty {
+                        details.lineLimit(card || typeSize.isAccessibilitySize ? 3 : ["Olive", "Rose"].contains(accent) ? 2 : 1).font(.footnote).foregroundStyle(.secondary)
+                    }
+                }
+                if accent == "Mocha" && !compact {
+                    HStack(spacing: 6) {
+                        if let date, !typeSize.isAccessibilitySize, chosen == nil {
+                            Text(date, style: .time)
+                        } else {
+                            dateLabel
+                        }
                         badges
                     }
-                }.font(.caption)
-            }
-            if !compact || typeSize.isAccessibilitySize {
-                HStack(spacing:5) {
-                    if let book {
-                        Text(book).font(.caption.weight(.medium)).lineLimit(typeSize.isAccessibilitySize ? nil : 1).truncationMode(.middle)
-                            .frame(maxWidth: preview.isEmpty || typeSize.isAccessibilitySize ? nil : 108, alignment: .leading)
-                        if !preview.isEmpty { Text("·") }
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.top, 6)
+                    .overlay(alignment: .top) {
+                        DashedRule().stroke(.secondary.opacity(0.4), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
+                            .frame(height: 1)
                     }
-                    if !preview.isEmpty { Text(preview).lineLimit(typeSize.isAccessibilitySize ? 3 : 1) }
-                }.font(.footnote).foregroundStyle(.secondary)
+                    .padding(.top, 4)
+                }
             }
         }
-        .padding(.vertical, compact ? 3 : 6)
+        .padding(.leading, accent == "Teal" ? 15 : accent == "Mocha" ? 9 : accent == "Rose" ? 7 : 0)
+        .padding(.trailing, accent == "Rose" || accent == "Mocha" ? 8 : 0)
+        .padding(.vertical, compact ? 3 : breathingRoom)
         .frame(minHeight: compact ? 44 : 48, alignment: .leading)
     }
 }
