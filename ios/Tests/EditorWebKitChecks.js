@@ -340,7 +340,8 @@ function run() {
         await runCodeBlockBrowserRegression(false);
         window.testResult='PASS: syntax highlighting, scrollable toolbar, contrast, narrow toolbars, title sizing, read-only state, table scrolling, undo and redo, iPad caret, clipboard and drop, media, source backup, locked conversions, nested headings, default color, list grouping, compact toolbar, paperclip action, warning visibility, app links, collapsible section layout, Markdown export, phone Markdown/rich editing, formulas, tables, checkbox deletion and reopen, title-only integrity, bridge save and flush, outline/export, file and code exits.';
     })().catch(error=>window.testResult='FAIL: '+String(error.message||error)+' '+String(error.stack||''));`);
-    const until = Date.now()+10000;
+    // GitHub runners can take several times longer than a local Mac.
+    const until = Date.now()+60000;
     while (!execute('window.testResult||""') && Date.now()<until) tick();
     const result = execute('window.testResult||""');
     if (!result?.startsWith('PASS:')) throw Error(result || 'WebKit test timed out');
