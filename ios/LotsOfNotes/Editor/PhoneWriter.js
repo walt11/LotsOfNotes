@@ -291,6 +291,7 @@
             if (lastSaved!==lastObserved) throw Error("Pending local edits");
         },
         preferences(values) {
+            host.dataset.theme = (values.theme || "").toLowerCase();
             const style=document.documentElement.style;
             style.setProperty('--writing-size',Math.max(12,Math.min(72,Number(values.size)||16))+'px');
             for (const name of ['paper','header','ink','dim','muted','rule']) {

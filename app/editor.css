@@ -314,3 +314,74 @@
   pointer-events:none; color:var(--le-muted); opacity:.65;
 }
 .lon-editor .lon-rich:focus-within > [data-lon-writing-tail="empty"]::before {visibility:hidden;}
+
+/* Desktop, detached windows and the mobile writer share this page furniture.
+   Keep the user's body font, measure, line spacing and toolbar hit areas. */
+#lots-app[data-theme="teal"] .lon-heading {
+  border-inline-start:5px solid var(--accent); padding-inline-start:14px;
+  margin-block:5px 22px;
+}
+#lots-app[data-theme="teal"] .lon-title {font-family:ui-rounded,"Avenir Next",sans-serif;font-weight:800;}
+#lots-app[data-theme="teal"] .lon-format-bar {
+  margin:4px 6px 6px; border:1px solid var(--rule); border-radius:20px;
+  box-shadow:0 2px 5px color-mix(in srgb,var(--ink) 8%,transparent);
+}
+#lots-app[data-theme="teal"] .lon-tools button {border-radius:50%;}
+/* The scrolling row paints its own edge shadow, so it needs the same corners. */
+#lots-app[data-theme="teal"] .lon-touch .lon-tools {border-radius:19px;}
+#lots-app[data-theme="teal"] .lon-touch .lon-hide-keyboard {border-radius:0 19px 19px 0;}
+#lots-app[data-theme="teal"] .lon-rich blockquote {border-radius:0 14px 14px 0;background:var(--header);padding-block:.45em;}
+
+#lots-app[data-theme="indigo"] .lon-heading {
+  margin-bottom:16px; padding-bottom:10px; border-bottom:1px dashed var(--accent);
+}
+#lots-app[data-theme="indigo"] .lon-title {
+  font:600 calc(var(--writing-size,16px) * 1.35)/1.35 ui-monospace,Menlo,monospace;letter-spacing:-.045em;
+}
+#lots-app[data-theme="indigo"] .lon-format-bar {border-top:2px solid var(--accent);}
+#lots-app[data-theme="indigo"] .lon-tools button {border-radius:0;box-shadow:inset -1px 0 var(--rule);}
+#lots-app[data-theme="indigo"] .lon-page-scroll {
+  background-image:radial-gradient(color-mix(in srgb,var(--rule) 48%,transparent) .8px,transparent 1px);
+  background-size:18px 18px;
+}
+
+#lots-app[data-theme="rose"] .lon-heading {
+  flex-direction:column; align-items:center; margin:8px 0 22px; gap:14px;
+}
+#lots-app[data-theme="rose"] .lon-heading::after {
+  content:""; width:46px; height:3px; border-radius:3px; background:var(--accent);
+}
+#lots-app[data-theme="rose"] .lon-title {
+  text-align:center; font-family:Georgia,serif; font-style:italic; font-weight:500; letter-spacing:-.025em;
+}
+#lots-app[data-theme="rose"] .lon-tools button {border-radius:12px;}
+#lots-app[data-theme="rose"] .lon-format-bar {border-top:0;box-shadow:0 -4px 18px color-mix(in srgb,var(--accent) 10%,transparent);}
+#lots-app[data-theme="rose"] .lon-rich blockquote {border:0; padding:.65em 1em; border-radius:16px; background:var(--header);}
+
+#lots-app[data-theme="olive"] .lon-heading {
+  border-block:4px double var(--ink); padding-block:12px; margin-bottom:20px;
+}
+#lots-app[data-theme="olive"] .lon-title {
+  font-family:"Iowan Old Style",Georgia,serif; font-size:calc(var(--writing-size,16px) * 1.95);line-height:1.12;
+}
+#lots-app[data-theme="olive"] .lon-format-bar {border-top:3px double var(--accent);}
+#lots-app[data-theme="olive"] .lon-tools button {border-radius:0;}
+#lots-app[data-theme="olive"] .lon-rich h2 {border-bottom:1px solid var(--rule);padding-bottom:.2em;}
+
+#lots-app[data-theme="mocha"] .lon-page-scroll {
+  background:
+    linear-gradient(to bottom,transparent 13px,var(--dim) 13px 14px,var(--paper) 14px 15px,var(--dim) 15px 17px,transparent 17px) left top / 14px 30px repeat-y,
+    radial-gradient(circle at 14px 15px,var(--ink) 3px,var(--rule) 3.5px 4px,transparent 4.5px) left top / 20px 30px repeat-y,
+    linear-gradient(to right,var(--header) 5px,var(--rule) 5px 6px,transparent 6px);
+  background-attachment:local;
+}
+#lots-app[data-theme="mocha"] .lon-page {padding-inline-start:max(30px,var(--writing-margin,5%));}
+#lots-app[data-theme="mocha"] .lon-heading {border-bottom:1px solid var(--rule);padding-bottom:12px;margin-bottom:18px;}
+#lots-app[data-theme="mocha"] .lon-title {font-family:"Palatino",Georgia,serif;font-weight:600;letter-spacing:0;}
+#lots-app[data-theme="mocha"] .lon-format-bar {border-top:1px dashed var(--accent);padding-block:3px;}
+#lots-app[data-theme="mocha"] .lon-tools button {border-radius:4px;outline:1px solid var(--rule);outline-offset:-2px;}
+#lots-app[data-theme="mocha"] .lon-tools button:focus-visible {outline:2px solid var(--accent);}
+
+#lots-app:is([data-theme="teal"],[data-theme="indigo"],[data-theme="olive"],[data-theme="mocha"]) .lon-rich blockquote {border-color:var(--accent);}
+#lots-app[data-theme="olive"] .lon-rich blockquote {font-style:italic;text-align:center;border:0;padding:.5em 1em;}
+#lots-app[data-theme="mocha"] .lon-rich blockquote {border-left-style:double;border-width:4px;font-style:italic;}

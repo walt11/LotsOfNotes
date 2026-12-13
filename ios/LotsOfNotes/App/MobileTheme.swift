@@ -12,6 +12,10 @@ struct MobileTheme {
     let dark: [Int]
 
     static let names = ["Teal", "Indigo", "Rose", "Olive", "Mocha"]
+    static let layouts = ["Teal": "Timeline", "Indigo": "Blueprint", "Rose": "Keepsake",
+                          "Olive": "Letterpress", "Mocha": "Field Journal"]
+    static let symbols = ["Teal": "list.bullet.indent", "Indigo": "square.grid.3x3",
+                          "Rose": "photo.on.rectangle", "Olive": "newspaper", "Mocha": "book.closed"]
     static func named(_ name: String) -> MobileTheme? { all[name] }
 
     private static let all: [String: MobileTheme] = [
@@ -25,8 +29,8 @@ struct MobileTheme {
             light: [0xFFF7F9, 0xFDEBF0, 0xF8DBE4, 0xFBE4EB, 0x43202D, 0x704755, 0xEABFCD, 0x98305A],
             dark: [0x29151D, 0x301A23, 0x1F0F16, 0x391F2A, 0xFFEAF0, 0xDEB7C4, 0x59343F, 0xFFA9C6]),
         "Olive": .init(design: .serif,
-            light: [0xFAFAEE, 0xF2F2DE, 0xE6E7C8, 0xEEEFD6, 0x2E3113, 0x525630, 0xCFD1A7, 0x535A10],
-            dark: [0x1D1F10, 0x232614, 0x16180B, 0x2B2E19, 0xF3F4DE, 0xC3C79D, 0x474C2C, 0xCBD47A]),
+            light: [0xFAF9F5, 0xF4F3EF, 0xEBEAE6, 0xF6F5F1, 0x191917, 0x474743, 0xBEBDB8, 0x222220],
+            dark: [0x191918, 0x20201F, 0x141413, 0x262625, 0xF7F6F1, 0xCAC9C4, 0x53534D, 0xECEBE6]),
         "Mocha": .init(design: .serif,
             light: [0xFBF5EE, 0xF4EADF, 0xE9DACB, 0xF1E5D8, 0x3A271B, 0x654B3B, 0xD8C1AC, 0x6E462E],
             dark: [0x231A15, 0x2A201A, 0x1A130F, 0x33271F, 0xF8ECE2, 0xD0B8A7, 0x503E32, 0xDDB79E]),
@@ -116,4 +120,75 @@ struct ThemedForm<Content: View>: View {
 struct ThemedList<Content: View>: View {
     @ViewBuilder let content: Content
     var body: some View { List { Group { content }.themedRows(card: true) }.themedSurface(.list) }
+}
+
+/// Shared by the sidebar and note list. Draw in the row background so native
+/// swipe actions, drag handles and selection hit areas stay full width.
+struct LibraryRowSurface: View {
+    let accent: String
+    let tint: Color
+    let selected: Bool
+    let note: Bool
+    let compact: Bool
+
+    private var highlight: Color { selected ? tint.opacity(0.13) : .clear }
+
+    @ViewBuilder var body: some View {
+        if let theme = MobileTheme.named(accent) {
+            let rule = theme.color(.rule)
+            let paper = theme.color(.paper)
+            let edge = selected ? tint : rule
+            let gap: CGFloat = compact ? 1 : 4
+            switch accent {
+            case "Teal":
+                RoundedRectangle(cornerRadius: 14).fill(highlight)
+                    .padding(.horizontal, 5).padding(.vertical, 2)
+                    .overlay(alignment: .leading) {
+                        if note {
+                            Rectangle().fill(rule).frame(width: 2)
+                                .overlay { Circle().fill(selected ? tint : paper).frame(width: 9, height: 9)
+                                    .overlay { Circle().stroke(tint, lineWidth: 2) } }
+                                .padding(.leading, 16)
+                        } else if selected {
+                            Circle().fill(tint).frame(width: 7, height: 7).padding(.leading, 9)
+                        }
+                    }
+            case "Indigo":
+                highlight
+                    .overlay(alignment: .bottom) { if note { rule.frame(height: 1) } }
+                    .overlay(alignment: .leading) { if selected { tint.frame(width: 4) } }
+            case "Rose":
+                let shape = RoundedRectangle(cornerRadius: note ? 18 : 24, style: .continuous)
+                shape.fill(note ? paper : Color.clear)
+                    .overlay { shape.fill(highlight) }
+                    .overlay { shape.strokeBorder(selected ? tint : note ? rule : .clear, lineWidth: selected ? 2 : 1) }
+                    .padding(.horizontal, 8).padding(.vertical, note ? gap : 2)
+            case "Olive":
+                highlight
+                    .overlay(alignment: .bottom) {
+                        if note || selected {
+                            VStack(spacing: 2) {
+                                if selected { tint.frame(height: 2) }
+                                edge.frame(height: 1)
+                            }
+                        }
+                    }.padding(.horizontal, 12)
+            default: // Mocha
+                let leaf = RoundedRectangle(cornerRadius: 5)
+                leaf.fill(note ? paper : Color.clear)
+                    .overlay { leaf.fill(highlight) }
+                    .overlay(alignment: .leading) {
+                        if note || selected { edge.frame(width: selected ? 6 : 3) }
+                    }
+                    .overlay(alignment: .bottom) { if note { rule.frame(height: 1) } }
+                    .padding(.horizontal, 9).padding(.vertical, note ? gap : 1)
+            }
+        } else if selected {
+            RoundedRectangle(cornerRadius: 8).fill(highlight)
+                .overlay(alignment: .leading) { Capsule().fill(tint).frame(width: 3).padding(.vertical, 5) }
+                .padding(.horizontal, 5).padding(.vertical, 1)
+        } else {
+            Color.clear
+        }
+    }
 }

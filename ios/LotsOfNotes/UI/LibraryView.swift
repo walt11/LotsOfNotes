@@ -185,7 +185,8 @@ struct LibraryView: View {
                 NavigationSplitView(columnVisibility: $visibility) {
                     sidebar(library).navigationSplitViewColumnWidth(min: 200, ideal: 232, max: 300)
                 } content: {
-                    noteList(scope, library).navigationSplitViewColumnWidth(min: 235, ideal: 285, max: 400)
+                    noteList(scope, library)
+                        .navigationSplitViewColumnWidth(min: 235, ideal: accent == "Rose" ? 364 : 285, max: 400)
                 } detail: {
                     let notes = library.notes(scope, query: query, preferences: store.preferences)
                     if let note = library.detail(selectedID, scope: scope, results: notes) {

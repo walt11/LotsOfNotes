@@ -65,10 +65,12 @@ struct MobileSettingsView: View {
                         // Menu pickers keep their first tint until rebuilt with the new one.
                         .tint(mobileAccent(accent)).id("appearance." + accent)
                     Picker("Theme", selection: $accent) {
-                        ForEach([("Full themes", MobileTheme.names), ("Classic", MobileAccent.names)], id: \.0) { group in
+                        ForEach([("Workspace styles", MobileTheme.names), ("Classic", MobileAccent.names)], id: \.0) { group in
                             Section(group.0) {
                                 ForEach(group.1, id: \.self) { name in
-                                    Label { Text(name) } icon: { mobileAccentSwatch(name) }.tag(name)
+                                    Label {
+                                        Text(MobileTheme.layouts[name] ?? name)
+                                    } icon: { mobileAccentSwatch(name) }.tag(name)
                                 }
                             }
                         }

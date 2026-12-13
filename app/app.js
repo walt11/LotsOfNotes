@@ -3555,7 +3555,8 @@
   function paneRange(which) {
     const sidebar = which === 'sidebar';
     const min = sidebar ? 180 : 205;
-    const reserved = sidebar ? 205 : narrow.matches ? 0 : $('.ln-sidebar').getBoundingClientRect().width;
+    const stacked = root.dataset.theme === 'mocha' && window.matchMedia('(min-height:620px)').matches;
+    const reserved = sidebar ? 205 : narrow.matches || stacked ? 0 : $('.ln-sidebar').getBoundingClientRect().width;
     return {min, max:Math.max(min,Math.floor(Math.min(sidebar ? 330 : 490, root.clientWidth - reserved - 360)))};
   }
   const handles = [...root.querySelectorAll('[data-resize]')];
@@ -3586,13 +3587,14 @@
   window.addEventListener('resize',updatePaneLimits);
   for (const handle of handles) {
     const which = handle.dataset.resize;
+    const direction = () => which === 'list' && root.dataset.theme === 'olive' ? -1 : 1;
     handle.ondblclick = () => {
       delete prefs[which+'Width'];
       root.style.removeProperty('--'+which+'-width');
       stored(); updatePaneLimits();
     };
     handle.onkeydown = event => {
-      const amount = event.shiftKey ? 25 : 10;
+      const amount = direction() * (event.shiftKey ? 25 : 10);
       const current = handle.parentElement.getBoundingClientRect().width;
       const value = {ArrowLeft:current-amount,ArrowRight:current+amount,Home:0,End:Infinity}[event.key];
       if (value == null) return;
@@ -3604,7 +3606,7 @@
       if (event.button !== 0) return;
       const start = event.clientX, width = handle.parentElement.getBoundingClientRect().width;
       handle.setPointerCapture(event.pointerId);
-      handle.onpointermove = e => resizePane(which,width + e.clientX - start);
+      handle.onpointermove = e => resizePane(which,width + direction() * (e.clientX - start));
       handle.onlostpointercapture = () => {
         handle.onpointermove = handle.onlostpointercapture = null;
         stored();
@@ -3752,10 +3754,26 @@
       } else renderList();
       return;
     }
-    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+    const results = $('.ln-results');
+    const grid = getComputedStyle(results).display === 'grid';
+    const horizontal = event.key === 'ArrowLeft' || event.key === 'ArrowRight';
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp' || (grid && horizontal)) {
       event.preventDefault();
-      const index = [...$('.ln-results').querySelectorAll('[data-note-id]')].indexOf(target);
-      focusRow(index + (event.key === 'ArrowDown' ? 1 : -1),
+      const rows = [...results.querySelectorAll('[data-note-id]')];
+      const index = rows.indexOf(target);
+      const step = event.key === 'ArrowDown' || event.key === 'ArrowRight' ? 1 : -1;
+      let next = index + step;
+      if (grid && !horizontal) {
+        // Group headings break a regular grid. Find the nearest card in the
+        // next visual row, including a partial last row.
+        while (rows[next] && rows[next].offsetTop === target.offsetTop) next += step;
+        const top = rows[next]?.offsetTop;
+        for (let i = next + step; rows[i] && rows[i].offsetTop === top; i += step) {
+          if (Math.abs(rows[i].offsetLeft - target.offsetLeft) <
+              Math.abs(rows[next].offsetLeft - target.offsetLeft)) next = i;
+        }
+      }
+      focusRow(next,
           event.shiftKey && state.view !== 'trash' ? target.dataset.noteId : null);
     }
   });
@@ -4033,6 +4051,9 @@
     writingSettings = window.LotsWritingSettings.mount(root, {
       get: () => prefs.writing, save: value => {
         const changeTutorials = !!value.showTutorials !== !!prefs.writing?.showTutorials;
+        if (value.theme !== prefs.writing?.theme) {
+          requestAnimationFrame(() => { updatePaneLimits(); revealSelection(); });
+        }
         prefs.writing = value; stored();
         if (paneNote) paneIPC.send('lots:writing-pane', {action:'writing-settings', writing:value});
         if (changeTutorials) refresh().catch(report);

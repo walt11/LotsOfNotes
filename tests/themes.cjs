@@ -50,3 +50,27 @@ for (const name of full) {
   }
 }
 console.log(`PASS: ${full.join(', ')} match on both apps and keep 4.5:1 text contrast in light and dark.`);
+
+// Existing preference keys must still select the same workspace on both platforms.
+const writer = fs.readFileSync(path.join(root, 'app/editor.css'), 'utf8');
+const phone = fs.readFileSync(path.join(root, 'ios/LotsOfNotes/Editor/PhoneWriter.js'), 'utf8');
+assert.match(phone, /host\.dataset\.theme\s*=.*values\.theme.*toLowerCase/);
+const labels = new Set();
+for (const key of full) {
+  const name = key[0].toUpperCase() + key.slice(1);
+  const label = settings.match(new RegExp(key + ":'([^']+)'"))?.[1];
+  assert(label && label !== name && !labels.has(label));
+  labels.add(label);
+  assert(swift.includes('"' + name + '": "' + label + '"'));
+  const selector = '#lots-app[data-theme="' + key + '"]';
+  assert(css.split(selector).some(rule => rule.split('{')[0].includes('.ln-row')));
+  assert(writer.includes(selector + ' .lon-heading'));
+  assert(writer.includes(selector + ' .lon-tools button'));
+}
+// Without this, rows in a short pane shrink and draw over each other once a library fills it.
+for (const key of ['teal', 'rose']) {
+  const grid = css.split('#lots-app[data-theme="' + key + '"]')
+    .find(rule => rule.includes('.ln-results') && rule.includes('repeat(auto-fill'));
+  assert(grid?.includes('grid-auto-rows:max-content'), key + ' rows may overlap');
+}
+console.log('PASS: workspace names, note lists, headings and tools are connected.');

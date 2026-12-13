@@ -173,7 +173,7 @@ enum MobileAccent {
         case "Teal": palette = (0x0A5F65, 0x74D5DA, 0x064C51, 0xB5F3F6)
         case "Indigo": palette = (0x4546A8, 0xB3B6FF, 0x33348A, 0xDADCFF)
         case "Rose": palette = (0x98305A, 0xFFA9C6, 0x7F2347, 0xFFD5E3)
-        case "Olive": palette = (0x535A10, 0xCBD47A, 0x434908, 0xE8EFB0)
+        case "Olive": palette = (0x222220, 0xECEBE6, 0x000000, 0xFFFFFF)
         case "Mocha": palette = (0x6E462E, 0xDDB79E, 0x5A3822, 0xF5DCCB)
         default: palette = (0x1462AE, 0x8FC5FF, 0x084A87, 0xC5E3FF)
         }
@@ -186,8 +186,7 @@ func mobileAccent(_ name: String) -> Color { Color(uiColor: mobileAccentColor(na
 
 // Menus tint symbols with the current accent, so a swatch has to carry its own color.
 func mobileAccentSwatch(_ name: String) -> Image {
-    // A half-filled circle marks a full theme.
-    let symbol = MobileTheme.named(name) == nil ? "circle.fill" : "circle.righthalf.filled"
+    let symbol = MobileTheme.symbols[name] ?? "circle.fill"
     let circle = UIImage(systemName: symbol) ?? UIImage()
     return Image(uiImage: circle.withTintColor(mobileAccentColor(name), renderingMode: .alwaysOriginal))
 }
