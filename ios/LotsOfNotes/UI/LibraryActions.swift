@@ -59,7 +59,7 @@ extension LibraryView {
 
     @ViewBuilder func noteActions(_ note: LibraryNote, _ data: LibraryCatalog) -> some View {
         Button("Copy App Link", systemImage: "link") { routes.copy(.note, id: note.id, from: store) }
-        Button { sheet = .portableNote(note.id) } label: { Label("Markdown with files and folders (ZIP)…",systemImage:"square.and.arrow.up") }
+        Button { sheet = .portableNote(note.id) } label: { Label("Export as Markdown (ZIP)…",systemImage:"square.and.arrow.up") }
         organizeNoteActions(note, data)
     }
 
@@ -102,7 +102,7 @@ extension LibraryView {
                 if !template {
                     Button { sheet = .memberships(note.id) } label: { Label("Add to notebooks", systemImage: "books.vertical") }
                     Button { sheet = .moveNote(note.id) } label: { Label("Move note", systemImage: "folder") }
-                    Button { run { try store.setTemplate(noteID: note.id, true) } } label: {
+                    Button { run { try store.setTemplate(noteID: note.id, true); routes.announce("Saved to Templates") } } label: {
                         Label("Save as template", systemImage: "square.on.square")
                     }
                 }

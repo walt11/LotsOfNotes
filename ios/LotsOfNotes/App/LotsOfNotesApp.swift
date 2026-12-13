@@ -36,7 +36,8 @@ struct LotsOfNotesApp: App {
     static func forgetLibraryChoices() {
         let defaults = preferences
         for key in defaults.dictionaryRepresentation().keys
-        where ["capture.shareBook", "capture.quickBook", "library.mobile.space", "widgets.selectedNote"].contains(key)
+        where ["capture.shareBook", "capture.quickBook", "library.mobile.space", "library.mobile.place",
+               "widgets.selectedNote", "editor.scroll"].contains(key)
             || key.hasPrefix("capture.space.") {
             defaults.removeObject(forKey: key)
         }

@@ -101,15 +101,16 @@ extension LibraryView {
                 let usingTemplate: Bool = { if case .useTemplate = item { true } else { false } }()
                 let options = bookOptions(data,selected:usingTemplate ? nil : note.notebookID,share:usingTemplate ? nil : note.shareID)
                 MobileChoiceSheet(title:usingTemplate ? "Create note in" : "Move note to", options:options, recent:recentDestinations) { target in
-                    let placed: LibraryNote
-                    if usingTemplate { placed = try store.createFromTemplate(id: id, notebookID: target) }
-                    else {
+                    if usingTemplate {
+                        let created = try store.createFromTemplate(id: id, notebookID: target)
+                        rememberDestination(target)
+                        space = data.byID[target]?.spaceID ?? "personal"; show(created, scope: .notebook(target))
+                    } else {
+                        // Stay in the list, or in the open note, as when moving several.
                         try store.moveNote(id: id, to: target)
-                        guard let moved = store.note(id: id) else { throw LibraryError.unavailable }
-                        placed = moved
+                        rememberDestination(target)
+                        routes.announce("Moved to " + (data.byID[target]?.title ?? "notebook"))
                     }
-                    rememberDestination(target)
-                    space = data.byID[target]?.spaceID ?? "personal"; show(placed, scope: .notebook(target))
                 }
             } else { unavailable }
         case .moveNotes(let ids):

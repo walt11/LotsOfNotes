@@ -275,7 +275,11 @@
       permissions = [String: Bool]()
     func acknowledgedSyncItemIDs() -> Set<String> { Set(items.keys) }
     func pendingSyncItems() -> [LibrarySyncChange] { outbox }
-    func acknowledgeSync(token: String) throws { outbox.removeAll { $0.token == token } }
+    var onAcknowledge: (() -> Void)?
+    func acknowledgeSync(token: String) throws {
+      defer { let next = onAcknowledge; onAcknowledge = nil; next?() }
+      outbox.removeAll { $0.token == token }
+    }
     func applyRemote(_ item: JoplinSyncItem) throws {
       if let local = outbox.first(where: { $0.item.id == item.id }),
         local.baseUpdatedAt != Int64(item.fields["updated_time"] ?? "")
@@ -793,8 +797,44 @@
       try await waitFor("foregrounding did not flush the outbox") {
         store.outbox.isEmpty && !sync.isSyncing
       }
+      // Closing a note uploads its edits without waiting for the typing delay.
+      sync.suspend()
+      let leaving = JoplinSync(
+        store: store, client: server, pollInterval: .seconds(600),
+        editDelay: .seconds(600), readCredentials: { credentials }, writeCredentials: { _ in }, deleteCredentials: {})
+      leaving.resume()
+      defer { leaving.suspend() }
+      try await waitFor("initial sync before closing a note") {
+        leaving.status.hasPrefix("Synced ") && !leaving.isSyncing
+      }
+      func queue(_ body: String, _ time: String) {
+        let base = note.syncDigest, old = Int64(note.fields["updated_time"]!)!
+        note.body = body
+        note.fields["updated_time"] = time
+        store.outbox.append(.init(token: body, item: note, deleted: false, baseUpdatedAt: old, baseDigest: base))
+      }
+      queue("closed", "7000")
+      leaving.scheduleSync()
+      leaving.syncWaiting()
+      try await waitFor("closing a note did not upload its edit") { store.outbox.isEmpty && !leaving.isSyncing }
+      // An edit made while a pass is uploading is not left for the next poll.
+      queue("first", "8000")
+      store.onAcknowledge = {
+        queue("second", "9000")
+        leaving.syncWaiting()
+      }
+      leaving.syncWaiting()
+      try await waitFor("an edit made during a sync was left behind") {
+        store.onAcknowledge == nil && store.outbox.isEmpty && !leaving.isSyncing
+      }
+      let closed = try JoplinWire.parse(ProtocolFixture.content[id + ".md"]!, expectedID: id)
+      try require(closed.body == "second", "closing a note uploaded an older edit")
+      let requests = ProtocolFixture.requests.count
+      leaving.syncWaiting()
+      try await Task.sleep(for: .milliseconds(50))
+      try require(ProtocolFixture.requests.count == requests, "closing an unchanged note contacted the server")
       print(
-        "PASS: automatic edit upload, recoverable offline status, periodic retry, suspend/resume.")
+        "PASS: automatic edit upload, sync on closing a note, recoverable offline status, periodic retry, suspend/resume.")
     }
     @MainActor static func personalEncryptionChecks(_ server: JoplinServer) async throws {
       let file = URL(

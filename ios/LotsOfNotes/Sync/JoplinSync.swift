@@ -53,6 +53,7 @@ import Foundation
   private var refusedPassword: String?
   private var timer: Task<Void, Never>?
   private var debounce: Task<Void, Never>?
+  private var closing: Task<Void, Never>?
   private var transfers: [String: Task<URL, Error>] = [:]
   private var foreground = false
   private var connecting = false
@@ -292,6 +293,8 @@ import Foundation
     timer = nil
     debounce?.cancel()
     debounce = nil
+    closing?.cancel()
+    closing = nil
   }
   func scheduleSync() {
     guard isConnected, foreground else { return }
@@ -299,8 +302,24 @@ import Foundation
     let delay = editDelay
     debounce = Task { [weak self] in
       do { try await Task.sleep(for: delay) } catch { return }
-      _ = try? await self?.sync()
+      await self?.syncLatest()
     }
+  }
+  /// Uploads waiting edits now, when a note closes or the connection returns.
+  func syncWaiting() {
+    guard isConnected, foreground, store.waitingCount > 0 else { return }
+    closing?.cancel()
+    closing = Task { [weak self] in await self?.syncLatest() }
+  }
+  /// A running pass may have read the queue before the last edit. Joining it
+  /// would leave that edit until the next periodic sync.
+  private func syncLatest() async {
+    if inFlight != nil {
+      await passFinished()
+      guard !Task.isCancelled, foreground, isConnected, store.waitingCount > 0 else { return }
+    }
+    guard !Task.isCancelled else { return }
+    _ = try? await sync()
   }
   func sync() async throws {
     await store.waitForBatchWrite()

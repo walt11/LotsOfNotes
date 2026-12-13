@@ -103,6 +103,9 @@ struct LibraryView: View {
     @State private var pinRevision = 0
     @State var offlineProgress: [String: OfflineProgress] = [:]
     @State private var reading = true
+    // Where the user was, by ID. Never a title or a tag's name.
+    @AppStorage("library.mobile.place") private var savedPlace = ""
+    @State private var returned = false
 
     struct OfflineProgress {
         let total: Int, ready: Int
@@ -126,7 +129,11 @@ struct LibraryView: View {
             continuation.onTermination = { _ in monitor.cancel() }
             monitor.start(queue: DispatchQueue(label:"net.lotsofnotes.pinRetry"))
         }
-        for await _ in updates where !Task.isCancelled { refreshPins() }
+        for await _ in updates where !Task.isCancelled {
+            refreshPins()
+            // Send edits made offline now, not at the next periodic sync.
+            sync.syncWaiting()
+        }
     }
 
     @MainActor private func downloadPinned() async {
@@ -204,12 +211,18 @@ struct LibraryView: View {
                         unavailableNote.themedEmptyPage()
                     } else {
                         ContentUnavailableView("No note selected", systemImage: "doc.text").themedEmptyPage()
+                            .onGeometryChange(for: Bool.self) { $0.size.height > $0.size.width } action: { tall in
+                                // Upright, the list starts hidden and would leave an empty screen.
+                                if tall && visibility == .automatic { visibility = .doubleColumn }
+                            }
                     }
                 }
                 .navigationSplitViewStyle(.balanced)
             }
         }
         .environmentObject(covers)
+        .onAppear(perform: returnToPlace)
+        .onChange(of: place) { _, place in if returned { savedPlace = place } }
         .task { await retryAfterReconnect() }
         .task(id:pinRevision) {
             // Coalesce rapid local edits and sync batches before rescanning attachment references.
@@ -373,6 +386,39 @@ struct LibraryView: View {
         }
     }
 
+    // "tree", or a collection and the open note on separate lines.
+    private var place: String {
+        if compact && path.isEmpty { return "tree" }
+        if scope.isShelf { return savedPlace }
+        let collection: String
+        if case .tag(let id) = scope { collection = "tagged:" + id }
+        else { collection = (try? catalog.searchScope(scope)) ?? "all" }
+        var open = selectedID
+        if compact { if case .note(let id) = path.last { open = id } else { open = nil } }
+        return collection + "\n" + (open ?? "")
+    }
+
+    private func returnToPlace() {
+        guard !returned else { return }
+        returned = true
+        // A link, widget or share opens its own page.
+        guard !savedPlace.isEmpty, routes.pending == nil else { return }
+        if savedPlace == "tree" { if compact { path = [] }; return }
+        let parts = savedPlace.components(separatedBy: "\n")
+        let library = catalog
+        let tag = parts[0].hasPrefix("tagged:") ? String(parts[0].dropFirst(7)) : nil
+        guard let target = tag == nil ? library.savedScope(parts[0])
+                : library.tags.first(where: { $0.id == tag }).map({ .tag($0.id) }) else { return }
+        scope = target
+        if compact { path = [.collection(target)] }
+        guard let id = parts.last, parts.count == 2, let note = store.note(id: id),
+              (note.deletedAt > 0) == (target == .trash),
+              privacy.allows(noteID: id, notebookID: note.notebookID),
+              library.notes(target, query: "", preferences: store.preferences).contains(where: { $0.id == id }) else { return }
+        selectedID = id
+        if compact { path.append(.note(id)) }
+    }
+
     private func finishSheet() {
         defer { reviewDeletionAfterDismiss = nil }
         guard !privacy.appLocked, scenePhase != .background else { return }
@@ -430,6 +476,7 @@ struct LibraryView: View {
         // Also clear an abandoned request if the editor closed before appearing.
         if startsTyping?.id == id { startsTyping = nil }
         _ = try? store.discardUntouched(id: id)
+        sync.syncWaiting()
     }
 
     func trash(_ notes: [LibraryNote]) {

@@ -380,10 +380,8 @@ final class LibraryFlowUITests: XCTestCase {
         XCTAssertTrue(child.waitForNonExistence(timeout: 5))
         app.terminate()
         app.launch()
-        XCTAssertTrue(app.buttons["library.listOptions"].waitForExistence(timeout: 12))
-        navigateBack(app)
         let expand = app.buttons["Expand Fieldwork"]
-        XCTAssertTrue(expand.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(expand.waitForExistence(timeout: 12), app.debugDescription)
         XCTAssertFalse(child.exists)
         expand.tap()
         XCTAssertTrue(child.waitForExistence(timeout: 5))
@@ -618,6 +616,19 @@ final class LibraryFlowUITests: XCTestCase {
             format: "identifier BEGINSWITH %@ AND label CONTAINS %@ AND label CONTAINS %@", "library.note.", "Site sample", "Equipment"
         )).firstMatch
         XCTAssertTrue(moved.waitForExistence(timeout: 10))
+        // Moving from a list stays in that list instead of opening the note.
+        moved.press(forDuration: 0.8)
+        app.buttons["Move note"].tap()
+        let back = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Fieldwork")).firstMatch
+        XCTAssertTrue(back.waitForExistence(timeout: 10))
+        back.tap()
+        XCTAssertTrue(app.staticTexts["Moved to Fieldwork"].waitForExistence(timeout: 4))
+        let returned = app.buttons.matching(NSPredicate(
+            format: "identifier BEGINSWITH %@ AND label CONTAINS %@ AND label CONTAINS %@", "library.note.", "Site sample", "Fieldwork"
+        )).firstMatch
+        XCTAssertTrue(returned.waitForExistence(timeout: 6))
+        XCTAssertTrue(app.buttons["library.listOptions"].isHittable)
+        if app.windows.firstMatch.horizontalSizeClass == .compact { XCTAssertFalse(title.exists) }
     }
 
     @MainActor
@@ -672,6 +683,98 @@ final class LibraryFlowUITests: XCTestCase {
         row.tap()
         XCTAssertTrue(firstBox.waitForExistence(timeout: 10))
         XCTAssertEqual(String(describing: try XCTUnwrap(firstBox.value)), checkedValue)
+    }
+
+    @MainActor
+    func testDeletingJoiningAndPastingLines() throws {
+        let app = newLibrary()
+        let compose = app.buttons["library.newNote"]
+        XCTAssertTrue(compose.waitForExistence(timeout: 15))
+        compose.tap()
+        let content = app.webViews.descendants(matching: .any)
+        let title = content.matching(NSPredicate(format: "label == %@", "Note title")).firstMatch
+        let body = content.matching(NSPredicate(format: "label == %@", "Note contents")).firstMatch
+        XCTAssertTrue(title.waitForExistence(timeout: 15))
+        title.tap()
+        title.typeText("Trip")
+        body.tap()
+        func expect(_ lines: [String], bullets: Int, _ step: String) {
+            let texts = body.descendants(matching: .staticText)
+            let expected = lines.map { $0.lowercased() }
+            func shown() -> [String] { texts.allElementsBoundByIndex.map { $0.label.lowercased() }.filter { $0 != "•" && !$0.isEmpty } }
+            let matches = NSPredicate { _, _ in
+                shown() == expected && body.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "•")).count == bullets
+            }
+            let result = XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: matches, object: nil)], timeout: 8)
+            XCTAssertEqual(result, .completed, "\(step): \(shown())")
+        }
+        let delete = XCUIKeyboardKey.delete.rawValue
+        app.webViews.buttons["Bulleted list"].tap()
+        app.typeText("one\ntwo\nthree")
+        expect(["one", "two", "three"], bullets: 3, "type bullets")
+        // Backspace removes the bullet first, then joins the line above.
+        for _ in 0..<5 { app.typeKey(.leftArrow, modifierFlags: []) }
+        app.typeText(delete)
+        expect(["one", "two", "three"], bullets: 2, "remove a bullet")
+        app.typeText(delete)
+        expect(["one", "twothree"], bullets: 2, "join a line")
+        app.typeText("x")
+        expect(["one", "twoxthree"], bullets: 2, "keep the cursor at the join")
+        // Return on an empty bullet ends the list and stays on that line.
+        for _ in 0..<5 { app.typeKey(.rightArrow, modifierFlags: []) }
+        app.typeText("\n\nafter")
+        expect(["one", "twoxthree", "after"], bullets: 2, "leave the list")
+        // A selection across lines is replaced by what is typed.
+        app.typeKey("a", modifierFlags: .command)
+        app.typeKey("c", modifierFlags: .command)
+        app.typeKey(.rightArrow, modifierFlags: [])
+        app.typeText("\n")
+        app.typeKey("v", modifierFlags: .command)
+        expect(["one", "twoxthree", "after", "one", "twoxthree", "after"], bullets: 4, "copy and paste")
+        app.typeKey("a", modifierFlags: .command)
+        app.typeText("z")
+        expect(["z"], bullets: 0, "type over everything")
+        app.webViews.buttons["Undo"].tap()
+        expect(["one", "twoxthree", "after", "one", "twoxthree", "after"], bullets: 4, "undo")
+        showList(app)
+        let row = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label CONTAINS %@", "library.note.", "Trip")).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        row.tap()
+        XCTAssertTrue(body.waitForExistence(timeout: 12))
+        expect(["one", "twoxthree", "after", "one", "twoxthree", "after"], bullets: 4, "reopen")
+    }
+
+    @MainActor
+    func testReturnsToTheOpenNote() throws {
+        let app = newLibrary()
+        let compose = app.buttons["library.newNote"]
+        XCTAssertTrue(compose.waitForExistence(timeout: 15))
+        compose.tap()
+        let content = app.webViews.descendants(matching: .any)
+        let title = content.matching(NSPredicate(format: "label == %@", "Note title")).firstMatch
+        let body = content.matching(NSPredicate(format: "label == %@", "Note contents")).firstMatch
+        XCTAssertTrue(title.waitForExistence(timeout: 15))
+        title.tap()
+        title.typeText("Long note")
+        body.tap()
+        app.typeText((1...40).map { "line \($0)" }.joined(separator: "\n"))
+        // Leave and return while typing. The cursor is where it was.
+        XCUIDevice.shared.press(.home)
+        XCTAssertTrue(app.wait(for: .runningBackground, timeout: 10) || app.state == .runningBackgroundSuspended)
+        app.activate()
+        XCTAssertTrue(body.waitForExistence(timeout: 10))
+        let focused = XCTNSPredicateExpectation(predicate: NSPredicate(format: "hasKeyboardFocus == true"), object: body)
+        XCTAssertEqual(XCTWaiter().wait(for: [focused], timeout: 8), .completed)
+        app.typeText("x")
+        let last = body.staticTexts["line 40x"]
+        XCTAssertTrue(last.waitForExistence(timeout: 5), body.debugDescription)
+        XCTAssertTrue(last.isHittable)
+        RunLoop.current.run(until: Date().addingTimeInterval(1.5))
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(last.waitForExistence(timeout: 15), app.debugDescription)
+        XCTAssertEqual(title.value as? String, "Long note")
+        XCTAssertTrue(last.isHittable)
     }
 
     @MainActor

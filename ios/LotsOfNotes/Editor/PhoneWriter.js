@@ -240,17 +240,33 @@
     }
     document.addEventListener('selectionchange',reportSelection);
     page.addEventListener('scroll',rememberPosition,{passive:true});
+    // Reopening a note returns to where it was left.
+    let scrollTimer=0, sentTop=0, resting;
+    function sendScroll() {
+        clearTimeout(scrollTimer); scrollTimer=0;
+        const top=Math.round(page.scrollTop);
+        if (!noteID || top===sentTop) return;
+        sentTop=top;
+        send('scroll',{top}).catch(()=>{});
+    }
+    page.addEventListener('scroll',()=>{ clearTimeout(scrollTimer); scrollTimer=setTimeout(sendScroll,250); },{passive:true});
     window.phoneWriter = {
         keyboardDidSettle: fitKeyboard,
         open(note) {
             cancelReveal();
             cancelAnimationFrame(positionFrame); positionFrame=0;
             resetWrites();
+            clearTimeout(scrollTimer); scrollTimer=0; resting=null;
             selectionState='null';
             trackPosition=note.trackPosition===true;
             generation=note.generation;noteID=note.id;
             editor.open(note,{readOnly:note.readOnly,readOnlyLabel:note.readOnlyLabel,readOnlyReason:note.readOnlyReason});
             lastSaved=lastObserved=editor.snapshot();saveFailure=null;
+            sentTop=note.top||0;
+            if(note.top && !note.position && !note.anchor && !note.focus && !note.matches?.length) {
+                page.scrollTop=note.top;
+                requestAnimationFrame(()=>{ if(generation===note.generation) page.scrollTop=note.top; });
+            }
             if(trackPosition && note.position && !note.anchor) requestAnimationFrame(()=>{
                 if(generation===note.generation && noteID===note.id) restorePosition(note.position);
             });
@@ -289,8 +305,26 @@
             if(file.noteID===noteID && (!file.generation || file.generation===generation)) editor.insertAttachment(file);
         },
         status(text) {editor.setStatus(text);},
+        pause() {
+            const typing=document.activeElement;
+            resting=host.contains(typing) && typing.matches('.lon-rich,textarea,input') ? {typing,generation} : null;
+            return this.flush();
+        },
+        wasTyping(expected) {
+            const waiting=resting?.generation===expected && generation===expected && !host.contains(document.activeElement);
+            if (!waiting) resting=null;
+            return waiting;
+        },
+        resume(expected) {
+            const {typing}=resting || {};
+            resting=null;
+            if (!typing || generation!==expected || !typing.isConnected) return;
+            if (typing===article) { if (article.isContentEditable) editor.restoreSelection(); }
+            else typing.focus({preventScroll:true});
+        },
         async flush() {
             const active=generation;
+            sendScroll();
             // Resign the keyboard while its input context is still alive so
             // committed IME text reaches the same native write path.
             if (host.contains(document.activeElement)) document.activeElement.blur();

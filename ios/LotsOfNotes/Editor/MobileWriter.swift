@@ -184,6 +184,16 @@ final class MobileWriter: NSObject, ObservableObject, WKNavigationDelegate, WKSc
         let savedAt = ProcessInfo.processInfo.systemUptime
     }
     private static var lastCursor: Cursor?
+    /// How far down each recent note was left, newest last. Numbers only.
+    private static let scrollKey = "editor.scroll"
+    private var scrollTops: [[String:Any]] {
+        LotsOfNotesApp.preferences.array(forKey:Self.scrollKey) as? [[String:Any]] ?? []
+    }
+    private func rememberScroll(_ top: Int, noteID: String) {
+        var tops = scrollTops.filter { $0["id"] as? String != noteID }
+        if top > 0 { tops.append(["id":noteID,"top":top]) }
+        LotsOfNotesApp.preferences.set(Array(tops.suffix(100)), forKey:Self.scrollKey)
+    }
     private var tracksPosition: Bool { UIDevice.current.userInterfaceIdiom == .pad }
     private(set) var session = ""
     /// The version that was on screen before the editor last reopened. Typing
@@ -357,6 +367,7 @@ final class MobileWriter: NSObject, ObservableObject, WKNavigationDelegate, WKSc
             }
             Self.lastCursor = nil
         }
+        if let top = scrollTops.last(where: { $0["id"] as? String == note.id })?["top"] as? Int { data["top"] = top }
         if !matches.isEmpty { data["matches"] = matches }
         if let startsTyping, note.editorReadOnlyInfo == nil, note.title.isEmpty,
            startsTyping == .checklist || note.body.isEmpty, data["position"] == nil {
@@ -396,8 +407,21 @@ final class MobileWriter: NSObject, ObservableObject, WKNavigationDelegate, WKSc
         invoke("phoneWriter.keyboardDidSettle()")
     }
 
-    func flushWebEdits() {
-        if ready { invoke("return await phoneWriter.flush()") }
+    /// Leaving the app commits typing, which hides the keyboard.
+    func pause() {
+        if ready { invoke("return await phoneWriter.pause()") }
+    }
+
+    /// Bring the keyboard back if the same note was being typed in.
+    func resume() {
+        guard ready, permitted, loaded != nil, sheet == nil, web?.window != nil else { return }
+        let session = session
+        web?.callAsyncJavaScript("return phoneWriter.wasTyping(arg)",arguments:["arg":session],in:nil,in:.page) { [weak self] result in
+            guard let self, case .success(let value) = result, value as? Bool == true,
+                  self.session == session, self.sheet == nil else { return }
+            self.web?.becomeFirstResponder()
+            self.invoke("phoneWriter.resume(arg)",argument:session)
+        }
     }
 
     func refreshAttachmentsAfterSync() {
@@ -468,6 +492,11 @@ final class MobileWriter: NSObject, ObservableObject, WKNavigationDelegate, WKSc
                 Self.lastCursor = Cursor(owner:ObjectIdentifier(store),noteID:id,revision:fresh.updatedAt,
                                          path:path,offset:offset,top:max(0,top))
             }
+            replyHandler(nil,nil)
+            return
+        }
+        if name == "scroll" {
+            if let top = payload["top"] as? Int { rememberScroll(top, noteID:id) }
             replyHandler(nil,nil)
             return
         }

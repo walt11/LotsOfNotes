@@ -59,6 +59,32 @@ async function runListCaretRegression() {
       if (rich.dispatchEvent(new KeyboardEvent('keydown', {key:'Enter',bubbles:true,cancelable:true})))
         document.execCommand('insertParagraph');
     };
+    const back = () => {
+      if (rich.dispatchEvent(new KeyboardEvent('keydown', {key:'Backspace',bubbles:true,cancelable:true})))
+        document.execCommand('delete');
+    };
+    const press = (key, command, shiftKey = false) => () => {
+      if (rich.dispatchEvent(new KeyboardEvent('keydown', {key,shiftKey,bubbles:true,cancelable:true})) && command)
+        document.execCommand(command);
+    };
+    const forward = press('Delete', 'forwardDelete'), tab = press('Tab'), shiftTab = press('Tab', null, true);
+    const paste = (text, html) => () => {
+      const data = new DataTransfer();
+      data.setData('text/plain', text);
+      if (html) data.setData('text/html', html);
+      const event = new Event('paste', {bubbles:true,cancelable:true});
+      Object.defineProperty(event, 'clipboardData', {value:data});
+      rich.dispatchEvent(event);
+    };
+    // Copied text carries its own formatting, not this device's size or colours.
+    const cut = html => () => {
+      const data = new DataTransfer(), event = new Event('cut', {bubbles:true,cancelable:true});
+      Object.defineProperty(event, 'clipboardData', {value:data});
+      rich.dispatchEvent(event);
+      if (data.getData('text/html') !== html) throw Error('List step: cut copied '+data.getData('text/html'));
+    };
+    const cells = (a, b) => '<table><tbody><tr><td>'+a+'</td><td>'+b+'</td></tr></tbody></table>';
+    const section = (title, content, open = ' open') => '<details'+open+'><summary>'+title+'</summary>'+content+'</details>';
     const box = '<input type="checkbox">', rows = [box+' one', box+' two|', box+' three'];
     const list = (items, tag = 'ul') => '<'+tag+'>'+items.map(i => '<li>'+i+'</li>').join('')+'</'+tag+'>';
     const steps = [
@@ -88,6 +114,59 @@ async function runListCaretRegression() {
       }, '<pre><code>on</code></pre><hr><p>|</p><pre><code>e</code></pre>'],
       ['quote to body', '<blockquote><p>one</p><p>two|</p><p>three</p></blockquote>', () => styled('p'), '<blockquote><p>one</p></blockquote><p>two|</p><blockquote><p>three</p></blockquote>'],
       ['leave a quote', '<blockquote><p>one</p><p>|<br></p></blockquote><p>three</p>', enter, '<blockquote><p>one</p></blockquote><p>|</p><p>three</p>'],
+      ['delete an empty bullet', '<ul><li>one</li><li>|<br></li><li>three</li></ul>', back, '<ul><li>one</li></ul><p>|</p><ul><li>three</li></ul>'],
+      ['delete the last empty bullet', '<ul><li>one</li><li>|<br></li></ul>', back, '<ul><li>one</li></ul><p>|</p>'],
+      ['delete the only bullet', '<pre><code>one</code></pre><ul><li>|<br></li></ul>', back, '<pre><code>one</code></pre><p>|</p>'],
+      ['delete a bullet before text', '<ul><li>one</li><li>|two</li></ul>', back, '<ul><li>one</li></ul><p>|two</p>'],
+      ['delete a number', '<ol><li>one</li><li>|two</li></ol>', back, '<ol><li>one</li></ol><p>|two</p>'],
+      ['delete a checkbox before text', list([box+' one',box+' |two']), back, '<ul><li>[x]one</li></ul><p>|two</p>'],
+      ['move a sub-item out', '<ul><li>one<ul><li>|two</li><li>sub</li></ul></li><li>three</li></ul>', back, '<ul><li>one</li><li>|two<ul><li>sub</li></ul></li><li>three</li></ul>'],
+      ['delete a letter in a bullet', '<ul><li>one</li><li>tw|o</li></ul>', back, '<ul><li>one</li><li>t|o</li></ul>'],
+      ['join below a list', '<ul><li>one</li></ul><p>|two</p>', back, '<ul><li>one|two</li></ul>'],
+      // Joining lines keeps the first line's style and adds no formatting.
+      ['join a heading to a line', '<p>one</p><h2>|two</h2>', back, '<p>one|two</p>'],
+      ['join a line to a heading', '<h2>one</h2><p>|two</p>', back, '<h2>one|two</h2>'],
+      ['join a line to code', '<pre><code>one</code></pre><p>|two</p>', back, '<pre><code>one|two</code></pre>'],
+      ['delete forward into code', '<p>one|</p><pre><code>two</code></pre>', forward, '<p>one|two</p>'],
+      ['delete forward into a checkbox', '<p>one|</p>'+list([box+' two',box+' three']), forward, '<p>one|two</p><ul><li>[x]three</li></ul>'],
+      ['join two checkboxes', list([box+' one|',box+' two',box+' three']), forward, '<ul><li>[x]one|two</li><li>[x]three</li></ul>'],
+      ['delete the blank line above a heading', '<p>one</p><p><br></p><h2>|two</h2>', back, '<p>one</p><h2>|two</h2>'],
+      ['delete the blank line between lists', list(['one'],'ol')+'<p>|<br></p>'+list(['two'],'ol'), back, '<ol><li>one|</li><li>two</li></ol>'],
+      ['delete a divider', '<p>one</p><hr><p>|two</p>', back, '<p>one</p><p>|two</p>'],
+      ['empty heading', '<p>one</p><h2>|<br></h2><p>three</p>', back, '<p>one</p><p>|</p><p>three</p>'],
+      ['empty code', '<p>one</p><pre><code>|<br></code></pre><p>three</p>', back, '<p>one</p><p>|</p><p>three</p>'],
+      ['start of a quote', '<p>one</p><blockquote><p>|two</p><p>three</p></blockquote>', back, '<p>one</p><p>|two</p><blockquote><p>three</p></blockquote>'],
+      ['leave an empty quote', '<p>one</p><blockquote>|<br></blockquote><p>three</p>', enter, '<p>one</p><p>|</p><p>three</p>'],
+      ['below a table', cells('a','b')+'<p>|two</p>', back, cells('a','b|')+'<p>two</p>'],
+      ['above a table', '<p>one|</p>'+cells('a','b'), forward, '<p>one|</p>'+cells('a','b')],
+      ['section title', '<p>one</p>'+section('|two','<div>three</div>'), back, '<p>one</p><p>|two</p><p>three</p>'],
+      ['section contents', section('one','<div>|two</div>'), back, section('one|','<div>two</div>','')],
+      ['return in a section title', section('one|','<p>two</p>'), enter, section('one','<p>|two</p>','')],
+      ['line after a heading', '<h2>one|</h2><p>two</p>', enter, '<h2>one</h2><p>|</p><p>two</p>'],
+      ['return on an empty bullet', list(['one','|<br>','three']), enter, '<ul><li>one</li></ul><p>|</p><ul><li>three</li></ul>'],
+      ['return on an empty sub-item', '<ul><li>one<ul><li>two</li><li>|<br></li></ul></li></ul>', enter, '<ul><li>one<ul><li>two</li></ul></li><li>|</li></ul>'],
+      ['return in an imported bullet', list(['<p>one</p>','<p>tw|o</p>']), enter, '<ul><li><p>one</p></li><li><p>tw</p></li><li><p>|o</p></li></ul>'],
+      ['return after an imported bullet', list(['<p>one|</p>','<p>two</p>']), enter, '<ul><li><p>one</p></li><li><p>|</p></li><li><p>two</p></li></ul>'],
+      ['empty a bullet above a sub-item', '<ul><li>[one]<ul><li>two</li></ul></li></ul>', back, '<ul><li>|<br><ul><li>two</li></ul></li></ul>'],
+      ['indent', list(['one','two|','three']), tab, '<ul><li>one<ul><li>two|</li></ul></li><li>three</li></ul>'],
+      ['outdent', '<ul><li>one<ul><li>two|</li></ul></li><li>three</li></ul>', shiftTab, '<ul><li>one</li><li>two|</li><li>three</li></ul>'],
+      // Deleting a selection leaves the caret on its first line.
+      ['select across styles', '<h2>o[ne</h2><p>mid</p><blockquote><p>tw]o</p></blockquote><p>three</p>', back, '<h2>o|o</h2><p>three</p>'],
+      ['select across checkboxes', list([box+' o[ne',box+' mid',box+' tw]o',box+' three']), back, '<ul><li>[x]o|o</li><li>[x]three</li></ul>'],
+      ['select a line and its break', '<p>[one</p><p>]two</p>', back, '<p>|</p><p>two</p>'],
+      ['select a line between breaks', '<p>one<br>[two]<br>three</p>', back, '<p>one<br>|<br>three</p>'],
+      ['select into a table', '<p>o[ne</p>'+cells('a]b','c'), back, '<p>o|</p>'+cells('b','c')],
+      ['select into a section', '<p>o[ne</p>'+section('title','<div>tw]o</div><p>three</p>'), back, '<p>o|o</p><p>three</p>'],
+      ['select everything', '[<h2>one</h2>'+list(['two','three]']), back, ''],
+      ['return over a selection', '<p>o[ne</p><h2>tw]o</h2>', enter, '<p>o</p><p>|o</p>'],
+      ['delete highlighted text', '<p>one<mark>[ two]</mark></p>', back, '<p>one|</p>'],
+      ['cut across bullets', list(['o[ne','tw]o','three']), cut('<ul><li>ne</li><li>tw</li></ul>'), '<ul><li>o|o</li><li>three</li></ul>'],
+      ['cut part of a highlight', '<p><mark>o[n]e</mark></p>', cut('<mark>n</mark>'), '<p><mark>o|e</mark></p>'],
+      ['cut across a heading', '<h2>o[ne</h2><p>tw]o</p>', cut('<h2>ne</h2><p>tw</p>'), '<h2>o|o</h2>'],
+      ['cut table cells', cells('[a','b]'), cut(cells('a','b')), '<table><tbody><tr><td>|</td><td></td></tr></tbody></table>'],
+      ['paste lines in a list', list(['one|','four']), paste('A\nB\n\nC\n'), '<ul><li>oneA</li><li>B</li><li>C|</li><li>four</li></ul>'],
+      ['paste a list in a checklist', list([box+' one|',box+' four']), paste('A\nB','<ul><li>A</li><li>B</li></ul>'), '<ul><li>[x]one</li><li>[x]A</li><li>[x]B|</li><li>[x]four</li></ul>'],
+      ['paste lines in a section title', section('one|','<div>two</div>'), paste('A\nB'), section('oneA B|','<div>two</div>','')],
       ['heading in a table', '<table><tbody><tr><td>a</td><td>two|</td></tr></tbody></table>', () => styled('h2'), '<table><tbody><tr><td>a</td><td><h2>two|</h2></td></tr></tbody></table>']
     ];
     const shape = () => {
@@ -128,13 +207,16 @@ async function runListCaretRegression() {
       const before = shape(), saved = editor.snapshot().body;
       change();
       const after = shape(), caret = expected.includes('|');
-      if (after !== expected.replace('|', '')) throw Error('List step: '+name+' gave '+after);
+      if (after !== expected.replace('|', '').replace(/<p><\/p>$/, '')) throw Error('List step: '+name+' gave '+after);
       if (after !== before) {
         host.querySelector('[data-writer-action="undo"]').click();
         if (shape() !== before) throw Error('List step: undo after '+name+' gave '+shape());
         host.querySelector('[data-writer-action="redo"]').click();
         if (shape() !== after) throw Error('List step: redo after '+name+' gave '+shape());
       } else if (editor.snapshot().body !== saved) throw Error('List step: '+name+' changed the note');
+      // Browsers copy the screen's size and colours into text they move.
+      const stray = editor.snapshot().body.match(/<font|font-size|font-family|caret-color/);
+      if (stray && !saved.includes(stray[0])) throw Error('List step: '+name+' left '+editor.snapshot().body);
       if (caret) {
         document.execCommand('insertText', false, '|');
         if (shape() !== expected) throw Error('List step: '+name+' left the caret at '+shape());

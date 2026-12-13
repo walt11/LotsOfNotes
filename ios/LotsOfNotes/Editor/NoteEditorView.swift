@@ -132,7 +132,10 @@ struct NoteEditorView<LibraryActions: View>: View {
             }
         }
         .onReceive(NotificationCenter.default.publisher(for:UIApplication.willResignActiveNotification)) { _ in
-            writer.flushWebEdits()
+            writer.pause()
+        }
+        .onReceive(NotificationCenter.default.publisher(for:UIApplication.didBecomeActiveNotification)) { _ in
+            writer.resume()
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .background {
