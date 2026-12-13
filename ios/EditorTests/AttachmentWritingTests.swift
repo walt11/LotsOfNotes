@@ -339,7 +339,7 @@ final class AttachmentWritingTests: XCTestCase {
         let window = WriterPage(scene:try await hostScene(),web:web)
         defer { writer.detach(web); window.close() }
         writer.update(note:original,settings:[:])
-        let deadline = Date().addingTimeInterval(10)
+        let deadline = Date().addingTimeInterval(60)
         while Date() < deadline {
             if (try? await web.evaluateJavaScript("document.querySelector('.lon-title')?.value ?? ''")) as? String == "Site " { break }
             try await Task.sleep(nanoseconds:20_000_000)
@@ -385,7 +385,7 @@ final class AttachmentWritingTests: XCTestCase {
         let window = WriterPage(scene:try await hostScene(),web:web)
         defer { writer.detach(web); window.close() }
         writer.update(note:original,settings:[:])
-        let deadline = Date().addingTimeInterval(10)
+        let deadline = Date().addingTimeInterval(60)
         while Date() < deadline {
             if (try? await web.evaluateJavaScript("document.querySelector('.lon-rich')?.textContent")) as? String == "Original body" { break }
             try await Task.sleep(nanoseconds:20_000_000)
@@ -479,11 +479,15 @@ final class AttachmentWritingTests: XCTestCase {
         let window = WriterPage(scene:try await hostScene(),web:web)
         defer { writer.detach(web); window.close() }
         writer.update(note:note,settings:["size":16,"leading":1.55,"font":"System"])
-        let deadline = Date().addingTimeInterval(10)
-        while Date() < deadline {
-            if (try? await web.evaluateJavaScript("document.querySelector('.lon-rich')?.textContent")) as? String == "Original body" { break }
-            try await Task.sleep(nanoseconds:20_000_000)
+        // A cold web process can take much longer to start on a GitHub runner.
+        let deadline = Date().addingTimeInterval(60)
+        var loaded = false
+        while !loaded && Date() < deadline {
+            loaded = (try? await web.evaluateJavaScript("document.querySelector('.lon-rich')?.textContent")) as? String == "Original body"
+            if !loaded { try await Task.sleep(nanoseconds:20_000_000) }
         }
+        XCTAssertTrue(loaded, "The editor did not load the note.")
+        guard loaded else { return }
         var oldPicker: UUID?
         for picker in [WriterSheet.attach,.camera,.photos,.scan,.drawing] {
             _ = try await web.callAsyncJavaScript("""
@@ -612,7 +616,7 @@ final class AttachmentWritingTests: XCTestCase {
         let ready = expectation(description: "The bundled phone writer is ready")
         let page = WriterPage(scene: scene, ready: ready)
         page.web.loadFileURL(html, allowingReadAccessTo: html.deletingLastPathComponent())
-        await fulfillment(of: [ready], timeout: 15)
+        await fulfillment(of: [ready], timeout: 60)
         let width = try await page.web.evaluateJavaScript("document.getElementById('lots-app').clientWidth")
         XCTAssertGreaterThan(width as? Double ?? 0, 200)
         return page
