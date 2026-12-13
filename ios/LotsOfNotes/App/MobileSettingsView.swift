@@ -142,7 +142,7 @@ private struct ServerSettingsView: View {
                     Text("Use HTTPS. If the server omits version headers, this device compares the server copy before and after each update. Avoid editing the same note simultaneously on two devices.")
                     Text("Personal sync supports native Joplin encryption keys. Use Joplin for legacy keys and encrypted shares. Note history stays on this device.")
                 }
-                Section("Server account") {
+                Section {
                     TextField("Server address", text: $address).textContentType(.URL).keyboardType(.URL)
                         .textInputAutocapitalization(.never).autocorrectionDisabled()
                     TextField("Email", text: $email).textContentType(.username).keyboardType(.emailAddress)
@@ -157,6 +157,8 @@ private struct ServerSettingsView: View {
                             renewSession = false
                         }
                     }.disabled(working || address.isEmpty || email.isEmpty || password.isEmpty)
+                } header: { Text("Server account") } footer: {
+                    Text("Your password is kept in this device's Keychain so sync can stay signed in. Signing out removes it.")
                 }
             }
             if sync.encryptionEnabled {

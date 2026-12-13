@@ -21,6 +21,7 @@
     static var nextDelta = [String](), incomingWrite = 0
     static var afterNextRead: [String: Data] = [:], dropNextWrite = Set<String>()
     static var failNextConfig = false
+    static var liveToken = token, loginStatus = 200, logins = 0, expireAfterWrites = -1
     static var loseNextRevocation = false
     static var offlineBinary = false
     static var failNextItem = Set<String>(), rejected = Set<String>()
@@ -55,11 +56,18 @@
       }
       let api = String(route.dropFirst("/base/api/".count))
       if api == "sessions" {
-        json(200, ["id": token, "user_id": "user1"])
+        Self.logins += 1
+        guard Self.loginStatus == 200 else { json(Self.loginStatus, [:]); return }
+        json(200, ["id": Self.liveToken, "user_id": "user1"])
         return
       }
-      guard r.value(forHTTPHeaderField: "X-API-AUTH") == token else {
-        json(401, [:])
+      if method == "PUT", api.hasSuffix(".md:/content") {
+        if Self.expireAfterWrites == 0 { Self.liveToken = "renewed-in-pass" }
+        if Self.expireAfterWrites >= 0 { Self.expireAfterWrites -= 1 }
+      }
+      guard r.value(forHTTPHeaderField: "X-API-AUTH") == Self.liveToken else {
+        // Joplin Server reports an expired session as 403, not 401.
+        json(403, [:])
         return
       }
       if api == "users/user1" {
@@ -1138,7 +1146,96 @@
       keychain = session
       let reinstalled = engine()
       try require(!reinstalled.isConnected && keychain == nil, "leftover Keychain session was kept")
+      try await renewalChecks(server)
       print("PASS: background upload, expiry, sign out, reconnect, library removal and leftover Keychain session.")
+    }
+    @MainActor static func renewalChecks(_ server: JoplinServer) async throws {
+      let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+      defer {
+        try? FileManager.default.removeItem(at: directory)
+        ProtocolFixture.liveToken = token
+        ProtocolFixture.loginStatus = 200
+        ProtocolFixture.rejected = []
+      }
+      ProtocolFixture.content = [:]
+      // A session saved by an earlier version has no password.
+      let old = try JSONDecoder().decode(JoplinCredentials.self, from: Data(
+        #"{"base":"https://sync.example.test/base","email":"qa","sessionID":"fixture-only","userID":"user1"}"#.utf8))
+      try require(old.password == nil, "older saved session was not readable")
+      var keychain: JoplinCredentials? = old
+      let store = try LibraryStore(directory: directory)
+      try store.setSyncCursor(old.account, for: "mobile-account")
+      func engine() -> JoplinSync {
+        JoplinSync(store: store, client: server, readCredentials: { keychain },
+          writeCredentials: { keychain = $0 }, deleteCredentials: { keychain = nil })
+      }
+      func fails(_ sync: JoplinSync, _ text: String) async throws {
+        do { try await sync.sync() } catch {
+          try require(error.localizedDescription.contains(text), "unclear: " + error.localizedDescription)
+          return
+        }
+        throw Failure.unexpected
+      }
+      let sync = engine()
+      ProtocolFixture.liveToken = "second"
+      ProtocolFixture.logins = 0
+      try await fails(sync, "sign-in expired")
+      try require(ProtocolFixture.logins == 0, "signed in without a password")
+      try await sync.connect(serverURL: "https://sync.example.test/base", email: "qa", password: "synthetic")
+      try require(keychain?.password == "synthetic" && ProtocolFixture.logins == 1, "password was not kept")
+
+      // The session ends between syncs, then between two uploads of one pass.
+      ProtocolFixture.liveToken = "third"
+      try await sync.sync()
+      try require(ProtocolFixture.logins == 2 && keychain?.sessionID == "third" && sync.lastError == nil,
+        "expired session was not renewed")
+      let book = try store.createNotebook(title: "Renewal")
+      var notes = [String]()
+      for n in 0..<3 { notes.append(try store.createNote(notebookID: book.id, title: "N\(n)", body: "text").id) }
+      ProtocolFixture.expireAfterWrites = 2
+      try await sync.sync()
+      try require(ProtocolFixture.logins == 3 && store.waitingCount == 0 && sync.pausedItems.isEmpty
+        && notes.allSatisfy { ProtocolFixture.content[$0 + ".md"] != nil }, "expiry during a sync lost uploads")
+
+      // Simultaneous requests share one sign-in.
+      ProtocolFixture.liveToken = "fourth"
+      async let a: Void = sync.refreshInvitations()
+      async let b: Void = sync.refreshInvitations()
+      async let c: Void = sync.sync()
+      _ = try await (a, b, c)
+      try require(ProtocolFixture.logins == 4, "expiry caused several sign-ins")
+
+      // A refused note is not an expired session.
+      let refused = try store.createNote(notebookID: book.id, title: "Refused", body: "text")
+      ProtocolFixture.rejected = [refused.id + ".md"]
+      try await fails(sync, "paused")
+      try require(ProtocolFixture.logins == 4 && sync.pausedItems[refused.id] != nil, "refused note renewed the session")
+      ProtocolFixture.rejected = []
+      try await sync.sync()
+
+      // An outage keeps the password. A changed password is tried once.
+      ProtocolFixture.liveToken = "fifth"
+      ProtocolFixture.loginStatus = 503
+      try await fails(sync, "503")
+      ProtocolFixture.loginStatus = 403
+      try await fails(sync, "saved password")
+      let tried = ProtocolFixture.logins
+      try await fails(sync, "sign-in expired")
+      try require(ProtocolFixture.logins == tried, "refused password was repeated")
+      ProtocolFixture.loginStatus = 200
+      try await sync.connect(serverURL: "https://sync.example.test/base", email: "qa", password: "changed")
+      ProtocolFixture.liveToken = "sixth"
+      try await sync.sync()
+      try require(keychain?.password == "changed" && keychain?.sessionID == "sixth", "new password was not used")
+
+      // Signing out while a session is being renewed stays signed out.
+      ProtocolFixture.liveToken = "seventh"
+      let late = Task { try? await sync.refreshInvitations() }
+      await Task.yield()
+      try await sync.signOut(removingLibrary: false)
+      await late.value
+      try require(keychain == nil && sync.credentials == nil, "renewal undid a sign out")
+      print("PASS: expired sessions renew between and during syncs, once, without hiding refused notes or repeating a bad password.")
     }
     enum Failure: Error { case unexpected }
   }

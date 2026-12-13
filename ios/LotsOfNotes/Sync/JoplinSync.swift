@@ -47,6 +47,10 @@ import Foundation
   @Published var ownedShares: [String: String] = [:]
   var encryptedShares: Set<String> = []
   private var inFlight: Task<Void, Error>?
+  // A running pass keeps the session it started with, so remember which ended.
+  private var endedSessions: Set<String> = []
+  private var renewal: Task<JoplinCredentials?, Error>?
+  private var refusedPassword: String?
   private var timer: Task<Void, Never>?
   private var debounce: Task<Void, Never>?
   private var transfers: [String: Task<URL, Error>] = [:]
@@ -67,7 +71,7 @@ import Foundation
     self.pollInterval = pollInterval
     self.editDelay = editDelay
     self.store = store
-    self.client = client ?? JoplinServer(settings: defaults)
+    self.client = client?.separate() ?? JoplinServer(settings: defaults)
     self.writeCredentials = writeCredentials
     self.deleteCredentials = deleteCredentials
     let bound = store.syncCursor(for: "mobile-account")
@@ -89,6 +93,52 @@ import Foundation
       try? deleteCredentials()
       lastError = "This library has no linked account. Sign in again in Sync Settings to enable sync."
     }
+    self.client.currentSession = { [weak self] session in
+      guard let self, self.endedSessions.contains(session.sessionID),
+        let current = self.credentials, current.account == session.account
+      else { return session }
+      return current
+    }
+    self.client.renewSession = { [weak self] session in try await self?.renew(session) }
+  }
+
+  /// Joplin Server ends a session 12 hours after sign-in, however active it is.
+  private func renew(_ ended: JoplinCredentials) async throws -> JoplinCredentials? {
+    if let renewal { _ = await renewal.result }
+    // Connecting checks a new session before adopting it. Leave that one alone.
+    guard let current = credentials, current.account == ended.account else { return nil }
+    if endedSessions.contains(ended.sessionID) { return current }
+    guard current.sessionID == ended.sessionID else { return nil }
+    if let renewal { return try await renewal.value }
+    let task = Task<JoplinCredentials?, Error> {
+      guard try await self.client.sessionExpired(current) else { return nil }
+      // Repeating a refused password could lock the account.
+      guard let password = current.password, password != self.refusedPassword else {
+        throw JoplinFault.http(401, "")
+      }
+      let fresh: JoplinCredentials
+      do {
+        fresh = try await self.client.login(
+          base: current.base, email: current.email, password: password)
+      } catch JoplinFault.http(let status, _) where status == 401 || status == 403 {
+        self.refusedPassword = password
+        throw JoplinFault.message(
+          "Joplin Server did not accept your saved password. Sign in again in Sync Settings.")
+      }
+      guard fresh.account == current.account else {
+        throw JoplinFault.message("The server returned a different account for this library.")
+      }
+      // Signing out meanwhile must not bring the session back.
+      guard self.credentials?.sessionID == current.sessionID else { throw CancellationError() }
+      self.endedSessions.insert(current.sessionID)
+      self.credentials = fresh
+      // Without the saved copy, the next launch renews again.
+      try? self.writeCredentials(fresh)
+      return fresh
+    }
+    renewal = task
+    defer { renewal = nil }
+    return try await task.value
   }
 
   func connect(serverURL: String, email: String, password: String) async throws {
@@ -119,6 +169,7 @@ import Foundation
     try writeCredentials(session)
     try store.setSyncCursor(session.account, for: "mobile-account")
     credentials = session
+    refusedPassword = nil
     self.serverURL = address.absoluteString
     self.email = user
     isConnected = true

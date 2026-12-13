@@ -116,7 +116,7 @@ enum JoplinFault: LocalizedError {
     case .waitingForWifi: return "Waiting for Wi-Fi"
     case .http(let status, let code):
       switch status {
-      case 401: return "Your server session expired. Connect again."
+      case 401: return "Your server sign-in expired. Sign in again in Sync Settings."
       case 403: return "Joplin Server denied access. Check your notebook permissions."
       case 404: return "The requested item is no longer on this server."
       default: return "Joplin Server returned HTTP \(status)" + (code.isEmpty ? "." : " (\(code)).")

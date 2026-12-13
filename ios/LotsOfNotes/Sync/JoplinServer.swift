@@ -6,6 +6,9 @@ struct JoplinCredentials: Codable, Sendable {
   let email: String
   let sessionID: String
   let userID: String
+  // Joplin Server ends every session after 12 hours. The password stays in this
+  // device's Keychain so the app can start a new one, as Joplin's own apps do.
+  var password: String? = nil
   var account: String { base.absoluteString + "|" + userID }
 }
 
@@ -61,6 +64,10 @@ final class JoplinServer {
   typealias Object = [String: Any]
   let network: URLSession
   private let settings: UserDefaults
+  /// The session to use in place of one that was already renewed.
+  var currentSession: (@MainActor (JoplinCredentials) -> JoplinCredentials)?
+  /// Replaces an expired session, or returns nil if the session is still valid.
+  var renewSession: (@MainActor (JoplinCredentials) async throws -> JoplinCredentials?)?
   init(network: URLSession? = nil, settings: UserDefaults = .standard) {
     self.settings = settings
     let config = URLSessionConfiguration.ephemeral
@@ -73,6 +80,8 @@ final class JoplinServer {
       network
       ?? URLSession(configuration: config, delegate: JoplinRedirectPolicy(), delegateQueue: nil)
   }
+  /// Same connection, with its own session renewal.
+  func separate() -> JoplinServer { JoplinServer(network: network, settings: settings) }
   static func address(_ text: String) throws -> URL {
     let raw = text.trimmingCharacters(in: .whitespacesAndNewlines)
     guard var bits = URLComponents(string: raw), let host = bits.host, !host.isEmpty,
@@ -159,18 +168,45 @@ final class JoplinServer {
     else {
       throw JoplinFault.message("The server did not return a valid Joplin session.")
     }
-    return JoplinCredentials(base: base, email: email, sessionID: id, userID: user)
+    return JoplinCredentials(base: base, email: email, sessionID: id, userID: user, password: password)
+  }
+  /// The server answers 403 for both an expired session and a refused item.
+  /// Reading your own account only fails when the session is no longer valid.
+  func sessionExpired(_ session: JoplinCredentials) async throws -> Bool {
+    let r = try request(
+      base: session.base, token: session.sessionID, method: "GET",
+      path: "api/users/" + session.userID, query: [], data: nil, json: true)
+    let (bytes, response) = try await network.data(for: r)
+    do { try check(response, body: bytes) } catch JoplinFault.http(let status, _)
+      where status == 401 || status == 403
+    { return true }
+    return false
+  }
+  private func authorized<T>(
+    _ session: JoplinCredentials, _ send: (JoplinCredentials) async throws -> T
+  ) async throws -> T {
+    let active = await currentSession?(session) ?? session
+    do { return try await send(active) } catch JoplinFault.http(let status, let code)
+      where status == 401 || status == 403
+    {
+      guard let renewed = try await renewSession?(active) else {
+        throw JoplinFault.http(status, code)
+      }
+      return try await send(renewed)
+    }
   }
   func data(
     _ method: String, _ path: String, _ session: JoplinCredentials, query: [URLQueryItem] = [],
     body: Data? = nil, json: Bool = false
   ) async throws -> Data {
-    let r = try request(
-      base: session.base, token: session.sessionID, method: method, path: path, query: query,
-      data: body, json: json)
-    let (bytes, response) = try await network.data(for: r)
-    try check(response, body: bytes)
-    return bytes
+    try await authorized(session) { session in
+      let r = try request(
+        base: session.base, token: session.sessionID, method: method, path: path, query: query,
+        data: body, json: json)
+      let (bytes, response) = try await network.data(for: r)
+      try check(response, body: bytes)
+      return bytes
+    }
   }
   struct Validator {
     let etag: String?
@@ -192,34 +228,38 @@ final class JoplinServer {
     }
   }
   func content(_ path: String, session: JoplinCredentials) async throws -> (Data, Validator) {
-    var req = try request(
-      base: session.base, token: session.sessionID, method: "GET", path: path, query: [], data: nil,
-      json: false)
-    req.cachePolicy = .reloadIgnoringLocalCacheData
-    req.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
-    let (bytes, response) = try await network.data(for: req)
-    try check(response, body: bytes)
-    guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
-    return (bytes, Validator(response: http))
+    try await authorized(session) { session in
+      var req = try request(
+        base: session.base, token: session.sessionID, method: "GET", path: path, query: [],
+        data: nil, json: false)
+      req.cachePolicy = .reloadIgnoringLocalCacheData
+      req.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
+      let (bytes, response) = try await network.data(for: req)
+      try check(response, body: bytes)
+      guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
+      return (bytes, Validator(response: http))
+    }
   }
   func writeItem(
     _ method: String, path: String, session: JoplinCredentials, query: [URLQueryItem] = [],
     data: Data?, previous: Validator?
   ) async throws {
-    var req = try request(
-      base: session.base, token: session.sessionID, method: method, path: path, query: query,
-      data: data, json: false)
-    if let previous {
-      if let tag = previous.etag {
-        req.setValue(tag, forHTTPHeaderField: "If-Match")
-      } else if let date = previous.modified {
-        req.setValue(date, forHTTPHeaderField: "If-Unmodified-Since")
+    try await authorized(session) { session in
+      var req = try request(
+        base: session.base, token: session.sessionID, method: method, path: path, query: query,
+        data: data, json: false)
+      if let previous {
+        if let tag = previous.etag {
+          req.setValue(tag, forHTTPHeaderField: "If-Match")
+        } else if let date = previous.modified {
+          req.setValue(date, forHTTPHeaderField: "If-Unmodified-Since")
+        }
+      } else if method == "PUT" {
+        req.setValue("*", forHTTPHeaderField: "If-None-Match")
       }
-    } else if method == "PUT" {
-      req.setValue("*", forHTTPHeaderField: "If-None-Match")
+      let (bytes, response) = try await network.data(for: req)
+      try check(response, body: bytes)
     }
-    let (bytes, response) = try await network.data(for: req)
-    try check(response, body: bytes)
   }
   func object(
     _ method: String, _ path: String, _ session: JoplinCredentials, query: [URLQueryItem] = [],
@@ -253,21 +293,25 @@ final class JoplinServer {
     return error
   }
   func download(_ name: String, _ session: JoplinCredentials) async throws -> URL {
-    let r = try binaryRequest("GET",name:name,session:session)
-    let temporary: URL, response: URLResponse
-    do { (temporary,response) = try await network.download(for:r) }
-    catch { throw binaryFailure(error,request:r) }
-    do { try check(response, body: Data()) } catch {
-      try? FileManager.default.removeItem(at: temporary)
-      throw error
+    try await authorized(session) { session in
+      let r = try binaryRequest("GET",name:name,session:session)
+      let temporary: URL, response: URLResponse
+      do { (temporary,response) = try await network.download(for:r) }
+      catch { throw binaryFailure(error,request:r) }
+      do { try check(response, body: Data()) } catch {
+        try? FileManager.default.removeItem(at: temporary)
+        throw error
+      }
+      return temporary
     }
-    return temporary
   }
   func upload(_ file: URL, name: String, session: JoplinCredentials, shareID: String) async throws {
-    let r = try binaryRequest("PUT",name:name,session:session,shareID:shareID)
-    do {
-      let (body, response) = try await network.upload(for: r, fromFile: file)
-      try check(response, body: body)
-    } catch { throw binaryFailure(error,request:r) }
+    try await authorized(session) { session in
+      let r = try binaryRequest("PUT",name:name,session:session,shareID:shareID)
+      do {
+        let (body, response) = try await network.upload(for: r, fromFile: file)
+        try check(response, body: body)
+      } catch { throw binaryFailure(error,request:r) }
+    }
   }
 }
