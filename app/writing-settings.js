@@ -2,12 +2,15 @@
 (() => {
   'use strict';
   const fonts = {
-    system: '-apple-system,BlinkMacSystemFont,sans-serif',
+    system: 'var(--ui-font,-apple-system,BlinkMacSystemFont,sans-serif)',
     serif: 'Georgia,serif',
     rounded: 'ui-rounded,"Hiragino Maru Gothic ProN",-apple-system,sans-serif',
     mono: 'ui-monospace,Menlo,monospace'
   };
-  const themes = ['blue','sage','plum','graphite','teal','indigo','rose','olive','mocha'];
+  // Classic choices recolor the controls. Full themes also restyle every surface and the typeface.
+  const classic = ['blue','sage','plum','graphite'], full = ['teal','indigo','rose','olive','mocha'];
+  const themes = [...classic, ...full];
+  const themeOptions = names => names.map(name => `<option value="${name}">${name[0].toUpperCase() + name.slice(1)}</option>`).join('');
   const defaults = Object.freeze({lineLength:17, font:'system', size:16, leading:1.5, paragraph:0.55,
     appearance:'light', theme:'blue', showTutorials:false});
   // New libraries and Restore defaults use a 720 px column. Saved widths are kept.
@@ -45,6 +48,7 @@
     if (root === document.body) return;
     // The lock screen deliberately sits outside the protected workspace.
     const active = getComputedStyle(root);
+    document.documentElement.style.setProperty('--lots-lock-scheme', values.appearance === 'system' ? 'light dark' : values.appearance);
     for (const name of ['ink','dim','paper','accent','action-ink'])
       document.documentElement.style.setProperty('--lots-lock-' + name, active.getPropertyValue('--' + name));
   }
@@ -84,7 +88,7 @@
         <div data-section="appearance" class="ln-settings-fields" hidden>
         <h3>Appearance</h3>
         <label for="ln-appearance">Window</label><select id="ln-appearance" data-pref="appearance"><option value="system">Follow system</option><option value="light">Light</option><option value="dark">Dark</option></select>
-        <label for="ln-theme">Accent</label><select id="ln-theme" data-pref="theme">${themes.map(name => `<option value="${name}">${name[0].toUpperCase() + name.slice(1)}</option>`).join('')}</select>
+        <label for="ln-theme">Theme</label><select id="ln-theme" data-pref="theme"><optgroup label="Classic">${themeOptions(classic)}</optgroup><optgroup label="Full themes">${themeOptions(full)}</optgroup></select>
         <label for="ln-tutorial">Joplin tutorial notes</label><select id="ln-tutorial" data-pref="showTutorials"><option value="false">Hide</option><option value="true">Show</option></select>
         </div>
         <div data-section="account" class="la-sheet" hidden></div>

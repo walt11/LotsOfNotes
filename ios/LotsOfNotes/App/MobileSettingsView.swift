@@ -19,7 +19,7 @@ struct MobileSettingsView: View {
 
     var body: some View {
         NavigationStack {
-            Form {
+            ThemedForm {
                 Section("Sync") {
                     NavigationLink { RecoveryPanel() } label: {
                         Label("Sync and recovery",systemImage:"arrow.clockwise.icloud")
@@ -61,15 +61,19 @@ struct MobileSettingsView: View {
                     Text(autoDownloads ? "Opening a note downloads its attachments for offline use. Synced files can be offloaded after the retention period." : "Tap a file to download it. Synced files can be offloaded after the retention period.")
                 }
                 Section("Appearance") {
-                    Picker("Theme", selection: $appearance) { ForEach(["System","Light","Dark"], id: \.self) { Text($0) } }
+                    Picker("Appearance", selection: $appearance) { ForEach(["System","Light","Dark"], id: \.self) { Text($0) } }
                         // Menu pickers keep their first tint until rebuilt with the new one.
-                        .tint(mobileAccent(accent)).id("theme." + accent)
-                    Picker("Accent", selection: $accent) {
-                        ForEach(MobileAccent.names, id: \.self) { name in
-                            Label { Text(name) } icon: { mobileAccentSwatch(name) }.tag(name)
+                        .tint(mobileAccent(accent)).id("appearance." + accent)
+                    Picker("Theme", selection: $accent) {
+                        ForEach([("Full themes", MobileTheme.names), ("Classic", MobileAccent.names)], id: \.0) { group in
+                            Section(group.0) {
+                                ForEach(group.1, id: \.self) { name in
+                                    Label { Text(name) } icon: { mobileAccentSwatch(name) }.tag(name)
+                                }
+                            }
                         }
                     }
-                    .tint(mobileAccent(accent)).id("accent." + accent)
+                    .tint(mobileAccent(accent)).id("theme." + accent)
                 }
                 Section("Home Screen") {
                     NavigationLink("Capture") { CapturePreferences() }
@@ -117,7 +121,7 @@ private struct ServerSettingsView: View {
     @State private var message = ""
 
     var body: some View {
-        Form {
+        ThemedForm {
             if sync.isConnected {
                 Section("Account") {
                     NavigationLink("Sync and recovery") { RecoveryPanel() }
@@ -241,7 +245,7 @@ struct InvitationsView: View {
     @State private var working = false
     @State private var message = ""
     var body: some View {
-        List {
+        ThemedList {
             if !message.isEmpty { Text(message).foregroundStyle(.red) }
             if working { ProgressView() }
             if !working && sync.invitations.filter({$0.status == 0}).isEmpty && message.isEmpty {
@@ -370,7 +374,7 @@ struct NotebookSharingView: View {
 
     var body: some View {
         NavigationStack {
-            Form {
+            ThemedForm {
                 if !privacy.allows(notebookID: notebookID) {
                     Label("Unlock this notebook to share it.", systemImage: "lock")
                 } else if !sync.isConnected {
@@ -474,7 +478,7 @@ private struct CapturePreferences: View {
     }
 
     var body: some View {
-        Form {
+        ThemedForm {
             Section {
                 destinations("Widgets and shortcuts",selection:$quick,defaultName:"Current space default")
                 destinations("Share extension",selection:$share,defaultName:"Personal › Inbox")
@@ -561,7 +565,7 @@ struct RecoveryPanel: View {
 
     var body: some View {
         let pending = Set(store.data.pending.values.map(\.item.id))
-        List {
+        ThemedList {
             Section("Synchronization") {
                 Label(sync.recoverySummary, systemImage: sync.isSyncing ? "arrow.triangle.2.circlepath" :
                       (sync.lastError == nil ? "icloud" : "exclamationmark.icloud")).font(.headline)

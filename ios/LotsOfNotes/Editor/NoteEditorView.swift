@@ -51,7 +51,10 @@ struct NoteEditorView<LibraryActions: View>: View {
     }
     private var writingPreferences: [String: Any] {
         let color = MobileAccent.rgb(accent, dark:scheme == .dark, increasedContrast:contrast == .increased)
-        return ["auto":autoDownload, "size":fontSize * Double(textScale), "font":fontStyle, "leading":leading,
+        let theme = MobileTheme.named(accent)
+        return ["auto":autoDownload, "theme":theme == nil ? "" : accent,
+                "colors":theme?.editorColors(dark:scheme == .dark, increasedContrast:contrast == .increased) ?? [:],
+                "typeface":theme?.design == .serif ? "serif" : theme?.design == .rounded ? "rounded" : "", "size":fontSize * Double(textScale), "font":fontStyle, "leading":leading,
                 "width":width, "accent":String(format:"#%06X", color), "isDark":scheme == .dark]
     }
 
@@ -99,8 +102,8 @@ struct NoteEditorView<LibraryActions: View>: View {
                 ToolbarItemGroup(placement: .topBarTrailing) { actions(note) }
             }
         }
-        .background(Color(uiColor:.editorPaper).ignoresSafeArea())
-        .toolbarBackground(Color(uiColor:.editorPaper),for:.navigationBar)
+        .background(Color(uiColor:.editorPaper(theme:accent)).ignoresSafeArea())
+        .toolbarBackground(Color(uiColor:.editorPaper(theme:accent)),for:.navigationBar)
         .toolbarBackground(.visible,for:.navigationBar)
         .toolbar(focus ? .hidden : .automatic,for:.navigationBar)
         .navigationBarTitleDisplayMode(.inline)
@@ -214,7 +217,7 @@ struct NoteEditorView<LibraryActions: View>: View {
     }
     private var insertMenu: some View {
         NavigationStack {
-            List {
+            ThemedList {
                 Button("Choose file",systemImage:"doc") { writer.chooseInsertion(.attach) }
                 Button("Take photo",systemImage:"camera") { writer.chooseInsertion(.camera) }
                 Button("Photo library",systemImage:"photo.on.rectangle") { writer.chooseInsertion(.photos) }
@@ -264,8 +267,9 @@ struct NoteEditorView<LibraryActions: View>: View {
                         Text(MobileNoteText.title(target))
                         Text(store.noteLocation(target)).font(.caption).foregroundStyle(.secondary)
                     }
-                }
+                }.themedRows(card:true)
             }
+            .themedSurface(.list)
             .searchable(text:$pickerSearch,prompt:"Find a note")
             .navigationTitle("Link to note")
             .toolbar { ToolbarItem(placement:.cancellationAction) { Button("Cancel") { writer.sheet = nil } } }
@@ -273,7 +277,7 @@ struct NoteEditorView<LibraryActions: View>: View {
     }
     private var details: some View {
         NavigationStack {
-            List {
+            ThemedList {
                 if let note {
                     Section("Note information") {
                         if let count = writer.wordCount { LabeledContent("Words",value:count.formatted()) }
@@ -302,8 +306,9 @@ struct NoteEditorView<LibraryActions: View>: View {
                                         Text(Date(timeIntervalSince1970:Double(version.updatedAt)/1000).formatted())
                                             .font(.caption).foregroundStyle(.secondary)
                                     }
-                                }
+                                }.themedRows(card:true)
                             }
+                            .themedSurface(.list)
                             .navigationTitle("Note history")
                             .overlay { if store.revisions(noteID:noteID).isEmpty { ContentUnavailableView("No saved versions",systemImage:"clock") } }
                         }

@@ -31,13 +31,13 @@ struct LibraryBatchView: View {
         } else {
           switch mode {
           case .arrange:
-            List {
+            ThemedList {
               let pinned = selected.filter(\.pinned)
               if !pinned.isEmpty { Section("Pinned") { arrangeRows(pinned) } }
               Section(pinned.isEmpty ? "" : "Notes") { arrangeRows(selected.filter { !$0.pinned }) }
             }
           case .merge:
-            List {
+            ThemedList {
               Section("New note") {
                 TextField("Merged note", text: $title).accessibilityLabel("Merged note title")
                 if let first = selected.first,

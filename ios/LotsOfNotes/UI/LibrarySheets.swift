@@ -149,7 +149,7 @@ extension LibraryView {
     }
     private func blockerSummary(_ id:String, _ data:LibraryCatalog) -> some View {
         NavigationStack {
-            List {
+            ThemedList {
                 if !store.canRead(notebookID:id) || data.byID[id]?.deletedAt != 0 {
                     unavailable
                 } else if let message = store.notebookTrashIssue(id:id) {
@@ -191,7 +191,7 @@ extension LibraryView {
 
     private func relocateNotes(_ root:String,_ data:LibraryCatalog) -> some View {
         let notes = data.movableNotes(from:root)
-        return List {
+        return ThemedList {
             Text("Choose a note and a destination outside this notebook. Protected items and conflict drafts stay in place.")
                 .font(.footnote).foregroundStyle(.secondary)
             if notes.isEmpty { Text("No more eligible notes").foregroundStyle(.secondary) }
@@ -266,7 +266,7 @@ private struct MobileNameForm: View {
     }
     var body: some View {
         NavigationStack {
-            Form {
+            ThemedForm {
                 TextField(field, text: $text).focused($focused).submitLabel(.done).onSubmit(save)
                 if let error { Text(error).foregroundStyle(.red) }
             }.navigationTitle(title).navigationBarTitleDisplayMode(.inline)
@@ -319,7 +319,7 @@ private struct MobileChoiceSheet: View {
         let recentItems = recent.compactMap { id in matching.first { $0.id == id && !$0.selected && $0.reason == nil } }
         let rest = matching.filter { !$0.selected && $0.reason == nil && !recent.contains($0.id) }
         let unavailable = matching.filter { !$0.selected && $0.reason != nil }
-        return List {
+        return ThemedList {
             if !context.isEmpty { Text(context).font(.footnote).foregroundStyle(.secondary) }
             if !current.isEmpty { Section(multiple ? "Selected" : "Current location") { rows(current) } }
             if !recentItems.isEmpty { Section("Recent") { rows(recentItems) } }
@@ -376,7 +376,7 @@ private struct MobileTagForm: View {
     private func add() { if !trimmed.isEmpty { selected.insert(trimmed); name = "" } }
     var body: some View {
         NavigationStack {
-            Form {
+            ThemedForm {
                 HStack {
                     TextField("New tag", text: $name).textInputAutocapitalization(.never).submitLabel(.done).onSubmit(add)
                     Button("Add", action: add).disabled(trimmed.isEmpty)

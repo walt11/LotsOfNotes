@@ -41,7 +41,7 @@
   background: var(--paper);
   color: var(--ink);
   color-scheme: light dark;
-  font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;
+  font: 14px/1.45 var(--ui-font,-apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif);
   text-align: left;
   -webkit-font-smoothing: antialiased;
   -webkit-user-select: none;
@@ -343,7 +343,7 @@
 #lots-app .ln-icon:hover { background: var(--hover); color: var(--ink); }
 #lots-app .ln-icon.primary, #lots-app .ln-icon.on { color: var(--accent); }
 #lots-app .ln-results {flex:1; min-height:0; overflow:auto; padding:4px 7px;}
-#lots-app .ln-list-group {margin:0; padding:7px 8px 4px; color:var(--muted); font:600 12.5px/1.4 -apple-system,sans-serif;}
+#lots-app .ln-list-group {margin:0; padding:7px 8px 4px; color:var(--muted); font:600 12.5px/1.4 var(--ui-font,-apple-system,sans-serif);}
 #lots-app .ln-row {
   position: relative;
   display: flow-root;
@@ -436,7 +436,7 @@
   appearance:none;display:inline-flex;align-items:center;gap:4px;
   max-width:100%;min-width:0;padding:2px 5px;margin:0;border:0;
   background:var(--hover);border-radius:4px;color:var(--muted);
-  font:12.5px/1.35 -apple-system,BlinkMacSystemFont,sans-serif;cursor:pointer;
+  font:12.5px/1.35 var(--ui-font,-apple-system,BlinkMacSystemFont,sans-serif);cursor:pointer;
 }
 #lots-app .ln-crumb:hover {color:var(--accent);}
 #lots-app .ln-crumb .ln-i {width:10px;height:10px;}
@@ -455,7 +455,7 @@
 #lots-app .ln-shelf > header {
   position:sticky; top:0; z-index:1; justify-content:center; padding:0 38px;
 }
-#lots-app .ln-shelf h1 {margin:0; color:var(--ink); font:600 13px/1.3 -apple-system,sans-serif;}
+#lots-app .ln-shelf h1 {margin:0; color:var(--ink); font:600 13px/1.3 var(--ui-font,-apple-system,sans-serif);}
 #lots-app .ln-shelf h1 small {font-size:inherit; font-weight:450; color:var(--muted);}
 #lots-app .ln-shelf > header .ln-icon {position:absolute; right:8px; width:30px; height:30px;}
 #lots-app .ln-shelf > header .ln-i {width:17px; height:17px;}

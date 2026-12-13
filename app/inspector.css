@@ -23,7 +23,7 @@
 #lots-app .li-panel h2 {
   margin: 0;
   color: var(--ink);
-  font: 600 14px/1.3 -apple-system,BlinkMacSystemFont,sans-serif;
+  font: 600 14px/1.3 var(--ui-font,-apple-system,BlinkMacSystemFont,sans-serif);
   letter-spacing: -.2px;
 }
 #lots-app .li-close {

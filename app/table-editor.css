@@ -3,7 +3,7 @@
 .lon-editor [data-table-tool="menu"] {
   display:flex;align-items:center;gap:5px;padding:3px 6px;border:1px solid var(--le-line);
   border-radius:5px;background:var(--le-paper);color:var(--le-muted);cursor:pointer;
-  font:550 11px/1.4 -apple-system,BlinkMacSystemFont,sans-serif;
+  font:550 11px/1.4 var(--ui-font,-apple-system,BlinkMacSystemFont,sans-serif);
 }
 .lon-editor [data-table-tool="menu"]::after {
   content:'';border:solid currentColor;border-width:0 1px 1px 0;padding:2px;transform:translateY(-1px) rotate(45deg);
@@ -16,7 +16,7 @@
 }
 .lon-editor [data-table-action] {
   display:block;width:100%;padding:6px 9px;border:0;border-radius:4px;text-align:start;
-  background:transparent;color:inherit;font:400 13px/1.4 -apple-system,BlinkMacSystemFont,sans-serif;cursor:pointer;
+  background:transparent;color:inherit;font:400 13px/1.4 var(--ui-font,-apple-system,BlinkMacSystemFont,sans-serif);cursor:pointer;
 }
 .lon-editor [data-table-action]:is(:hover,:focus-visible):enabled {background:var(--hover,#edf2f6);outline:none;}
 .lon-editor [data-table-action]:disabled {opacity:.4;cursor:default;}

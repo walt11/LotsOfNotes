@@ -52,6 +52,7 @@ extension LibraryView {
 
     private func sidebarContent(_ library: LibraryCatalog) -> some View {
         List {
+            Group {
             Section {
                 sidebarLink("All Notes", "doc.on.doc", .all, library.active.count).librarySidebarRow()
                 sidebarLink("To-do", "checklist", .tasks, nil, color: .red).librarySidebarRow()
@@ -94,9 +95,9 @@ extension LibraryView {
             Section {
                 Button { showTags.toggle() } label: {
                     HStack {
-                        Label("Tags", systemImage: "number"); Spacer()
+                        Label { Text("Tags") } icon: { Image(systemName: "number").foregroundStyle(libraryAccent) }; Spacer()
                         Image(systemName: showTags ? "chevron.down" : "chevron.right").font(.caption2)
-                    }.frame(minHeight: 36).contentShape(Rectangle())
+                    }.frame(minHeight: 36).contentShape(Rectangle()).themedText()
                 }.buttonStyle(.plain).librarySidebarRow()
                 if showTags {
                     if library.tags.isEmpty {
@@ -112,7 +113,9 @@ extension LibraryView {
             if store.hasProtectedItems && !store.isUnlocked {
                 Button { unlock() } label: { Label("Unlock protected items", systemImage: "lock.open") }.librarySidebarRow()
             }
+            }.themedRows()
         }
+        .themedSurface(.rail)
         .listStyle(.plain)
         .scrollDismissesKeyboard(.interactively)
         .refreshable { await synchronize() }
@@ -186,7 +189,7 @@ extension LibraryView {
                         Image(systemName: "books.vertical").foregroundStyle(libraryAccent)
                     }
                     Text("Notebooks").fontWeight(.semibold).multilineTextAlignment(.leading)
-                }.frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
+                }.frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle()).themedText()
             }
             .buttonStyle(.plain)
             .accessibilityIdentifier("library.scope.shelf")
@@ -323,14 +326,14 @@ extension LibraryView {
                 } label: {
                     Image(systemName: collapsed ? "chevron.forward" : "chevron.down")
                         .font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
-                        .frame(width: 44, height: 44).contentShape(Rectangle())
+                        .frame(width: 44, height: 44).contentShape(Rectangle()).themedText()
                 }
                 .buttonStyle(.borderless)
                 .accessibilityLabel((collapsed ? "Expand " : "Collapse ") + book.title)
             } else {
                 Color.clear.frame(width: 44, height: 1).accessibilityHidden(true)
             }
-            sidebarNotebook(book, library, term: term, overflow: row.overflow, selected: selected)
+            sidebarNotebook(book, library, term: term, overflow: row.overflow, selected: selected).themedText()
         }
         .padding(.leading, CGFloat(depth) * 14)
         .background {
@@ -428,6 +431,7 @@ extension LibraryView {
     private func notebookArrangement(_ library: LibraryCatalog) -> some View {
         let groups = notebookGroups(library)
         return List {
+            Group {
             Text("Drag the handles to change the order within each group. Subnotebooks stay with their parent.")
                 .font(.footnote).foregroundStyle(.secondary)
             ForEach(groups) { group in
@@ -456,7 +460,9 @@ extension LibraryView {
                     } else { Text("Top level") }
                 }
             }
+            }.themedRows()
         }
+        .themedSurface(.rail)
         .listStyle(.plain)
         .environment(\.editMode, .constant(.active))
         .navigationTitle("Arrange notebooks").navigationBarTitleDisplayMode(.inline)
@@ -501,7 +507,7 @@ extension LibraryView {
                 Label { Text(title).lineLimit(1) } icon: { Image(systemName: icon).foregroundStyle(color ?? libraryAccent) }
                 Spacer(minLength: 3)
                 if let count { Text("\(count)").font(.caption.monospacedDigit()).foregroundStyle(.secondary) }
-            }.frame(minHeight: 36).contentShape(Rectangle())
+            }.frame(minHeight: 36).themedText().contentShape(Rectangle())
         }.buttonStyle(.plain).listRowBackground(selectionColor(filter))
             .accessibilityAddTraits(scope == filter ? .isSelected : [])
             .accessibilityIdentifier("library.scope." + String(describing: filter))
@@ -530,13 +536,14 @@ extension LibraryView {
                                 bookCover(book, width: 54)
                                 Text(book.title).font(.footnote.weight(.medium)).foregroundStyle(.primary).multilineTextAlignment(.center).lineLimit(2)
                                 Text(noteCount(library.counts[book.id, default: 0])).font(.caption).foregroundStyle(.secondary)
-                            }.frame(maxWidth: .infinity, alignment: .top)
+                            }.frame(maxWidth: .infinity, alignment: .top).themedText()
                         }.buttonStyle(.plain).accessibilityElement(children: .combine)
                             .contextMenu { bookActions(book, library) }
                     }
                 }.padding(.horizontal, 12).padding(.vertical, 10)
             }
         }
+        .themedSurface(.list)
         .scrollBounceBehavior(.always, axes: .vertical)
         .refreshable { await synchronize() }
         .navigationTitle(library.title(filter)).navigationBarTitleDisplayMode(.inline)
@@ -665,6 +672,7 @@ extension LibraryView {
         let searches = showShortcuts ? store.searches.filter { $0.spaceId == space } : []
         let hasLinks = !shortcuts.isEmpty || !searches.isEmpty
         return List {
+            Group {
             if hasLinks { quickLinks(shortcuts,searches,library) }
             if filter == .tasks { taskSections(notes,library,highlighted) }
             if filter != .tasks && !pinned.isEmpty { Section("Pinned") { noteRows(pinned, filter, library, highlighted) } }
@@ -712,7 +720,9 @@ extension LibraryView {
                 .listRowSeparator(.hidden)
                 .listRowBackground(Color.clear)
             }
+            }.themedRows()
         }
+        .themedSurface(.list)
         .listStyle(.plain)
         .listRowSpacing(0)
         .listSectionSpacing(4)
@@ -817,7 +827,7 @@ extension LibraryView {
                 HStack(spacing:3) {
                     Image(systemName:attention ? "exclamationmark.icloud" : "icloud")
                     Text(status)
-                }.font(.caption2).foregroundStyle(attention ? libraryAccent : Color.secondary)
+                }.font(.caption2).foregroundStyle(attention ? libraryAccent : themedSecondary)
             }.lineLimit(1).dynamicTypeSize(...DynamicTypeSize.xLarge).frame(minHeight:44)
         }.accessibilityLabel(library.title(filter) + ", " + sync.recoverySummary + (progress.map { ", " + $0.label } ?? ""))
     }
@@ -852,7 +862,7 @@ extension LibraryView {
             else if picked?.insert(note.id).inserted == false { picked?.remove(note.id) }
         } label: {
             MobileNoteRow(note:note,preview:preview,words:words,chosen:chosen,book:subtitle,compact:!store.preferences.showPreview && match.isEmpty,date:date)
-                .frame(maxWidth:.infinity,alignment:.leading).contentShape(Rectangle())
+                .frame(maxWidth:.infinity,alignment:.leading).themedText().contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(selected ? .isSelected : [])

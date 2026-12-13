@@ -16,7 +16,7 @@ struct WidgetPrivacySettings: View {
     @AppStorage("widgets.selectedNote") private var selected = ""
 
     var body: some View {
-        Form {
+        ThemedForm {
             Section {
                 Toggle("Show notes on Home Screen", isOn: $allowed).disabled(privacy.appLockEnabled)
                 if allowed && !privacy.appLockEnabled {

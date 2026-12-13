@@ -158,7 +158,7 @@ final class MobileWriter: NSObject, ObservableObject, WKNavigationDelegate, WKSc
         view.scrollView.keyboardDismissMode = .interactive
         view.navigationDelegate = self
         view.isOpaque = false
-        view.backgroundColor = .editorPaper
+        view.backgroundColor = .editorPaper(theme: LotsOfNotesApp.preferences.string(forKey: "appAccent"))
         if let dark = preferenceValues["isDark"] as? Bool { view.overrideUserInterfaceStyle = dark ? .dark : .light }
         self.web = view
         retries = 0
@@ -229,6 +229,7 @@ final class MobileWriter: NSObject, ObservableObject, WKNavigationDelegate, WKSc
             if let dark = settings["isDark"] as? Bool {
                 web?.overrideUserInterfaceStyle = dark ? .dark : .light
             }
+            web?.backgroundColor = .editorPaper(theme: settings["theme"] as? String)
             if ready { invoke("phoneWriter.preferences(arg)", argument: settings) }
         }
         // A SwiftUI render can arrive after additional keystrokes have already
@@ -705,9 +706,10 @@ final class MobileWriter: NSObject, ObservableObject, WKNavigationDelegate, WKSc
 }
 
 extension UIColor {
-    /// Matches --paper in PhoneWriter.css, so the bars and the note read as one page.
-    static let editorPaper = UIColor { traits in
-        traits.userInterfaceStyle == .dark ? UIColor(red:0x19/255, green:0x1B/255, blue:0x1F/255, alpha:1) : .white
+    /// Matches --paper in the editor, so the bars and the note read as one page.
+    static func editorPaper(theme: String?) -> UIColor {
+        if let theme = theme.flatMap(MobileTheme.named) { return theme.uiColor(.paper) }
+        return UIColor { $0.userInterfaceStyle == .dark ? UIColor(rgb: 0x191B1F) : .white }
     }
 }
 

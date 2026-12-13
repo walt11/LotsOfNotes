@@ -12,7 +12,7 @@
   height: 100%;
   min-width: 0;
   min-height: 0;
-  font: 15px/1.6 -apple-system, BlinkMacSystemFont, sans-serif;
+  font: 15px/1.6 var(--ui-font,-apple-system, BlinkMacSystemFont, sans-serif);
   user-select: text;
 }
 .lon-editor [hidden], .lon-editor[hidden] {display:none !important;}
@@ -94,7 +94,7 @@
 .lon-editor .lon-rich mark {color:#302716;background:#ffdf84;}
 .lon-editor .lon-rich hr {height:1px;border:0;background:var(--le-line);margin:1.5em 0;}
 .lon-editor .lon-notice {display:flex;align-items:center;gap:10px;margin:-3px 0 16px;font-size:12px;color:var(--le-muted);}
-.lon-editor .lon-notice button {font:550 12px/1.4 -apple-system,sans-serif;color:var(--le-accent);background:var(--active,#edf4fa);border:0;border-radius:6px;padding:5px 10px;cursor:pointer;}
+.lon-editor .lon-notice button {font:550 12px/1.4 var(--ui-font,-apple-system,sans-serif);color:var(--le-accent);background:var(--active,#edf4fa);border:0;border-radius:6px;padding:5px 10px;cursor:pointer;}
 .lon-editor .lon-format-bar {position:relative;background:var(--le-paper);flex:none;border-top:1px solid var(--le-line);user-select:none;}
 .lon-editor .lon-tools {
   display:flex;align-items:center;justify-content:flex-start;
@@ -102,7 +102,7 @@
 }
 .lon-editor .lon-tools button,.lon-editor .lon-tools select {
   color:var(--le-muted);border:0;border-radius:6px;background:transparent;
-  height:32px;cursor:pointer;flex:none;font:550 16px/1 -apple-system,BlinkMacSystemFont,sans-serif;
+  height:32px;cursor:pointer;flex:none;font:550 16px/1 var(--ui-font,-apple-system,BlinkMacSystemFont,sans-serif);
 }
 .lon-editor .lon-tools button {width:30px;padding:0;display:inline-grid;place-items:center;}
 .lon-editor .lon-tools svg {width:18px;height:18px;pointer-events:none;display:block;}
@@ -203,8 +203,8 @@
 .lon-editor .lon-foot {display:flex;align-items:center;justify-content:space-between;line-height:1.5;color:var(--le-muted);padding:0 19px 6px;font-size:12.5px;}
 .lon-editor .lon-link-dialog {position:fixed;z-index:5;width:min(285px,var(--lots-popover-width,90vw));overflow:auto;overscroll-behavior:contain;display:flex;flex-wrap:wrap;justify-content:flex-end;align-items:center;gap:7px;background:var(--le-paper);border:1px solid var(--le-line);border-radius:10px;box-shadow:0 4px 20px #19262e22;padding:13px;}
 .lon-editor .lon-link-dialog label {display:block;width:100%;color:var(--le-muted);font-size:12px;}
-.lon-editor .lon-link-dialog input {display:block;width:100%;margin-top:2px;border:1px solid var(--le-line);color:var(--le-ink);background:var(--le-paper);border-radius:5px;padding:5px 7px;font:13px -apple-system,sans-serif;}
-.lon-editor .lon-link-dialog button {font:550 12px/1.4 -apple-system,sans-serif;border:0;border-radius:5px;background:var(--hover,#f3f5f7);color:var(--le-ink);cursor:pointer;padding:4px 9px;}
+.lon-editor .lon-link-dialog input {display:block;width:100%;margin-top:2px;border:1px solid var(--le-line);color:var(--le-ink);background:var(--le-paper);border-radius:5px;padding:5px 7px;font:13px var(--ui-font,-apple-system,sans-serif);}
+.lon-editor .lon-link-dialog button {font:550 12px/1.4 var(--ui-font,-apple-system,sans-serif);border:0;border-radius:5px;background:var(--hover,#f3f5f7);color:var(--le-ink);cursor:pointer;padding:4px 9px;}
 .lon-editor .lon-link-dialog .lon-add {background:var(--le-accent);color:var(--action-ink,var(--le-paper));}
 .lon-editor .lon-link-error {color:var(--le-muted);font-size:11px;flex:1;}
 .lon-editor .lon-foot {justify-content:flex-start;gap:7px;min-height:29px;padding:1px 12px;border-top:1px solid var(--le-line);}
@@ -213,7 +213,7 @@
   display:inline-flex;align-items:center;justify-content:center;height:27px;min-width:27px;
   flex:none;padding:0 4px;border:0;border-radius:5px;color:var(--le-muted);background:transparent;cursor:pointer;
 }
-.lon-editor .lon-foot .lon-aa {font:550 15px/1 -apple-system,BlinkMacSystemFont,sans-serif;letter-spacing:-.05em;}
+.lon-editor .lon-foot .lon-aa {font:550 15px/1 var(--ui-font,-apple-system,BlinkMacSystemFont,sans-serif);letter-spacing:-.05em;}
 .lon-editor .lon-foot .lon-leave-code {border:0;background:transparent;border-radius:4px;white-space:nowrap;color:var(--le-ink);font:inherit;padding:3px 6px;cursor:pointer;}
 .lon-editor .lon-foot .lon-code-language {
   min-width:65px;max-width:122px;min-height:24px;padding:2px 4px;
@@ -236,7 +236,7 @@
 }
 .lon-editor .lon-format-menu button {
   width:100%;background:transparent;color:inherit;display:flex;align-items:center;gap:9px;border:0;border-radius:4px;
-  padding:6px 9px;text-align:left;font:400 13px/1.3 -apple-system,BlinkMacSystemFont,sans-serif;cursor:pointer;
+  padding:6px 9px;text-align:left;font:400 13px/1.3 var(--ui-font,-apple-system,BlinkMacSystemFont,sans-serif);cursor:pointer;
 }
 .lon-editor .lon-format-menu button:disabled {opacity:.45;cursor:default;}
 .lon-editor .lon-format-menu button:enabled:hover,.lon-editor .lon-format-menu button:focus-visible {background:var(--active,#eaf3fa);color:var(--le-accent);}
@@ -293,7 +293,7 @@
 .lon-editor .lon-formula-dialog {
   position:fixed;z-index:5;box-sizing:border-box;width:min(365px,var(--lots-popover-width,90vw));overflow:auto;overscroll-behavior:contain;
   display:grid;grid-template-columns:1fr auto;align-items:center;gap:9px;padding:14px;border:1px solid var(--le-line);
-  border-radius:9px;background:var(--le-paper);color:var(--le-ink);box-shadow:0 6px 24px #1323312b;font:13px -apple-system,sans-serif;
+  border-radius:9px;background:var(--le-paper);color:var(--le-ink);box-shadow:0 6px 24px #1323312b;font:13px var(--ui-font,-apple-system,sans-serif);
 }
 .lon-editor .lon-formula-dialog textarea,.lon-editor .lon-formula-dialog select {font:inherit;color:inherit;border:1px solid var(--le-line);border-radius:5px;background:var(--le-paper);padding:4px;}
 .lon-editor .lon-formula-dialog textarea {grid-column:1/-1;box-sizing:border-box;width:100%;height:64px;padding:7px;resize:vertical;user-select:text;font:13px/1.4 ui-monospace,Menlo,monospace;}

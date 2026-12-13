@@ -2,18 +2,45 @@
 #lots-app[data-theme="sage"] { --accent:light-dark(#246550,#97d7be); --tint:#428568; }
 #lots-app[data-theme="plum"] { --accent:light-dark(#7a4381,#e6b5ed); --tint:#915899; }
 #lots-app[data-theme="graphite"] { --accent:light-dark(#445a72,#bdccdf); --tint:#65768a; }
-#lots-app[data-theme="teal"] { --accent:light-dark(#0b6a70,#74d5da); --tint:#2f8c92; }
-#lots-app[data-theme="indigo"] { --accent:light-dark(#4a4bb0,#b3b6ff); --tint:#6667c4; }
-#lots-app[data-theme="rose"] { --accent:light-dark(#a63a63,#ffa9c6); --tint:#bf5a80; }
-#lots-app[data-theme="olive"] { --accent:light-dark(#5d6414,#cbd47a); --tint:#858c3a; }
-#lots-app[data-theme="mocha"] { --accent:light-dark(#7a5138,#ddb79e); --tint:#987058; }
-#lots-app:is([data-theme="plum"],[data-theme="sage"],[data-theme="graphite"],
-  [data-theme="teal"],[data-theme="indigo"],[data-theme="rose"],[data-theme="olive"],[data-theme="mocha"]) {
+#lots-app:is([data-theme="plum"],[data-theme="sage"],[data-theme="graphite"]) {
   --button-blue:var(--accent); --rail:color-mix(in srgb,var(--paper) 94%,var(--tint));
   --active:color-mix(in srgb,var(--paper) 82%,var(--accent));
   --rail-label:var(--accent); --rail-selected:var(--active); --selected-secondary:var(--ink);
   --action-ink:var(--paper); --rail-hover:color-mix(in srgb,var(--paper) 90%,var(--accent));
 }
+/* Full themes replace every surface, the text and the typeface. MobileTheme.swift
+   holds the same colors for iPhone and iPad; tests/themes.cjs compares them. */
+#lots-app[data-theme="teal"] {
+  --paper:light-dark(#f3fafa,#0d2226); --list:light-dark(#e7f4f4,#10282c); --rail:light-dark(#d3e9ea,#091a1d); --header:light-dark(#dff0f0,#132e33);
+  --ink:light-dark(#12323a,#e2f5f5); --dim:light-dark(#34565a,#a9cacc); --rule:light-dark(#b5d4d6,#2c4d52); --accent:light-dark(#0a5f65,#74d5da);
+  --ui-font:"Avenir Next",-apple-system,sans-serif;
+}
+#lots-app[data-theme="indigo"] {
+  --paper:light-dark(#f6f6ff,#15152e); --list:light-dark(#ececfc,#1a1a37); --rail:light-dark(#dcdcf6,#101024); --header:light-dark(#e5e5fa,#202042);
+  --ink:light-dark(#22224a,#ececff); --dim:light-dark(#4a4a76,#b8b8de); --rule:light-dark(#c6c6e8,#393963); --accent:light-dark(#4546a8,#b3b6ff);
+}
+#lots-app[data-theme="rose"] {
+  --paper:light-dark(#fff7f9,#29151d); --list:light-dark(#fdebf0,#301a23); --rail:light-dark(#f8dbe4,#1f0f16); --header:light-dark(#fbe4eb,#391f2a);
+  --ink:light-dark(#43202d,#ffeaf0); --dim:light-dark(#704755,#deb7c4); --rule:light-dark(#eabfcd,#59343f); --accent:light-dark(#98305a,#ffa9c6);
+  --ui-font:"Avenir Next",-apple-system,sans-serif;
+}
+#lots-app[data-theme="olive"] {
+  --paper:light-dark(#fafaee,#1d1f10); --list:light-dark(#f2f2de,#232614); --rail:light-dark(#e6e7c8,#16180b); --header:light-dark(#eeefd6,#2b2e19);
+  --ink:light-dark(#2e3113,#f3f4de); --dim:light-dark(#525630,#c3c79d); --rule:light-dark(#cfd1a7,#474c2c); --accent:light-dark(#535a10,#cbd47a);
+  --ui-font:Georgia,serif; font-variant-numeric:lining-nums;
+}
+#lots-app[data-theme="mocha"] {
+  --paper:light-dark(#fbf5ee,#231a15); --list:light-dark(#f4eadf,#2a201a); --rail:light-dark(#e9dacb,#1a130f); --header:light-dark(#f1e5d8,#33271f);
+  --ink:light-dark(#3a271b,#f8ece2); --dim:light-dark(#654b3b,#d0b8a7); --rule:light-dark(#d8c1ac,#503e32); --accent:light-dark(#6e462e,#ddb79e);
+  --ui-font:Georgia,serif; font-variant-numeric:lining-nums;
+}
+#lots-app:is([data-theme="teal"],[data-theme="indigo"],[data-theme="rose"],[data-theme="olive"],[data-theme="mocha"]) {
+  --muted:var(--dim); --button-blue:var(--accent); --action-ink:var(--paper); --selected-secondary:var(--dim);
+  --active:color-mix(in srgb,var(--list),var(--accent) 16%); --hover:color-mix(in srgb,var(--list),var(--accent) 9%);
+  --rail-selected:color-mix(in srgb,var(--rail),var(--accent) 12%); --rail-hover:color-mix(in srgb,var(--rail),var(--accent) 7%);
+  --rail-label:var(--accent); --favorite:light-dark(#814b00,#ffd28a);
+}
+#lots-app:is([data-theme="teal"],[data-theme="indigo"],[data-theme="rose"],[data-theme="olive"],[data-theme="mocha"]) ::selection {background:color-mix(in srgb,var(--paper),var(--accent) 30%);color:var(--ink);}
 #lots-app[data-theme] :is(.org-primary,.la-primary) {color:var(--action-ink,var(--paper));}
 #lots-app[data-theme] button:focus-visible {outline-color:var(--accent);}
 #lots-app.focus-mode[data-measure="automatic"] .lon-page {
@@ -27,8 +54,8 @@
   box-shadow:0 15px 52px #16263442;
 }
 #lots-app .ln-settings-panel header {display:flex;align-items:center;justify-content:space-between;padding:11px 18px;border-bottom:1px solid var(--rule);}
-#lots-app .ln-settings-panel h2 {margin:0;font:630 17px/1.3 -apple-system,sans-serif;letter-spacing:-.02em;color:var(--ink);}
-#lots-app .ln-settings-panel h3 {grid-column:1/-1;margin:0;font:630 16px/1.3 -apple-system,sans-serif;color:var(--ink);}
+#lots-app .ln-settings-panel h2 {margin:0;font:630 17px/1.3 var(--ui-font,-apple-system,sans-serif);letter-spacing:-.02em;color:var(--ink);}
+#lots-app .ln-settings-panel h3 {grid-column:1/-1;margin:0;font:630 16px/1.3 var(--ui-font,-apple-system,sans-serif);color:var(--ink);}
 #lots-app .ln-settings-panel h4 {font-size:14px;margin:25px 0 0;}
 #lots-app .ln-settings-inside {display:flex;align-items:stretch;flex:1;min-height:0;}
 #lots-app .ln-settings-inside nav {flex:0 0 150px;overflow:auto;display:flex;flex-direction:column;align-items:stretch;gap:3px;padding:16px 9px;background:var(--rail);border-right:1px solid var(--rule);}

@@ -43,6 +43,7 @@ struct LibraryView: View {
     @AppStorage("library.mobile.space") var space = "personal"
     @AppStorage("appAccent") var accent = "Ocean"
     var libraryAccent: Color { mobileAccent(accent) }
+    var themedSecondary: Color { MobileTheme.named(accent)?.color(.dim) ?? .secondary }
     @State var scope = LibraryScope.all
     @State var selectedID: String?
     @State var path: [MobileLibraryPage] = [.collection(.all)]
@@ -199,9 +200,9 @@ struct LibraryView: View {
                                 }
                             }
                     } else if selectedID != nil {
-                        unavailableNote
+                        unavailableNote.themedEmptyPage()
                     } else {
-                        ContentUnavailableView("No note selected", systemImage: "doc.text")
+                        ContentUnavailableView("No note selected", systemImage: "doc.text").themedEmptyPage()
                     }
                 }
                 .navigationSplitViewStyle(.balanced)

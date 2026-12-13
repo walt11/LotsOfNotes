@@ -293,12 +293,19 @@
         preferences(values) {
             const style=document.documentElement.style;
             style.setProperty('--writing-size',Math.max(12,Math.min(72,Number(values.size)||16))+'px');
+            for (const name of ['paper','header','ink','dim','muted','rule']) {
+                const color=values.colors?.[name];
+                if (/^#[0-9a-f]{6}$/i.test(color)) style.setProperty('--'+name,color);
+                else style.removeProperty('--'+name);
+            }
+            const face={serif:'ui-serif,Georgia,serif',rounded:'ui-rounded,-apple-system,sans-serif'}[values.typeface];
+            if (face) style.setProperty('--ui-font',face); else style.removeProperty('--ui-font');
             if (/^#[0-9a-f]{6}$/i.test(values.accent)) {
                 style.setProperty('--accent',values.accent);
                 style.setProperty('--active','color-mix(in srgb, var(--paper), var(--accent) 15%)');
                 style.setProperty('--hover','color-mix(in srgb, var(--paper), var(--accent) 8%)');
             }
-            style.setProperty('--writing-font',values.font==='Serif'?'Georgia,serif':values.font==='Monospaced'?'ui-monospace,monospace':'-apple-system,sans-serif');
+            style.setProperty('--writing-font',values.font==='Serif'?'Georgia,serif':values.font==='Monospaced'?'ui-monospace,monospace':'var(--ui-font,-apple-system,sans-serif)');
             style.setProperty('--writing-leading',String(Math.max(1,Math.min(2.5,values.leading))));
             style.setProperty('--writing-max',values.width==='Comfortable'?'680px':'none');
             autoDownload=values.auto!==false;window.dispatchEvent(new Event('lots-download-preference'));

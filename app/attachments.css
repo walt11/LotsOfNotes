@@ -13,7 +13,7 @@
 #lots-app .lon-file {
   display:inline-flex; flex-direction:column; align-items:stretch; min-width:0; max-width:100%;
   border:1px solid var(--rule); border-radius:6px; background:var(--paper); overflow:hidden;
-  color:var(--ink); font:12px/1.35 -apple-system,BlinkMacSystemFont,sans-serif; vertical-align:middle; user-select:none;
+  color:var(--ink); font:12px/1.35 var(--ui-font,-apple-system,BlinkMacSystemFont,sans-serif); vertical-align:middle; user-select:none;
 }
 #lots-app .lon-file[data-presentation=text] {max-width:100%; width:auto; border:0; background:none; border-radius:3px;}
 #lots-app .lon-file[data-presentation=thumbnail] {width:142px;}
