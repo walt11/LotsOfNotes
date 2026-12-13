@@ -1191,7 +1191,7 @@
       if (!editable || !event.cancelable || isComposing || event.isComposing || changingChecklist ||
           event.inputType !== 'insertParagraph') return;
       // Some software keyboards send beforeinput without a corresponding keydown.
-      if (sectionReturn(event) || continueBelowFile(event)) return;
+      if (sectionReturn(event) || continueBelowFile(event) || quoteReturn(event)) return;
       const selection = window.getSelection();
       if (!selection?.rangeCount || changingCode) return;
       const caret = selection.getRangeAt(0), pre = codeBlockAt(caret.startContainer);
@@ -1527,6 +1527,32 @@
       markBody();
       const container = plain('div');
       container.append(fragment);
+      // A table or section does not belong inside an empty heading or code block.
+      const caret = window.getSelection().anchorNode;
+      const empty = (caret?.nodeType === Node.ELEMENT_NODE ? caret : caret?.parentElement)?.closest('h1,h2,h3,h4,h5,h6,pre');
+      if (empty && visual.contains(empty) && !empty.textContent.trim() && !empty.querySelector(':not(br,code,span)') &&
+          container.querySelector('table,details,hr,ul,ol')) {
+        const line = plain('p');
+        line.append(plain('br'));
+        empty.replaceWith(line);
+        window.getSelection().collapse(line, 0);
+      } else if (empty?.matches('pre') && visual.contains(empty) && container.querySelector('table,details,hr,ul,ol')) {
+        // Nor in the middle of one: split the code around it.
+        const range = window.getSelection().getRangeAt(0);
+        if (empty.contains(range.endContainer)) {
+          range.deleteContents();
+          const tail = document.createRange(), line = plain('p');
+          tail.setStart(range.startContainer, range.startOffset);
+          tail.setEnd(empty, empty.childNodes.length);
+          const rest = empty.cloneNode(false);
+          rest.append(tail.extractContents());
+          line.append(plain('br'));
+          empty.after(line);
+          if (rest.textContent.trim()) line.after(rest);
+          if (!empty.textContent.trim()) empty.remove();
+          window.getSelection().collapse(line, 0);
+        }
+      }
       // All inserted content has already been constructed by the editor or sanitizer.
       if (!insertRichHTML(container)) {
         const selection = window.getSelection();
@@ -1799,6 +1825,32 @@
       ]
     };
     let sectionCounter = 0, tableCounter = 0;
+    function paint(kind, value) {
+      restoreSelection();
+      // The native editor removes a matching foreground override. Passing
+      // CSS "inherit" directly to foreColor can create transparent text.
+      const color = value === 'inherit' ? getComputedStyle(visual).color : value;
+      markBody();
+      document.execCommand(kind === 'ink' ? 'foreColor' : 'hiliteColor', false, color);
+      remember();
+      updateBody();
+      reflect();
+    }
+    // What the phone's selection menu can format, or null without selected text.
+    function selectedFormat() {
+      const selection = window.getSelection();
+      if (!note || !editable || guarded || !selection?.rangeCount || selection.isCollapsed ||
+          !visual.contains(selection.anchorNode) || !visual.contains(selection.focusNode) ||
+          !selection.toString().trim()) return null;
+      return Object.fromEntries(['bold','italic','underline','strikeThrough'].map(name =>
+        [name === 'strikeThrough' ? 'strike' : name, document.queryCommandState(name)]));
+    }
+    function formatSelection(action, value) {
+      if (!selectedFormat()) return;
+      remember();
+      if (['bold','italic','underline','strike'].includes(action)) command(action);
+      else if (palettes[action]?.some(([,color]) => color === value)) paint(action, value);
+    }
     function showFormatMenu(kind) {
       const wasOpen = dialog?.dataset.kind === kind;
       closeDialog();
@@ -1861,15 +1913,7 @@
           b.prepend(swatch);
           b.onclick = () => {
             closeDialog();
-            restoreSelection();
-            // The native editor removes a matching foreground override. Passing
-            // CSS "inherit" directly to foreColor can create transparent text.
-            const paint = value === 'inherit' ? getComputedStyle(visual).color : value;
-            markBody();
-            document.execCommand(kind === 'ink' ? 'foreColor' : 'hiliteColor', false, paint);
-            remember();
-            updateBody();
-            reflect();
+            paint(kind, value);
           };
           panel.append(b);
         }
@@ -1983,6 +2027,14 @@
       if (action === 'checklist') {
         const range = window.getSelection()?.rangeCount ? window.getSelection().getRangeAt(0) : null;
         if (!range || !visual.contains(range.commonAncestorContainer)) return;
+        let done;
+        editTogether(() => { done = toggleList(action); });
+        if (done) {
+          remember();
+          updateBody();
+          reflect();
+          return;
+        }
         const selection = range.cloneContents();
         if (selection.querySelector('table,tr,td,th,pre,[data-lon-attachment-ui],input,ul,ol')) {
           status.textContent='Select ordinary text within one cell or paragraph group.';
@@ -2036,10 +2088,378 @@
       const chosen = cmds[action];
       if (!chosen)
         return;
-      document.execCommand(chosen[0], false, chosen[1] || null);
+      if (action === 'bullets' || action === 'numbers') editTogether(() => toggleList(action));
+      else if (action === 'code') editTogether(() => applyStyle('pre'));
+      else document.execCommand(chosen[0], false, chosen[1] || null);
       remember();
       updateBody();
       reflect();
+    }
+    // Run a command that rebuilds the caret's line, and keep the caret in it.
+    // Chromium leaves the caret at the start of a new list item, which is a line
+    // or more above when the text wraps, or outside the list in an empty note.
+    // Below a code block that ends in a blank line, WebKit moves it into the code.
+    function formatLine(command, value = null) {
+      const selection = window.getSelection();
+      const start = selection?.isCollapsed ? selection.anchorNode : null;
+      if (!start || !visual.contains(start)) {
+        document.execCommand(command, false, value);
+        tidyBlocks();
+        return;
+      }
+      const itemAt = node => (node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement).closest('li');
+      const textBefore = (node, offset) => {
+        const range = document.createRange();
+        range.setStart(visual, 0);
+        range.setEnd(node, offset);
+        return range.toString().length;
+      };
+      const position = textBefore(start, selection.anchorOffset), listed = itemAt(start);
+      const startCell = cellAt(start);
+      const existing = new Set(visual.querySelectorAll('li'));
+      const blocks = visual.childNodes.length;
+      const index = [...visual.childNodes].findIndex(block => block.contains(start));
+      document.execCommand(command, false, value);
+
+      tidyBlocks();
+      const anchor = selection.anchorNode;
+      if (!anchor || !visual.contains(anchor)) return;
+      // Both browsers lose a character when the line is a table cell.
+      let line = itemAt(anchor) || startCell;
+      if (!line && !listed) {
+        const added = [...visual.querySelectorAll('li')].filter(li => !existing.has(li));
+        line = added.filter(li => textBefore(li, 0) <= position).pop() || added[0];
+      }
+      const block = visual.childNodes[index];
+      if (!line && block?.nodeType === Node.ELEMENT_NODE && visual.childNodes.length === blocks &&
+          !block.contains(anchor)) line = block;
+      if (!line || !visual.contains(line)) return;
+      let left = Math.max(0, position - textBefore(line, 0));
+      const texts = document.createTreeWalker(line, NodeFilter.SHOW_TEXT);
+      while (texts.nextNode()) {
+        const text = texts.currentNode;
+        if (left <= text.length) { selection.collapse(text, left); return; }
+        left -= text.length;
+      }
+      if (!line.contains(anchor)) selection.collapse(line.querySelector('li') || line, 0);
+    }
+    // Moving nodes drops the selection from them, so put it back afterwards.
+    function keepSelection(edit) {
+      const selection = window.getSelection();
+      const {anchorNode, anchorOffset, focusNode, focusOffset} = selection;
+      edit();
+      if (anchorNode && visual.contains(anchorNode) && visual.contains(focusNode))
+        selection.setBaseAndExtent(anchorNode, Math.min(anchorOffset, anchorNode.length ?? anchorNode.childNodes.length),
+          focusNode, Math.min(focusOffset, focusNode.length ?? focusNode.childNodes.length));
+    }
+    const cellAt = node => (node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement).closest('td,th');
+    const hasContent = node => !!node.textContent.trim() ||
+        !!node.querySelector('br,hr,table,input,img,ul,ol,[data-lon-image],[data-lon-href],[data-lon-resource],[data-lon-formula]');
+    // Move a child out of its parent, splitting the parent around it.
+    function splitOut(child) {
+      const parent = child.parentElement, rest = parent.cloneNode(false);
+      while (child.nextSibling) rest.append(child.nextSibling);
+      parent.after(child);
+      if (hasContent(rest)) child.after(rest);
+      if (!hasContent(parent)) parent.remove();
+    }
+    // Native commands can leave a list or heading inside a paragraph. HTML does
+    // not allow that, so the note would reopen with extra empty paragraphs.
+    function tidyBlocks() {
+      const misplaced = () => visual.querySelector('p > :is(ul,ol,h1,h2,h3,h4,h5,h6,blockquote,pre,table,hr,p,div)');
+      if (!misplaced()) return;
+      keepSelection(() => {
+        for (let child = misplaced(), limit = 500; child && limit--; child = misplaced()) splitOut(child);
+      });
+    }
+    // Markdown checklists have checkboxes but not the class.
+    const isChecklist = list => list.classList.contains('joplin-checklist') ||
+        [...list.children].some(row => checklistBox(row));
+    function editTogether(edit) {
+      const nested = changingChecklist;
+      changingChecklist = true;
+      try { edit(); } finally { changingChecklist = nested; }
+    }
+    // Change list items between bullets, numbers, checkboxes and plain lines.
+    // Browsers treat the checkbox as text and can pull it out of the list.
+    function convertItems(items, kind) {
+      const selection = window.getSelection(), moved = new Map();
+      const locate = (node, offset) => {
+        const item = items.filter(li => li.contains(node)).at(-1);
+        if (!item) return () => [node, offset];
+        const range = document.createRange();
+        range.setStart(item, 0);
+        range.setEnd(node, offset);
+        const lead = checklistBox(item) ? /^\s*/.exec(item.textContent)[0].length : 0;
+        let left = Math.max(0, range.toString().length - lead);
+        return () => {
+          const target = moved.get(item) || item;
+          const texts = document.createTreeWalker(target, NodeFilter.SHOW_TEXT);
+          while (texts.nextNode()) {
+            if (left <= texts.currentNode.length) return [texts.currentNode, left];
+            left -= texts.currentNode.length;
+          }
+          return [target, checklistBox(target) ? 1 : 0];
+        };
+      };
+      const anchor = locate(selection.anchorNode, selection.anchorOffset);
+      const focus = locate(selection.focusNode, selection.focusOffset);
+      const same = list => list?.matches?.(kind === 'numbers' ? 'ol' : 'ul') &&
+          isChecklist(list) === (kind === 'checklist');
+      const beside = (node, way) => {
+        do node = node[way]; while (node?.nodeType === Node.TEXT_NODE && !node.data.trim());
+        return node;
+      };
+      for (const item of items) {
+        const list = item.parentElement;
+        if (!list?.matches('ul,ol')) continue;
+        const box = checklistBox(item);
+        if (box) {
+          const first = document.createTreeWalker(item, NodeFilter.SHOW_TEXT);
+          while (first.nextNode() && !first.currentNode.data.trim()) first.currentNode.data = '';
+          if (first.currentNode.nodeType === Node.TEXT_NODE)
+            first.currentNode.data = first.currentNode.data.replace(/^\s+/, '');
+          if (kind !== 'checklist') box.remove();
+        }
+        item.classList.remove('lon-task-row', 'checked');
+        const rest = list.cloneNode(false);
+        while (item.nextSibling) rest.append(item.nextSibling);
+        item.remove();
+        if (rest.children.length) list.after(rest);
+        let result;
+        if (kind) {
+          const previous = list.children.length ? null : beside(list, 'previousSibling');
+          result = same(previous) ? previous : plain(kind === 'numbers' ? 'ol' : 'ul',
+            kind === 'checklist' ? 'joplin-checklist' : '');
+          if (result !== previous) list.after(result);
+          result.append(item);
+          if (kind === 'checklist') {
+            const marker = box || newChecklistBox();
+            if (!box) item.prepend(marker);
+            prepareTaskRow(item, marker);
+          } else if (!hasContent(item)) item.append(plain('br'));
+          const next = beside(result, 'nextSibling');
+          if (same(next)) { result.append(...next.childNodes); next.remove(); }
+        } else {
+          result = plain('p');
+          const blocks = [];
+          for (const child of [...item.childNodes]) {
+            if (blocks.length || child.matches?.('ul,ol,table,hr,pre,blockquote,details,h1,h2,h3,h4,h5,h6')) blocks.push(child);
+            else if (child.matches?.('p,div')) result.append(...child.childNodes);
+            else result.append(child);
+          }
+          if (!hasContent(result)) result.append(plain('br'));
+          list.after(result, ...blocks);
+          moved.set(item, result);
+        }
+        if (!list.children.length) list.remove();
+      }
+      selection.setBaseAndExtent(...anchor(), ...focus());
+    }
+    function leaveCodeBlock(pre) {
+      let line = pre.nextElementSibling;
+      if (!line?.matches('p,div') || line.textContent || line.querySelector(':not(br)')) {
+        line = plain('p');
+        line.append(plain('br'));
+        pre.after(line);
+      }
+      if (!pre.textContent.trim()) pre.remove();
+      window.getSelection().collapse(line, 0);
+    }
+    // Returns false for an ordinary selection that becomes a new checklist.
+    function toggleList(kind) {
+      const selection = window.getSelection();
+      if (!selection.rangeCount || !visual.contains(selection.getRangeAt(0).commonAncestorContainer)) return true;
+      const pre = codeBlockAt(selection.getRangeAt(0).startContainer);
+      if (pre) leaveCodeBlock(pre);
+      const range = selection.getRangeAt(0), item = listItemAt(range.startContainer);
+      const inside = item && visual.contains(item) ? item : null;
+      const rows = range.collapsed ? (inside && checklistBox(inside) ? [inside] : []) :
+        [...visual.querySelectorAll('li.lon-task-row')].filter(row => {
+          const box = checklistBox(row);
+          return row === inside || row === listItemAt(range.endContainer) ||
+              box && range.isPointInRange(box.parentNode, [...box.parentNode.childNodes].indexOf(box));
+        });
+      if (rows.length) {
+        convertItems(rows, kind === 'checklist' ? null : kind);
+        return true;
+      }
+      if (kind === 'checklist') {
+        if (!range.collapsed) return false;
+        if (inside) { convertItems([inside], kind); return true; }
+      }
+      // Turning a list off gives ordinary paragraphs, and switching its kind
+      // keeps each item. Browsers leave loose text or a list inside a span.
+      const last = listItemAt(range.endContainer);
+      if (inside && last && visual.contains(last)) {
+        const tag = kind === 'numbers' ? 'OL' : 'UL';
+        const chosen = range.collapsed || last === inside ? [inside] :
+          [...visual.querySelectorAll('li')].filter(li => range.intersectsNode(li) &&
+            (li === inside || !li.contains(inside)));
+        const listed = new Set(chosen);
+        const outside = !range.collapsed && [...visual.querySelectorAll('p,div,h1,h2,h3,h4,h5,h6,pre')].some(block =>
+          range.intersectsNode(block) && !listItemAt(block) && !block.querySelector('li'));
+        if (!outside && listed.size) {
+          convertItems(chosen, chosen.every(li => li.parentElement.tagName === tag) ? null : kind);
+          return true;
+        }
+      }
+      const existing = new Set(visual.querySelectorAll('li'));
+      // A heading would keep its large text as inline styles in the list.
+      if (!inside && [...visual.querySelectorAll('h1,h2,h3,h4,h5,h6')].some(h => range.intersectsNode(h)))
+        formatLine('formatBlock', 'p');
+      formatLine(kind === 'numbers' ? 'insertOrderedList' : 'insertUnorderedList');
+      const added = [...visual.querySelectorAll('li')].filter(li => !existing.has(li));
+      for (const li of added)
+        if (li.lastChild?.nodeName === 'BR' && li.lastChild.previousSibling && li.textContent.trim()) li.lastChild.remove();
+      // Beside a checklist, the browser adds the line to it. It would gain a
+      // checkbox the next time the note opens.
+      if (kind === 'checklist') convertItems(added, kind);
+      else {
+        const joined = added.filter(li => isChecklist(li.parentElement) && !checklistBox(li));
+        if (joined.length) convertItems(joined, kind);
+      }
+      return true;
+    }
+    // The line of a quote that holds a node, wrapping loose text in a paragraph.
+    function quoteLine(quote, node) {
+      while (node !== quote && node.parentNode !== quote) node = node.parentNode;
+      if (node === quote) node = quote.childNodes[Math.min(window.getSelection().anchorOffset, quote.childNodes.length - 1)];
+      if (!node) return null;
+      const block = child => child?.matches?.('p,div,h1,h2,h3,h4,h5,h6,ul,ol,pre,table,blockquote,details,hr');
+      if (block(node)) return node;
+      const line = plain('p'), run = [node];
+      if (node.nodeName !== 'BR') {
+        while (run[0].previousSibling && !block(run[0].previousSibling) && run[0].previousSibling.nodeName !== 'BR')
+          run.unshift(run[0].previousSibling);
+        while (run.at(-1).nextSibling && !block(run.at(-1).nextSibling) && run.at(-1).nodeName !== 'BR')
+          run.push(run.at(-1).nextSibling);
+      }
+      node.before(line);
+      run[0].before(line);
+      line.append(...run);
+      return line;
+    }
+    function leaveQuote(quote) {
+      keepSelection(() => {
+        const {anchorNode, focusNode} = window.getSelection();
+        const lines = [quoteLine(quote, anchorNode)];
+        const other = quote.contains(focusNode) ? quoteLine(quote, focusNode) : null;
+        if (other && other !== lines[0]) {
+          const all = [...quote.childNodes], a = all.indexOf(lines[0]), b = all.indexOf(other);
+          lines.splice(0, 1, ...all.slice(Math.min(a, b), Math.max(a, b) + 1));
+        }
+        for (const line of lines.filter(Boolean)) splitOut(line);
+      });
+    }
+    function quoteAt(node) {
+      const element = node?.nodeType === Node.ELEMENT_NODE ? node : node?.parentElement;
+      const quote = element?.closest('blockquote');
+      return quote && visual.contains(quote) ? quote : null;
+    }
+    // Return on an empty line of a quote continues below it, as in a list.
+    function quoteReturn(event) {
+      if (!editable || isComposing || event.isComposing || event.shiftKey || event.altKey || event.ctrlKey || event.metaKey) return false;
+      const selection = window.getSelection(), quote = quoteAt(selection?.anchorNode);
+      if (!quote || !selection.isCollapsed || listItemAt(selection.anchorNode)?.closest('blockquote') === quote ||
+          codeBlockAt(selection.anchorNode) || quote.contains(cellAt(selection.anchorNode))) return false;
+      let node = selection.anchorNode;
+      if (node === quote) node = quote.childNodes[selection.anchorOffset] || quote.lastChild;
+      while (node && node.parentNode !== quote) node = node.parentNode;
+      const loose = node?.nodeName === 'BR' && (!node.previousSibling || node.previousSibling.nodeName === 'BR');
+      if (!node || !loose && (!node.matches?.('p,div') || node.textContent.trim() || node.querySelector(':not(br)'))) return false;
+      event.preventDefault();
+      markBody();
+      editTogether(() => leaveQuote(quote));
+      remember();
+      updateBody();
+      reflect();
+      return true;
+    }
+    // Code that becomes ordinary text loses its code font and keeps its lines.
+    function releaseCode(block) {
+      const selection = window.getSelection();
+      keepSelection(() => {
+        for (const code of block.querySelectorAll('code')) code.replaceWith(...code.childNodes);
+      });
+      const texts = document.createTreeWalker(block, NodeFilter.SHOW_TEXT), nodes = [];
+      let last = null;
+      while (texts.nextNode()) {
+        last = texts.currentNode;
+        if (last.data.includes('\n')) nodes.push(last);
+      }
+      for (const text of nodes) {
+        const at = selection.anchorNode === text ? selection.anchorOffset : -1;
+        const lines = (text === last ? text.data.replace(/\n+$/, '') : text.data).split('\n');
+        const parts = [];
+        let seen = 0, caret = null;
+        for (const [i, value] of lines.entries()) {
+          if (i) parts.push(plain('br'));
+          const node = document.createTextNode(value);
+          parts.push(node);
+          if (at >= seen) caret = [node, Math.min(at - seen, value.length)];
+          seen += value.length + 1;
+        }
+        text.replaceWith(...parts);
+        if (at >= 0 && caret) selection.collapse(...caret);
+      }
+    }
+    // Style the text inside a list item. Browsers wrap the whole list instead,
+    // which splits it and puts a list inside a heading or code block.
+    function styleItem(item, node, value) {
+      keepSelection(() => {
+        let child = node === item ? item.childNodes[window.getSelection().anchorOffset] || item.lastChild : node;
+        while (child && child.parentNode !== item) child = child.parentNode;
+        const styled = /^(P|DIV|H[1-6]|PRE|BLOCKQUOTE)$/, apart = /^(UL|OL|TABLE|HR|DETAILS)$/;
+        const isBlock = n => styled.test(n.nodeName) || apart.test(n.nodeName);
+        const block = value === 'p' ? null : plain(value);
+        if (child && styled.test(child.nodeName)) {
+          const contents = [...child.childNodes];
+          if (block) { child.before(block); block.append(...contents); } else child.before(...contents);
+          child.remove();
+        } else if (block && child && !apart.test(child.nodeName)) {
+          const run = [child];
+          while (run[0].previousSibling && !isBlock(run[0].previousSibling)) run.unshift(run[0].previousSibling);
+          while (run.at(-1).nextSibling && !isBlock(run.at(-1).nextSibling)) run.push(run.at(-1).nextSibling);
+          run[0].before(block);
+          block.append(...run);
+        }
+      });
+      const selection = window.getSelection();
+      if (!item.contains(selection.anchorNode)) selection.collapse(item, 0);
+      else if (selection.anchorNode === item && item.firstElementChild && selection.isCollapsed)
+        selection.collapse(item.firstElementChild.nodeName === 'BR' ? item : item.firstElementChild, 0);
+    }
+    function applyStyle(value) {
+      const selection = window.getSelection(), node = selection?.anchorNode;
+      if (!node || !visual.contains(node)) return;
+      const range = selection.getRangeAt(0), item = listItemAt(node);
+      if (item && checklistBox(item) || [...visual.querySelectorAll('li.lon-task-row')].some(row =>
+          !range.collapsed && range.intersectsNode(row))) {
+        status.textContent = 'Checklist items use body text.';
+        return;
+      }
+      if (item && visual.contains(item) && listItemAt(range.endContainer) === item) {
+        styleItem(item, node, value);
+        return;
+      }
+      const quote = quoteAt(node), pre = codeBlockAt(node);
+      if (quote && !pre && !item && ['p', 'blockquote'].includes(value)) {
+        if (value === 'p') {
+          const line = quote.contains(selection.focusNode) && quoteLine(quote, node);
+          if (line) leaveQuote(quote);
+          if (line?.matches('p,div')) return;
+        } else return;
+      }
+      if (pre && pre.contains(selection.focusNode)) {
+        // The browser would restyle one line and leave it inside the code.
+        if (value === 'pre') return;
+        const block = plain(value);
+        keepSelection(() => { block.append(...pre.childNodes); pre.replaceWith(block); });
+        releaseCode(block);
+        return;
+      }
+      formatLine('formatBlock', value);
     }
     function selectionChanged() {
       if (!note || !editable || !visual.contains(document.activeElement)) return;
@@ -2072,7 +2492,7 @@
       if (editable) {
         restoreSelection();
         markBody();
-        document.execCommand('formatBlock', false, style.value);
+        editTogether(() => applyStyle(style.value));
         remember();
         updateBody();
         reflect();
@@ -2485,6 +2905,7 @@
       if (editable && !isComposing && !e.isComposing && !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey &&
           (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) normalizeTaskCaret(e.key);
       if (e.key === 'Enter' && sectionReturn(e)) return;
+      if (e.key === 'Enter' && e.target === visual && quoteReturn(e)) return;
       if ((e.key === 'ArrowDown' || e.key === 'Enter') && e.target === visual && continueBelowFile(e)) return;
       if (codeReturn(e)) return;
       if ((e.key === 'Backspace' || e.key === 'Delete') && !e.altKey && !e.ctrlKey && !e.metaKey &&
@@ -2657,6 +3078,9 @@
       undo: () => step('undo'),
       redo: () => step('redo'),
       insertAttachment,
+      palettes,
+      selectedFormat,
+      formatSelection,
       restoreSelection() { if (editable && !guarded) restoreSelection(); },
       refreshAttachments() { attachments?.refresh(true); },
       toggleToolbar,

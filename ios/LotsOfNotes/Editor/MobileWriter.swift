@@ -27,11 +27,86 @@ enum WriterKeyboardAction: String {
     case find, focus, escape
 }
 
+/// The styles on the selected text, and the colors the editor offers.
+struct WriterSelectionFormat: Equatable {
+    var bold = false, italic = false, underline = false, strike = false
+    init(_ values: [String: Any]) {
+        bold = values["bold"] as? Bool ?? false
+        italic = values["italic"] as? Bool ?? false
+        underline = values["underline"] as? Bool ?? false
+        strike = values["strike"] as? Bool ?? false
+    }
+}
+
+struct WriterPalettes {
+    struct Swatch { let name: String, value: String }
+    var highlight: [Swatch] = [], ink: [Swatch] = []
+    init() {}
+    init(_ values: Any?) {
+        func swatches(_ key: String) -> [Swatch] {
+            ((values as? [String: Any])?[key] as? [[String]] ?? []).compactMap {
+                $0.count == 2 ? Swatch(name: $0[0], value: $0[1]) : nil
+            }
+        }
+        highlight = swatches("highlight")
+        ink = swatches("ink")
+    }
+}
+
 /// The web content is usually the first responder while writing. Declare
 /// editor commands on its responder chain as well as on the native toolbar.
 private final class WriterKeyboardWebView: WKWebView {
     var performShortcut: ((WriterKeyboardAction) -> Void)?
     var handlesEscape = false
+    /// Set while editable note text is selected.
+    var selectionFormat: WriterSelectionFormat?
+    var palettes = WriterPalettes()
+    var formatSelection: ((_ action: String, _ value: String) -> Void)?
+    static let formatMenu = UIMenu.Identifier("net.lotsofnotes.selection-format")
+
+    override func buildMenu(with builder: UIMenuBuilder) {
+        super.buildMenu(with: builder)
+        guard builder.system == .context, let format = selectionFormat else { return }
+        // The phone's narrow menu shows an icon only for an item without a
+        // title. Icons keep the colors on its first page.
+        let compact = UIDevice.current.userInterfaceIdiom == .phone
+        func icon(_ name: String, _ title: String) -> UIImage? {
+            let image = UIImage(systemName: name)
+            image?.accessibilityLabel = title
+            return image
+        }
+        func style(_ title: String, _ image: String, _ action: String, _ on: Bool) -> UIAction {
+            UIAction(title: compact ? "" : title, image: icon(image, title), state: on ? .on : .off) { [weak self] _ in
+                self?.formatSelection?(action, "")
+            }
+        }
+        func colors(_ title: String, _ image: String, _ action: String, _ swatches: [WriterPalettes.Swatch]) -> UIMenu {
+            UIMenu(title: compact ? "" : title, image: icon(image, title), children: swatches.map { swatch in
+                let color = UIColor(writerHex: swatch.value)
+                let icon = color.map { UIImage(systemName: "circle.fill")?.withTintColor($0, renderingMode: .alwaysOriginal) }
+                    ?? UIImage(systemName: "circle.slash")
+                return UIAction(title: swatch.name, image: icon) { [weak self] _ in
+                    self?.formatSelection?(action, swatch.value)
+                }
+            })
+        }
+        let common = UIMenu(options: .displayInline, children: [
+            style("Bold", "bold", "bold", format.bold),
+            colors("Highlight", "highlighter", "highlight", palettes.highlight),
+            colors("Color", "paintpalette", "ink", palettes.ink)
+        ])
+        let styles = UIMenu(options: .displayInline, children: [
+            style("Italic", "italic", "italic", format.italic),
+            style("Underline", "underline", "underline", format.underline),
+            style("Strikethrough", "strikethrough", "strike", format.strike)
+        ])
+        // The expanded menu lays each group out as a row of icons.
+        if compact { common.preferredElementSize = .small; styles.preferredElementSize = .small }
+        let menu = UIMenu(identifier: Self.formatMenu, options: .displayInline, children: [common, styles])
+        // The system's own Format menu repeats three of these.
+        builder.remove(menu: .textStyle)
+        builder.insertSibling(menu, afterMenu: .standardEdit)
+    }
     // The editor has its own formatting bar with a Hide keyboard button. Leave
     // out the system's second bar so more of the note stays visible.
     override var inputAccessoryView: UIView? { nil }
@@ -154,6 +229,11 @@ final class MobileWriter: NSObject, ObservableObject, WKNavigationDelegate, WKSc
             guard let self, self.permitted else { return }
             self.keyboardActions.send(action)
         }
+        view.formatSelection = { [weak self] action, value in
+            guard let self, self.ready, self.permitted else { return }
+            self.invoke("phoneWriter.format(arg.action, arg.value, arg.generation)",
+                        argument: ["action": action, "value": value, "generation": self.session])
+        }
         view.scrollView.isScrollEnabled = false
         view.scrollView.keyboardDismissMode = .interactive
         view.navigationDelegate = self
@@ -259,6 +339,7 @@ final class MobileWriter: NSObject, ObservableObject, WKNavigationDelegate, WKSc
         retired = loaded.map { Retired(generation: session, note: $0, newest: newestWrite) }
         loaded = note
         session = UUID().uuidString
+        (web as? WriterKeyboardWebView)?.selectionFormat = nil
         newestWrite = 0
         var data: [String: Any] = ["id":note.id,"notebookId":note.notebookID,"title":note.title,"body":note.body,
                                    "markupLanguage":note.markupLanguage,"readOnly":note.readOnly || note.deletedAt > 0,
@@ -288,6 +369,7 @@ final class MobileWriter: NSObject, ObservableObject, WKNavigationDelegate, WKSc
     }
 
     func clear() {
+        (web as? WriterKeyboardWebView)?.selectionFormat = nil
         store?.showAttachments(in: nil, viewer: attachmentViewer)
         matches = []
         session = ""
@@ -353,6 +435,7 @@ final class MobileWriter: NSObject, ObservableObject, WKNavigationDelegate, WKSc
             ready = true
             retries = 0
             needsReload = false
+            (web as? WriterKeyboardWebView)?.palettes = WriterPalettes((body["payload"] as? [String: Any])?["palettes"])
             invoke("phoneWriter.preferences(arg)",argument:preferenceValues)
             update(note: current, settings: preferenceValues as? [String:Any] ?? [:], matches: matches)
             replyHandler(nil,nil)
@@ -391,6 +474,12 @@ final class MobileWriter: NSObject, ObservableObject, WKNavigationDelegate, WKSc
         if name == "external", let address = payload["url"] as? String,
            let url = URL(string: address), let link = LibraryAppLink(url: url) {
             appLinks.send(link.url)
+            replyHandler(nil, nil)
+            return
+        }
+        if name == "selection" {
+            (web as? WriterKeyboardWebView)?.selectionFormat =
+                (payload["format"] as? [String: Any]).map(WriterSelectionFormat.init)
             replyHandler(nil, nil)
             return
         }
@@ -706,6 +795,11 @@ final class MobileWriter: NSObject, ObservableObject, WKNavigationDelegate, WKSc
 }
 
 extension UIColor {
+    /// A palette color such as "#ffe49a". Nil for values that clear a color.
+    convenience init?(writerHex value: String) {
+        guard value.count == 7, value.hasPrefix("#"), let rgb = Int(value.dropFirst(), radix: 16) else { return nil }
+        self.init(rgb: rgb)
+    }
     /// Matches --paper in the editor, so the bars and the note read as one page.
     static func editorPaper(theme: String?) -> UIColor {
         if let theme = theme.flatMap(MobileTheme.named) { return theme.uiColor(.paper) }

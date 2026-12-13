@@ -265,6 +265,36 @@ final class LibraryFlowUITests: XCTestCase {
     }
 
     @MainActor
+    func testSelectionMenuFormatsText() {
+        let app = newLibrary()
+        let compose = app.buttons["library.newNote"]
+        XCTAssertTrue(compose.waitForExistence(timeout: 15))
+        compose.tap()
+        let web = app.webViews.firstMatch
+        let body = web.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Note contents")).firstMatch
+        XCTAssertTrue(body.waitForExistence(timeout: 12))
+        body.tap()
+        body.typeText("Selected words")
+        let word = body.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 35, dy: 14))
+        // The menu is native, so its items are outside the web view.
+        func item(_ label: String) -> XCUIElement {
+            app.descendants(matching: .any).matching(NSPredicate(format: "label == %@ AND elementType IN %@", label,
+                [XCUIElement.ElementType.menuItem.rawValue, XCUIElement.ElementType.button.rawValue])).firstMatch
+        }
+        func reveal(_ label: String) {
+            let next = app.buttons["Show more items"].exists ? app.buttons["Show more items"] : app.buttons["Forward"]
+            for _ in 0..<3 where !item(label).isHittable && next.exists { next.tap() }
+            XCTAssertTrue(item(label).waitForExistence(timeout: 5), app.debugDescription)
+        }
+        word.doubleTap()
+        reveal("Highlight")
+        item("Highlight").tap()
+        XCTAssertTrue(item("Yellow").waitForExistence(timeout: 5))
+        item("Yellow").tap()
+        XCTAssertTrue(item("Yellow").waitForNonExistence(timeout: 5))
+    }
+
+    @MainActor
     func testDeleteAndRestoreNotebook() {
         let app = newLibrary()
         let options = app.buttons["library.listOptions"]

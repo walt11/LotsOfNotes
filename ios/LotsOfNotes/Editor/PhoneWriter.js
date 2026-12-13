@@ -229,6 +229,16 @@
         page.scrollTop=position.top;
     }
     document.addEventListener('selectionchange',rememberPosition);
+    // The system's selection menu is built natively. Tell it which styles are
+    // already on, never the selected text.
+    let selectionState='null';
+    function reportSelection() {
+        const format=noteID ? editor.selectedFormat() : null, state=JSON.stringify(format);
+        if (state===selectionState) return;
+        selectionState=state;
+        send('selection',{format}).catch(()=>{});
+    }
+    document.addEventListener('selectionchange',reportSelection);
     page.addEventListener('scroll',rememberPosition,{passive:true});
     window.phoneWriter = {
         keyboardDidSettle: fitKeyboard,
@@ -236,6 +246,7 @@
             cancelReveal();
             cancelAnimationFrame(positionFrame); positionFrame=0;
             resetWrites();
+            selectionState='null';
             trackPosition=note.trackPosition===true;
             generation=note.generation;noteID=note.id;
             editor.open(note,{readOnly:note.readOnly,readOnlyLabel:note.readOnlyLabel,readOnlyReason:note.readOnlyReason});
@@ -248,6 +259,11 @@
             if(note.anchor) requestAnimationFrame(()=>{
                 if (generation===note.generation) window.LotsEditor.revealHeading(article.querySelector('[data-lon-anchor="'+CSS.escape(note.anchor)+'"]'));
             });
+        },
+        format(action, value, expected) {
+            if (!noteID || generation!==expected) return;
+            editor.formatSelection(action,value);
+            reportSelection();
         },
         showMatches(words, expected) {
             if (noteID && generation===expected) editor.showMatches(words);
@@ -332,5 +348,5 @@
             return target.innerHTML;}
     };
     // Paste, links and external images are sanitized by the shared rich editor.
-    send('ready').catch(()=>{});
+    send('ready',{palettes:editor.palettes}).catch(()=>{});
 })();

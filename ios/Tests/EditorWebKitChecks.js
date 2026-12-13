@@ -26,7 +26,7 @@ function run() {
         'app/markdown.js','tests/section-markdown-browser.js','app/popovers.js','app/inspector.js','app/formula.js','app/attachments.js','app/table-editor.js',
         'app/vendor/highlight.min.js','app/code-syntax.js','app/editor.js',
         'ios/LotsOfNotes/Editor/PhoneWriter.js','tests/attachment-tail-browser.js','tests/code-block-browser.js','tests/text-color-browser.js','tests/editor-protection-browser.js',
-        'tests/editor-undo-browser.js','tests/visual-writer-browser.js'];
+        'tests/editor-undo-browser.js','tests/list-caret-browser.js','tests/selection-format-browser.js','tests/visual-writer-browser.js'];
     for (const file of files) {
         const source = $.NSString.stringWithContentsOfFileEncodingError(file,$.NSUTF8StringEncoding,null);
         if (!source) throw Error('File unavailable: '+file);
@@ -328,6 +328,8 @@ function run() {
         phoneWriter.clear();
         // Detached fixture editors use their own public synthetic notes.
         window.LotsPrivacy={canAccessNote:()=>true};
+        await runListCaretRegression();
+        await runSelectionFormatRegression();
         await runVisualWriterRegression();
         await runTextColorRegression(true);
         await runTextColorRegression(false);
