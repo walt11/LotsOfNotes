@@ -47,6 +47,14 @@ struct LibraryBatchView: View {
                 }
               }
               if !ordered.isEmpty {
+                Section("Combined text preview") {
+                  DisclosureGroup("Preview before merging") {
+                    ForEach(selected) { row in
+                      Text(name(row)).bold()
+                      Text(MobileNoteText.plain(row.body,markup:row.markupLanguage))
+                    }
+                  }
+                }
                 Section("Merge order") {
                   ForEach(selected) { note in
                     HStack {

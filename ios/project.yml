@@ -12,7 +12,7 @@ settings:
     IPHONEOS_DEPLOYMENT_TARGET: "17.0"
     TARGETED_DEVICE_FAMILY: "1,2"
     MARKETING_VERSION: "1.1"
-    CURRENT_PROJECT_VERSION: "18"
+    CURRENT_PROJECT_VERSION: "29"
     CODE_SIGN_STYLE: Automatic
     ENABLE_USER_SCRIPT_SANDBOXING: YES
     SUPPORTS_MACCATALYST: NO
@@ -24,6 +24,8 @@ targets:
       - path: LotsOfNotes
       - path: ../app/covers
         type: folder
+        buildPhase: resources
+      - path: ../app/privacy-policy.txt
         buildPhase: resources
       - path: ../app/portable-format.js
         buildPhase: resources
@@ -42,6 +44,8 @@ targets:
       - path: ../app/table-editor.js
         buildPhase: resources
       - path: ../app/table-editor.css
+        buildPhase: resources
+      - path: ../app/xps.js
         buildPhase: resources
       - path: ../app/attachments.js
         buildPhase: resources

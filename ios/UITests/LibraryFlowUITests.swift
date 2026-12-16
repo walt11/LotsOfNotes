@@ -2,13 +2,193 @@ import XCTest
 import GameController
 
 final class LibraryFlowUITests: XCTestCase {
-    @MainActor private func newLibrary() -> XCUIApplication {
+    @MainActor private func newLibrary(arguments: [String] = []) -> XCUIApplication {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchEnvironment["LOTS_UI_TEST_LIBRARY"] = UUID().uuidString
         app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        app.launchArguments += arguments
         app.launch()
         return app
+    }
+
+    // XCTest can finish dispatching keys before WebKit commits their text.
+    // Require the complete value before the next tap can take keyboard focus.
+    // Never retype missing characters or alter the checks after reopening.
+    @MainActor private func typeTitle(_ expected: String, into title: XCUIElement,
+                                     file: StaticString = #filePath, line: UInt = #line) {
+        title.typeText(expected)
+        let committed = XCTNSPredicateExpectation(predicate: NSPredicate(format:"value == %@",expected), object:title)
+        XCTAssertEqual(XCTWaiter.wait(for:[committed],timeout:8), .completed,
+                       "Incomplete title before leaving the editor. Expected \(expected), got \(title.value as? String ?? "<missing>").",
+                       file:file,line:line)
+    }
+
+    @MainActor func testSidebarOrganizer() throws {
+        let app = newLibrary(arguments: ["-workspaceTheme", "studio", "-notebookTree", "Premium Library"])
+        let options = app.buttons["library.listOptions"]
+        XCTAssertTrue(options.waitForExistence(timeout: 12))
+        options.tap()
+        app.buttons["New notebook"].tap()
+        let field = app.textFields["Notebook name"]
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        field.tap()
+        field.typeText("Fieldwork")
+        app.buttons["Save"].tap()
+        XCTAssertTrue(waitForNotebook("Fieldwork", in: app))
+        navigateBack(app)
+        let book = app.buttons.matching(NSPredicate(format:
+            "identifier BEGINSWITH %@ AND label CONTAINS %@", "library.book.", "Fieldwork")).firstMatch
+        XCTAssertTrue(book.waitForExistence(timeout:10))
+        for scope in ["all", "quick", "shelf"] {
+            let link = app.buttons["library.scope." + scope]
+            XCTAssertTrue(link.exists)
+            XCTAssertEqual(link.frame.height, book.frame.height, accuracy: 1, scope)
+        }
+        let actions = app.buttons["library.actions"]
+        XCTAssertTrue(actions.waitForExistence(timeout:10))
+        XCTAssertFalse(app.buttons["Organize sidebar"].exists)
+        XCTAssertFalse(app.buttons["Manage tags"].exists)
+        func libraryAction(_ name: String) {
+            actions.tap()
+            let item = app.buttons[name].firstMatch
+            XCTAssertTrue(item.waitForExistence(timeout:5))
+            item.tap()
+        }
+        // The selection has a five-point inset. Sample the gutter outside it,
+        // where the notebook, shortcut and scope should all show the desk.
+        let screen = XCUIScreen.main.screenshot().image
+        let bitmap = try XCTUnwrap(screen.cgImage)
+        let scale = CGFloat(bitmap.width) / app.frame.width
+        func gutter(_ row: XCUIElement) throws -> Data {
+            let rect = CGRect(x: floor(2 * scale), y: floor(row.frame.midY * scale), width: 1, height: 1)
+            let pixel = try XCTUnwrap(bitmap.cropping(to: rect))
+            return try XCTUnwrap(UIImage(cgImage: pixel).pngData())
+        }
+        let scope = app.buttons["library.scope.all"]
+        XCTAssertTrue(scope.exists)
+        XCTAssertEqual(try gutter(book), try gutter(scope))
+        XCTAssertEqual(try gutter(app.buttons["library.scope.quick"]), try gutter(scope))
+        libraryAction("Manage tags")
+        XCTAssertTrue(app.textFields["New tag"].waitForExistence(timeout:10))
+        app.buttons["Cancel"].firstMatch.tap()
+        libraryAction("Organize sidebar")
+        let hide = app.buttons["Hide"].firstMatch
+        XCTAssertTrue(hide.waitForExistence(timeout:10))
+        hide.tap()
+        let show = app.buttons["Show"].firstMatch
+        XCTAssertTrue(show.waitForExistence(timeout:10))
+        app.buttons["Done"].firstMatch.tap()
+        XCTAssertTrue(actions.waitForExistence(timeout:10))
+        XCTAssertTrue(book.waitForNonExistence(timeout:10))
+        libraryAction("Organize sidebar")
+        XCTAssertTrue(show.waitForExistence(timeout:10))
+        show.tap()
+        XCTAssertTrue(show.waitForNonExistence(timeout:10))
+        app.buttons["Done"].firstMatch.tap()
+        XCTAssertTrue(actions.waitForExistence(timeout:10))
+        XCTAssertTrue(book.waitForExistence(timeout:10))
+    }
+
+    @MainActor func testNestedNotebookList() {
+        let app = newLibrary(arguments: ["-notebookTree", "Premium Library"])
+        func create(_ name: String, nested: Bool) {
+            let menu = app.buttons["library.listOptions"]
+            XCTAssertTrue(menu.waitForExistence(timeout:20))
+            menu.tap()
+            if nested {
+                app.buttons["Notebook actions"].tap()
+                app.buttons["Organize"].tap()
+            }
+            app.buttons[nested ? "New subnotebook" : "New notebook"].tap()
+            let field = app.textFields["Notebook name"]
+            XCTAssertTrue(field.waitForExistence(timeout:8))
+            field.tap()
+            typeTitle(name, into:field)
+            field.typeText("\n")
+            XCTAssertTrue(field.waitForNonExistence(timeout:15))
+            XCTAssertTrue(waitForNotebook(name,in:app))
+        }
+        create("Fieldwork",nested:false)
+        create("Equipment",nested:true)
+        create("Lenses",nested:true)
+        navigateBack(app)
+        let root = app.buttons.matching(NSPredicate(format:
+            "identifier BEGINSWITH %@ AND label CONTAINS %@", "library.book.", ", Fieldwork,")).firstMatch
+        XCTAssertTrue(root.waitForExistence(timeout:8))
+        let closeRoot = app.buttons["Collapse Fieldwork"]
+        let openRoot = app.buttons["Expand Fieldwork"]
+        let openChild = app.buttons["Expand Equipment"]
+        XCTAssertTrue(closeRoot.waitForExistence(timeout:8))
+        closeRoot.tap()
+        XCTAssertTrue(openRoot.waitForExistence(timeout:8))
+        openRoot.tap()
+        XCTAssertTrue(openChild.waitForExistence(timeout:8))
+        XCTAssertFalse(app.buttons["Collapse Equipment"].exists)
+        // Keep the same test profile and verify a mixed tree after relaunch.
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(app.buttons["library.newNote"].waitForExistence(timeout:20))
+        navigateBack(app)
+        XCTAssertTrue(closeRoot.waitForExistence(timeout:8))
+        XCTAssertTrue(openChild.waitForExistence(timeout:8))
+        XCTAssertFalse(app.buttons["Collapse Equipment"].exists)
+        root.tap()
+        let children = app.buttons.matching(NSPredicate(format:"identifier BEGINSWITH %@", "library.subnotebook."))
+        let child = children.firstMatch
+        XCTAssertTrue(child.waitForExistence(timeout:8))
+        XCTAssertEqual(children.count,1)
+        XCTAssertEqual(child.label,"Equipment")
+        let header = app.buttons["library.subnotebooks"]
+        XCTAssertFalse(header.exists)
+        app.buttons["library.listOptions"].tap()
+        app.buttons["Hide subnotebooks"].tap()
+        XCTAssertTrue(child.waitForNonExistence(timeout:5))
+        app.buttons["library.listOptions"].tap()
+        app.buttons["Show subnotebooks"].tap()
+        XCTAssertTrue(child.waitForExistence(timeout:5))
+        child.tap()
+        XCTAssertTrue(waitForNotebook("Equipment",in:app))
+        XCTAssertEqual(child.label,"Lenses")
+        child.tap()
+        XCTAssertTrue(waitForNotebook("Lenses",in:app))
+        XCTAssertFalse(header.exists)
+        navigateBack(app)
+        XCTAssertTrue(waitForNotebook("Equipment",in:app))
+        XCTAssertEqual(child.label,"Lenses")
+        navigateBack(app)
+        XCTAssertTrue(waitForNotebook("Fieldwork",in:app))
+        XCTAssertEqual(child.label,"Equipment")
+        navigateBack(app)
+        XCTAssertTrue(root.waitForExistence(timeout:8))
+        XCTAssertFalse(root.isSelected, "The last notebook remained selected after returning to the tree")
+        XCTAssertTrue(closeRoot.exists)
+    }
+
+    @MainActor func testWorkspaceThemes() {
+        let app = newLibrary()
+        XCTAssertTrue(app.buttons["library.newNote"].waitForExistence(timeout:20))
+        navigateBack(app)
+        let settings = app.buttons["Settings"].firstMatch
+        XCTAssertTrue(settings.waitForExistence(timeout:10))
+        settings.tap()
+        checkAppearancePicker(app, "settings.theme", ["Journal","Studio","Terminal","Editorial","Blueprint","Classic"])
+        checkAppearancePicker(app, "settings.tree", ["Minimalist","Premium Library","Structured Explorer","Native Apple","Color-coded","Classic"])
+    }
+
+    @MainActor private func checkAppearancePicker(_ app: XCUIApplication, _ key: String, _ names: [String]) {
+        let picker = app.buttons[key].firstMatch
+        XCTAssertTrue(picker.waitForExistence(timeout:10))
+        if !picker.isHittable { app.swipeUp() }
+        for name in names {
+            picker.tap()
+            let choice = app.buttons[name].firstMatch
+            XCTAssertTrue(choice.waitForExistence(timeout:5))
+            choice.tap()
+            let changed = NSPredicate(format:"value CONTAINS %@ OR label CONTAINS %@",name,name)
+            let applied = XCTNSPredicateExpectation(predicate:changed,object:picker)
+            XCTAssertEqual(XCTWaiter.wait(for:[applied],timeout:12),.completed, picker.debugDescription)
+        }
     }
 
     @MainActor private func navigateBack(_ app: XCUIApplication) {
@@ -68,7 +248,7 @@ final class LibraryFlowUITests: XCTestCase {
         for label in ["Find", "Note information"] {
             XCTAssertTrue(app.navigationBars.buttons[label].isHittable, label)
         }
-        title.typeText("Linked field note")
+        typeTitle("Linked field note", into: title)
         app.buttons["library.noteActions"].tap()
         XCTAssertTrue(app.buttons["Focus mode"].exists)
         XCTAssertTrue(app.buttons["Export"].exists)
@@ -107,7 +287,7 @@ final class LibraryFlowUITests: XCTestCase {
         let body = content.matching(NSPredicate(format: "label == %@", "Note contents")).firstMatch
         XCTAssertTrue(title.waitForExistence(timeout: 15))
         title.tap()
-        title.typeText("Field journal")
+        typeTitle("Field journal", into: title)
         XCTAssertTrue(body.waitForExistence(timeout: 5))
         body.tap()
         body.typeText("The tide was low.")
@@ -161,6 +341,83 @@ final class LibraryFlowUITests: XCTestCase {
         XCTAssertTrue(text.contains("Keep this paragraph"), text)
     }
 
+    @MainActor func testUndoPersonalNoteTrash() {
+        let app = newLibrary(arguments:["-testPhotoAttachment"])
+        let row = app.buttons.matching(NSPredicate(format:
+            "identifier BEGINSWITH %@ AND label CONTAINS %@", "library.note.", "Page controls")).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout:25))
+        let identifier = row.identifier
+        row.swipeLeft()
+        let trash = app.buttons["Trash"].firstMatch
+        XCTAssertTrue(trash.waitForExistence(timeout:6))
+        trash.tap()
+        app.buttons["Move to Trash"].tap()
+        let undo = app.buttons["Undo"].firstMatch
+        XCTAssertTrue(undo.waitForExistence(timeout:6))
+        XCTAssertFalse(row.exists)
+        undo.tap()
+        XCTAssertTrue(app.buttons[identifier].waitForExistence(timeout:8))
+    }
+
+    @MainActor func testPhotoMenuKeepsKeyboardClosed() {
+        let app = newLibrary(arguments: ["-testPhotoAttachment"])
+        let note = app.buttons.matching(NSPredicate(format:
+            "identifier BEGINSWITH %@ AND label CONTAINS %@", "library.note.", "Page controls")).firstMatch
+        XCTAssertTrue(note.waitForExistence(timeout: 15))
+        note.tap()
+        let web = app.webViews.firstMatch
+        let photo = web.buttons.matching(NSPredicate(format: "label CONTAINS %@", "show image actions")).firstMatch
+        XCTAssertTrue(photo.waitForExistence(timeout: 20))
+        let keyboard = app.keyboards.firstMatch
+        photo.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        let more = web.buttons["Attachment actions"]
+        XCTAssertTrue(more.waitForExistence(timeout: 5))
+        XCTAssertFalse(keyboard.exists)
+        more.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        let remove = web.buttons["Delete attachment…"]
+        XCTAssertTrue(remove.waitForExistence(timeout: 5))
+        XCTAssertFalse(keyboard.exists)
+        remove.tap()
+        let cancel = web.buttons["Cancel"]
+        XCTAssertTrue(cancel.waitForExistence(timeout: 5))
+        cancel.tap()
+        XCTAssertTrue(photo.exists)
+        XCTAssertFalse(keyboard.exists)
+    }
+
+    @MainActor func testAttachmentPagingKeepsKeyboardClosed() {
+        let app = newLibrary(arguments: ["-testPagedAttachment"])
+        let note = app.buttons.matching(NSPredicate(format:
+            "identifier BEGINSWITH %@ AND label CONTAINS %@", "library.note.", "Page controls")).firstMatch
+        XCTAssertTrue(note.waitForExistence(timeout: 15))
+        note.tap()
+        let web = app.webViews.firstMatch
+        let next = web.buttons["Next XPS page"]
+        let previous = web.buttons["Previous XPS page"]
+        let keyboard = app.keyboards.firstMatch
+        XCTAssertTrue(next.waitForExistence(timeout: 15))
+        XCTAssertFalse(keyboard.exists)
+        let preview = web.images.matching(NSPredicate(format: "label CONTAINS %@", "Slides.xps")).firstMatch
+        XCTAssertTrue(preview.waitForExistence(timeout: 5))
+        preview.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        XCTAssertFalse(keyboard.exists, "Tapping the preview started a text edit")
+        XCTAssertFalse(web.buttons["File row"].exists, "Tap triggered a long press")
+        let metadata = web.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "XPS ·")).firstMatch
+        XCTAssertTrue(metadata.waitForExistence(timeout: 5))
+        metadata.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        XCTAssertFalse(web.buttons["File row"].exists, "Metadata tap opened the attachment menu")
+        XCTAssertFalse(keyboard.exists, "Tapping attachment metadata started a text edit")
+        for (arrow, other) in [(next,previous), (previous,next), (next,previous)] {
+            XCTAssertTrue(arrow.isEnabled && arrow.isHittable)
+            arrow.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+            XCTAssertTrue(other.wait(for: \.isEnabled, toEqual: true, timeout: 8))
+            XCTAssertFalse(keyboard.exists, "Paging started a text edit")
+        }
+        let title = web.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Note title")).firstMatch
+        title.tap()
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
+    }
+
     @MainActor
     func testTappingLastLineRevealsCaretAboveKeyboard() throws {
         let app = newLibrary()
@@ -179,7 +436,7 @@ final class LibraryFlowUITests: XCTestCase {
         title.tap()
         try XCTSkipUnless(keyboard.waitForExistence(timeout: 4) && keyboard.frame.width >= web.frame.width * 0.8,
                           "This test requires the docked software keyboard.")
-        title.typeText("Keyboard viewport")
+        typeTitle("Keyboard viewport", into: title)
         body.tap()
         body.typeText(String(repeating: "A\n", count: lineCount))
         // Use one checkbox as a stable, independently measurable landmark on
@@ -237,13 +494,16 @@ final class LibraryFlowUITests: XCTestCase {
         body.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 35, dy: 14)).doubleTap()
         // WebKit can expose aria-haspopup controls as popup buttons.
         let more = web.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "More formatting")).firstMatch
-        if !more.isHittable {
+        XCTAssertTrue(more.waitForExistence(timeout: 5) && more.isHittable, "More must be visible before scrolling")
+        // More stays pinned while the secondary formatting tools scroll underneath it.
+        let ink = web.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Text color")).firstMatch
+        if !ink.isHittable {
             let checklist = web.buttons["Checklist"]
             XCTAssertTrue(checklist.waitForExistence(timeout: 5))
             let left = app.coordinate(withNormalizedOffset: .zero)
                 .withOffset(CGVector(dx: web.frame.minX + 20, dy: checklist.frame.midY))
-            let right = left.withOffset(CGVector(dx: web.frame.width - 50, dy: 0))
-            for _ in 0..<2 where !more.isHittable {
+            let right = left.withOffset(CGVector(dx: web.frame.width - 82, dy: 0))
+            for _ in 0..<3 where !ink.isHittable {
                 right.press(forDuration: 0.05, thenDragTo: left)
             }
         }
@@ -327,7 +587,7 @@ final class LibraryFlowUITests: XCTestCase {
         let title = app.webViews.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Note title")).firstMatch
         XCTAssertTrue(title.waitForExistence(timeout: 15))
         title.tap()
-        title.typeText("Site sample")
+        typeTitle("Site sample", into: title)
         showList(app)
         let row = app.buttons.matching(NSPredicate(
             format: "identifier BEGINSWITH %@ AND label CONTAINS %@", "library.note.", "Site sample"
@@ -362,10 +622,24 @@ final class LibraryFlowUITests: XCTestCase {
         let boxes = content.matching(NSPredicate(format: "label == %@", "Checklist item"))
         XCTAssertTrue(title.waitForExistence(timeout: 15))
         title.tap()
-        title.typeText("Packing list")
+        // A cold simulator can expose the textarea well before its keyboard accepts input.
+        if GCKeyboard.coalesced == nil {
+            let keyboard = app.keyboards.firstMatch
+            XCTAssertTrue(keyboard.waitForExistence(timeout: 20))
+            XCTAssertTrue(keyboard.keys.firstMatch.waitForExistence(timeout: 10))
+        }
+        typeTitle("Packing list", into: title)
         body.tap()
         app.webViews.buttons["Checklist"].tap()
-        app.typeText("Passport")
+        func enterLine(_ text:String) {
+            app.typeText(text)
+            let committed = expectation(for:NSPredicate(value:true), evaluatedWith:body) {
+                if (body.value as? String ?? "").contains(text) { return true }
+                return body.descendants(matching:.staticText).matching(NSPredicate(format:"label CONTAINS %@", text)).firstMatch.exists
+            }
+            wait(for:[committed],timeout:10)
+        }
+        enterLine("Passport")
         let keyboardReturn = app.keyboards.descendants(matching: .any)
             .matching(NSPredicate(format: "label ==[c] %@ OR identifier ==[c] %@", "return", "return")).firstMatch
         func pressReturn() {
@@ -373,12 +647,12 @@ final class LibraryFlowUITests: XCTestCase {
             else { app.typeText("\n") }
         }
         pressReturn()
-        app.typeText("Charger")
+        enterLine("Charger")
         pressReturn()
         XCTAssertEqual(boxes.count, 3)
         app.typeText(XCUIKeyboardKey.delete.rawValue)
         XCTAssertEqual(boxes.count, 2)
-        app.typeText("Ready to leave.")
+        enterLine("Ready to leave.")
         showList(app)
         let row = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label CONTAINS %@",
                                                    "library.note.", "Packing list")).firstMatch
@@ -395,7 +669,13 @@ final class LibraryFlowUITests: XCTestCase {
         XCTAssertEqual(boxes.count, 2, app.webViews.debugDescription)
         let firstBox = boxes.element(boundBy: 0)
         let initialValue = String(describing: try XCTUnwrap(firstBox.value))
-        firstBox.tap()
+        firstBox.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        let changed = expectation(for:NSPredicate(value:true), evaluatedWith:firstBox) {
+            guard let value = firstBox.value else { return false }
+            return String(describing:value) != initialValue
+        }
+        wait(for:[changed],timeout:6)
+        XCTAssertFalse(app.keyboards.firstMatch.exists)
         let checkedValue = String(describing: try XCTUnwrap(firstBox.value))
         XCTAssertNotEqual(initialValue, checkedValue)
         showList(app)

@@ -7,9 +7,13 @@
 
   const ID = /^[a-f0-9]{32}$/i;
   const attachmentModes = new Set(['text', 'thumbnail', 'small', 'medium', 'large']);
+  const attachmentStyles = new Set(['row','compact','full','preview']);
   function copyAttachmentMode(source, target, reference) {
+    if (!/^:\/[0-9a-f]{32}$/i.test(reference)) return;
+    const style = source.dataset?.lonAttachmentStyle;
+    if (attachmentStyles.has(style)) target.dataset.lonAttachmentStyle = style;
     const mode = source.dataset?.lonAttachmentMode;
-    if (/^:\/[0-9a-f]{32}$/i.test(reference) && attachmentModes.has(mode))
+    if (attachmentModes.has(mode))
       target.dataset.lonAttachmentMode = mode;
   }
   const TAGS = new Set(('p div br span strong em u s sub sup h1 h2 h3 h4 h5 h6 ' +
@@ -47,6 +51,7 @@
   const libraryLink = /^lotsofnotes:\/\/(?:note|notebook)\/[0-9a-f]{32}$/i;
   function safeTarget(value, image = false) {
     value = String(value || '').trim();
+    if (!image && /^lotsofnotes:\/\/local\/[a-f0-9]{32}$/.test(value)) return value;
     if (!image && libraryLink.test(value)) return value.toLowerCase();
     const heading = !image && /^:\/([0-9a-f]{32})#([\w.-]{1,130})$/i.exec(value);
     if (heading) return ':/' + heading[1].toLowerCase() + '#' + heading[2];
@@ -317,6 +322,7 @@
       const out = TAGS.has(name) ? owner.createElement(name) : newFragment();
       if (out.nodeType === Node.ELEMENT_NODE) {
         copyStyles(node, out);
+        if (name==='hr' && node.hasAttribute('data-page-break')) out.setAttribute('data-page-break','true');
         if (['ltr', 'rtl', 'auto'].includes(node.getAttribute('dir')))
           out.dir = node.getAttribute('dir');
         if (/^[a-z0-9-]{1,30}$/i.test(node.getAttribute('lang') || ''))
@@ -526,6 +532,7 @@
       icon.append(outline); button.append(icon);
     };
     const paths = {
+      highlight:'M5 14 16 3l5 5-11 11-5-5ZM8 11l5 5M6 15l-4 5h5l2-2',
       bullets:'M9 6h12M9 12h12M9 18h12M3 6h1M3 12h1M3 18h1',
       numbers:'M10 6h11M10 12h11M10 18h11M3 5l2-1v5M2.5 15c0-3 4-3 4-.8 0 1.6-3 3.1-4 4.8h4',
       checklist:'M6 3h12q3 0 3 3v12q0 3-3 3H6q-3 0-3-3V6q0-3 3-3ZM7 12l3.5 3.5L17 9',
@@ -574,7 +581,7 @@
     addTool('bold','Bold (⌘B)','secondary','B');
     addTool('italic','Italic (⌘I)','secondary','I');
     addTool('underline','Underline (⌘U)','secondary','U');
-    const highlightButton = addTool('highlight','Highlight color','secondary','A');
+    const highlightButton = addTool('highlight','Highlight color','secondary');
     const inkButton = addTool('ink','Text color','secondary','A');
     addTool('table','Insert table','secondary');
     addTool('link','Insert link (⌘K)','secondary');
@@ -607,7 +614,17 @@
           .filter(([id]) => id !== 'plaintext')];
       for (const [id, label] of options) codeLanguage.append(new Option(label, id));
     }
-    codeLanguage.onpointerdown = remember;
+    function showDetectedLanguage(pre) {
+      const id = syntax?.detected(pre);
+      const name = id && window.LotsCodeSyntax.languages.find(([key])=>key===id)?.[1];
+      const label = name && !window.LotsCodeSyntax.language(pre) ? 'Auto · '+name : 'Auto';
+      if (codeLanguage.options[0].textContent !== label) codeLanguage.options[0].textContent = label;
+    }
+    codeLanguage.onpointerdown = () => {
+      remember();
+      const pre = codeBlockAt(savedRange?.startContainer);
+      if (pre && syntax) showDetectedLanguage(pre);
+    };
     codeLanguage.onchange = () => {
       const pre = codeBlockAt(savedRange?.startContainer);
       if (!editable || !pre || codeBlockAt(savedRange.endContainer) !== pre) return;
@@ -644,6 +661,14 @@
       visual.focus({preventScroll:true});
       insertCodeBreak(pre, true);
     };
+    const ungroup = tool('ungroup', 'Remove block', 'Remove block', 'lon-ungroup');
+    ungroup.hidden = true;
+    ungroup.onpointerdown = e => {
+      if (e.button !== 0) return;
+      remember();
+      e.preventDefault();
+    };
+    ungroup.onclick = () => removeGroup();
     status.setAttribute('role', 'status');
     const formatToggle = tool('toolbar', 'Show formatting toolbar (⇧⌘A)', 'Aa', 'lon-aa');
     const notebookSlot = plain('span', 'lon-foot-notebook');
@@ -654,8 +679,8 @@
     info.title = 'Note information';
     notebookSlot.hidden = capabilities.notebook === false;
     info.hidden = capabilities.info === false;
-    if (callbacks.compactToolbar) footer.append(codeLanguage, leaveCode, status);
-    else footer.append(notebookSlot, codeLanguage, leaveCode, status, count, formatToggle, info);
+    if (callbacks.compactToolbar) footer.append(codeLanguage, leaveCode, ungroup, status);
+    else footer.append(notebookSlot, codeLanguage, leaveCode, ungroup, status, count, formatToggle, info);
     const toolbarKey = 'lots-format-toolbar.' + (window.lotsDraftNamespace || 'primary');
     let toolbarOpen = true;
     try {
@@ -716,12 +741,44 @@
     const attachments = attachmentInfo && previewAttachment && window.LotsAttachments?.mount(visual, {
       getNote: () => note, canEdit: () => editable && !guarded, attachmentInfo, previewAttachment,
       downloadAttachment: callbacks.downloadAttachment || window.notesAPI?.downloadAttachment,
+      setStyle(chip, style, size) {
+        if (!editable || guarded || !visual.contains(chip) || (style && !attachmentStyles.has(style))) return;
+        markBody();
+        if (style) chip.dataset.lonAttachmentStyle = style;
+        else delete chip.dataset.lonAttachmentStyle;
+        if (attachmentModes.has(size)) chip.dataset.lonAttachmentMode = size;
+        updateBody();
+      },
       setMode(chip, mode) {
         if (!editable || guarded || !visual.contains(chip)) return;
         if (mode === 'original') delete chip.dataset.lonAttachmentMode;
         else if (attachmentModes.has(mode)) chip.dataset.lonAttachmentMode = mode;
         else return;
         updateBody();
+      },
+      moveAttachment(chip, range) {
+        if (!editable || guarded || isComposing || !visual.contains(chip) ||
+            !visual.contains(range.startContainer) || chip.contains(range.startContainer)) return;
+        markBody();
+        chip.remove();
+        range.insertNode(chip);
+        range.setStartAfter(chip);
+        range.collapse(true);
+        const selection = window.getSelection();
+        selection.removeAllRanges();
+        selection.addRange(range);
+        remember();
+        updateBody();
+        attachments.refresh();
+        reflect();
+      },
+      removeAttachment(chip) {
+        if (!editable || guarded || isComposing || !visual.contains(chip)) return;
+        markBody();
+        chip.remove();
+        updateBody();
+        attachments.refresh();
+        reflect();
       },
       onBuild: updateWritingTail,
       onOpen: (id, noteId) => callbacks.onOpenResource?.(id, noteId),
@@ -932,12 +989,109 @@
       const n = inspector.wordCount(inspector.paragraphsOf(visual));
       count.textContent = n + ' ' + (n === 1 ? 'word' : 'words');
     }
+    const editGate = plain('button','lon-edit-gate','Edit');
+    editGate.type = 'button';
+    editGate.hidden = true;
+    heading.append(editGate);
+    let reading = false, centered = false;
+    function preference(key,value) {
+      if (callbacks.preference) callbacks.preference(key,value);
+      else try { localStorage.setItem('lon.'+key,String(value)); } catch {}
+    }
+    function setting(value,key) {
+      if (typeof value[key] === 'boolean') return value[key];
+      try { return localStorage.getItem('lon.'+key)==='true'; } catch { return false; }
+    }
+    editGate.onclick = () => {
+      if (guarded || !loaded) return;
+      reading = false;
+      enable(true);
+      visual.focus();
+    };
+    function centerLine() {
+      if (!centered || !editable || !savedRange?.collapsed || !visual.contains(savedRange.endContainer)) return;
+      const rect = savedRange.getBoundingClientRect();
+      if (rect.height) scroll.scrollTop += rect.top + rect.height/2 - scroll.getBoundingClientRect().top - scroll.clientHeight/2;
+    }
+    const slashCommands = [
+      ['table','Table'],['datetime','Date and time'],['attach','Attach file'],['link','Web link'],
+      ['internal-link','Link to note'],['formula','Formula'],['code','Code block'],['section','Collapsible section'],
+      ['divider','Divider'],['page-break','Page break'],['rtl','Right to left'],['ltr','Left to right'],
+      ['heading-link','Copy heading link'],['typewriter','Typewriter mode'],['read-first','Read first']
+    ];
+    let completionEpoch = 0;
+    async function completeInline() {
+      const epoch = ++completionEpoch;
+      if (dialog?.dataset.kind==='completion') closeDialog();
+      if (!editable || isComposing || dialog) return;
+      const selection = getSelection();
+      if (!selection?.isCollapsed || !selection.rangeCount) return;
+      const range = selection.getRangeAt(0).cloneRange(), node = range.startContainer;
+      if (node.nodeType!==3 || !visual.contains(node) || node.parentElement.closest('a,code,pre,[contenteditable=false]')) return;
+      const match = /(?:^|\s)(\/|#|\[\[)([^\n\[\]#\/]{0,65})$/.exec(node.data.slice(0,range.startOffset));
+      if (!match) return;
+      const [,prefix,text] = match, term = text.trim().toLocaleLowerCase();
+      if (prefix==='#' && /\s/.test(text)) return;
+      const id = note.id;
+      range.setStart(node,range.startOffset-prefix.length-text.length);
+      let choices;
+      if (prefix==='/') choices = slashCommands.filter(([action])=>allowed(action)).map(([action,title])=>({action,title}));
+      else if (callbacks.suggest) choices = await callbacks.suggest(prefix);
+      else if (prefix==='#') choices = (await window.notesAPI?.noteTags?.(id))?.tags;
+      else choices = await window.notesAPI?.linkChoices?.(id);
+      if (epoch!==completionEpoch || !editable || note?.id!==id || dialog || !choices || !visual.contains(node)) return;
+      choices = choices.filter(x=>x.title.toLocaleLowerCase().includes(term)).slice(0,8);
+      if (term && prefix!=='/' && !choices.some(x=>x.title.toLocaleLowerCase()===term) &&
+          (prefix==='#' || callbacks.newLinkedNote)) choices.push({title:text.trim(),create:true});
+      if (!choices.length) return;
+      const panel = plain('div','lon-format-menu');
+      panel.dataset.kind='completion';
+      dialog = panel;
+      editBar.prepend(panel);
+      for (const choice of choices) {
+        const label = (choice.create?'Create ':'')+(prefix==='#'?'#':'')+choice.title;
+        const button = plain('button','',label+(choice.notebook?' · '+choice.notebook:''));
+        button.type='button';
+        button.onmousedown = e=>e.preventDefault();
+        button.onclick = async () => {
+          closeDialog();
+          const valid = ()=>note?.id===id && editable && visual.contains(node) && range.toString()===prefix+text;
+          if (!valid()) return;
+          try {
+            if (prefix==='#') {
+              if (callbacks.addTag) await callbacks.addTag(choice.title,id);
+              else await window.notesAPI.changeTag(id,{title:choice.title},true);
+            } else if (prefix==='[[' && choice.create) choice.id=await callbacks.newLinkedNote(choice.title,id);
+            if (!valid()) return;
+            savedRange=range;
+            restoreSelection();
+            if (prefix==='#') document.execCommand('insertText',false,'#'+choice.title+' ');
+            else if (prefix==='[[' && ID.test(choice.id)) insertLink(':/'+choice.id,choice.title);
+            else if (choice.action) {
+              document.execCommand('delete',false);
+              remember();
+              command(choice.action);
+            }
+          } catch (err) { status.textContent=err.message; }
+        };
+        panel.append(button);
+      }
+      const caret=selection.getRangeAt(0).getBoundingClientRect();
+      detachDialog=window.LotsPopovers.attach(panel,scroll,{boundary:root,dismiss:closeDialog,
+        point:{x:caret.left,y:caret.bottom+4}});
+    }
+    visual.addEventListener('keydown',event=>{
+      if (dialog?.dataset.kind!=='completion' || event.isComposing) return;
+      if (event.key==='Escape') { event.preventDefault(); closeDialog(); }
+      if (event.key==='Tab') { event.preventDefault(); dialog.firstElementChild.click(); }
+    },true);
     function enable(value) {
-      codeLanguage.hidden = leaveCode.hidden = true;
-      editable = Boolean(value && !guarded && loaded && !reviewRequired);
+      editGate.hidden = !reading || guarded || !loaded;
+      codeLanguage.hidden = leaveCode.hidden = ungroup.hidden = true;
+      editable = Boolean(value && !reading && !guarded && loaded && !reviewRequired);
       visual.contentEditable = editable ? 'true' : 'false';
       visual.setAttribute('aria-readonly', String(!editable));
-      title.readOnly = guarded;
+      title.readOnly = guarded || reading;
       readBadge.hidden = !compact || !guarded || !note;
       setToolbar(toolbarOpen);
       if (guarded) closeDialog();
@@ -958,7 +1112,7 @@
     function isFile(node) {
       return node?.nodeType === Node.ELEMENT_NODE &&
         (node.matches('[data-lon-image],[data-lon-resource]') ||
-         (node.hasAttribute('data-lon-href') && (node.hasAttribute('data-lon-attachment-mode') ||
+         (node.hasAttribute('data-lon-href') && (node.hasAttribute('data-lon-attachment-mode') || node.hasAttribute('data-lon-attachment-style') ||
           node.querySelector(':scope > [data-lon-attachment-ui]'))));
     }
     function finalFile(tail) {
@@ -1247,6 +1401,9 @@
       savedRange = null;
       isComposing = false;
       note = value;
+      reading = setting(value,'readFirst');
+      centered = setting(value,'typewriter');
+      root.classList.toggle('lon-centered',centered);
       body = String(value.body ?? '');
       language = Number(value.markupLanguage ?? value.markup_language ?? 1);
       guarded = Boolean(opts.readOnly || value.readOnly || value.is_read_only || value.trashed ||
@@ -1333,13 +1490,131 @@
       });
     }
 
-    function insertLink(href, label = href) {
+    function makeLink(href, label) {
       const link = plain('a', '', label || href);
       link.dataset.lonHref = href;
       link.setAttribute('role', 'link');
       link.tabIndex = 0;
       link.title = href;
-      insertFragment(link);
+      return link;
+    }
+    function insertLink(href, label = href) {
+      insertFragment(makeLink(href,label));
+    }
+
+    const skipLinks = 'a,pre,code,[data-lon-formula],[data-lon-attachment-ui],[contenteditable=false]';
+    const email = /^[a-z0-9._%+-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,63}$/i;
+    function webAddress(value) {
+      if (email.test(value)) return 'mailto:' + value;
+      if (/^www\./i.test(value)) value = 'https://' + value;
+      if (!/^https?:\/\//i.test(value) || /[\s<>"\u0000-\u001f]/.test(value)) return '';
+      try {
+        const url = new URL(value);
+        if (!url.hostname || url.username || url.password || /^www\.[^.]+$/i.test(url.hostname)) return '';
+      } catch { return ''; }
+      return safeTarget(value);
+    }
+    // Keep prose punctuation outside the target, including unmatched closing
+    // delimiters, while retaining balanced parentheses inside Wikipedia URLs.
+    function detectedLinks(text) {
+      const links = [];
+      const pattern = /(?:^|[\s([{<“‘"'])(https?:\/\/[^\s<>"“”‘’]+|www\.[^\s<>"“”‘’]+|[a-z0-9._%+-]+@[a-z0-9.-]+)(?=$|[\s.,!?;:)>}\]“”‘’"'])/gi;
+      for (const match of text.matchAll(pattern)) {
+        const start = match.index + match[0].length - match[1].length;
+        let label = match[1];
+        const balance = {')':0,']':0,'}':0};
+        for (const c of label) {
+          if (c in balance) balance[c]++;
+          if (c==='(') balance[')']--;
+          if (c==='[') balance[']']--;
+          if (c==='{') balance['}']--;
+        }
+        while (label && (/[.,!?;:']$/.test(label) || balance[label.at(-1)] > 0)) {
+          const last = label.at(-1);
+          if (last in balance) balance[last]--;
+          label = label.slice(0,-1);
+        }
+        const href = webAddress(label);
+        if (href) links.push({start, end:start+label.length, label, href});
+      }
+      return links;
+    }
+    function insideLinkExclusion() {
+      const node = savedRange?.startContainer;
+      return (node?.nodeType === 1 ? node : node?.parentElement)?.closest(skipLinks);
+    }
+    function linkifyFragment(fragment) {
+      const walker = document.createTreeWalker(fragment,NodeFilter.SHOW_TEXT);
+      const nodes = [];
+      while (walker.nextNode()) {
+        const node = walker.currentNode;
+        if (!node.parentElement?.closest(skipLinks)) nodes.push(node);
+      }
+      let changed = false;
+      for (const node of nodes) {
+        const matches = detectedLinks(node.data);
+        if (!matches.length) continue;
+        const parts = document.createDocumentFragment();
+        let offset = 0;
+        for (const {start,end,label,href} of matches) {
+          parts.append(node.data.slice(offset,start),makeLink(href,label));
+          offset = end;
+        }
+        parts.append(node.data.slice(offset));
+        node.replaceWith(parts);
+        changed = true;
+      }
+      return changed;
+    }
+    // WebKit can keep the insertion point inside a pasted anchor even
+    // after a space. Move only the newly typed separator and following text.
+    function leaveLinkOnSpace(event) {
+      if (!editable || isComposing || event.isComposing || event.inputType !== 'insertText' ||
+          !/^\s/.test(event.data || '')) return;
+      const selection = getSelection(), node = selection.anchorNode;
+      if (!selection.isCollapsed || node?.nodeType !== 3 || selection.anchorOffset !== node.length) return;
+      const link = node.parentElement.closest('a[data-lon-href]');
+      if (!editableLink(link)) return;
+      const after = document.createRange();
+      after.selectNodeContents(link);
+      after.setStart(node,node.length);
+      if (after.toString()) return;
+      const start = node.length - event.data.length;
+      if (start <= 0 || !/^\s/.test(node.data.slice(start))) return;
+      const suffix = node.splitText(start);
+      link.after(suffix);
+      selection.collapse(suffix,suffix.length);
+    }
+    function linkFinishedWord(event) {
+      if (!editable || isComposing || event.isComposing || changingCode || changingChecklist) return;
+      const newline = ['insertParagraph','insertLineBreak'].includes(event.inputType);
+      if (!newline && (event.inputType !== 'insertText' || !/\s$/.test(event.data || ''))) return;
+      const selection = getSelection();
+      if (!selection.isCollapsed || !visual.contains(selection.anchorNode)) return;
+      let node = selection.anchorNode, offset = selection.anchorOffset;
+      if (newline) {
+        // Return moves the caret into the new paragraph. Find the text just
+        // before it without scanning or rewriting the rest of the note.
+        if (node.nodeType === 3 && offset && node.data[offset-1] === '\n') offset--;
+        else {
+          let prev = node.nodeType === 1 && offset ? node.childNodes[offset-1] : null;
+          while (!prev && node !== visual) { prev = node.previousSibling; node = node.parentNode; }
+          if (prev?.nodeName === 'BR') prev = prev.previousSibling;
+          while (prev?.lastChild) prev = prev.lastChild;
+          node = prev;
+          offset = node?.length;
+        }
+      }
+      if (node?.nodeType !== 3 || node.parentElement.closest(skipLinks)) return;
+      const prefix = node.data.slice(0,offset).trimEnd();
+      const word = /\S+$/.exec(prefix);
+      if (!word) return;
+      const match = detectedLinks(word[0]).at(-1);
+      if (!match) return;
+      const end = word.index + match.end;
+      const tail = node.splitText(end);
+      node.splitText(word.index + match.start).replaceWith(makeLink(match.href,match.label));
+      if (!newline) selection.collapse(tail,offset-end);
     }
     // WebKit treats a standalone span as pasted styling, and MathML as
     // several paragraphs. Carry each atomic object through native insertion
@@ -1435,18 +1710,96 @@
       if (m)
         insertAttachment({id: m[3], title: m[2], isImage: Boolean(m[1])});
     }
-    function linkDialog() {
+    function videoURL(value) {
+      let url;
+      try { url = new URL(value); } catch { return null; }
+      if (url.protocol!=='https:' || url.username || url.password || url.port) return null;
+      const host=url.hostname.replace(/^www\./,'');
+      if (host==='vimeo.com' && /^\/\d{5,15}$/.test(url.pathname)) return 'https://player.vimeo.com/video'+url.pathname;
+      const id=host==='youtu.be'?url.pathname.slice(1):host==='youtube.com'&&url.pathname==='/watch'?url.searchParams.get('v'):'';
+      return /^[a-zA-Z0-9_-]{11}$/.test(id||'') ? 'https://www.youtube-nocookie.com/embed/'+id : null;
+    }
+    function editableLink(link) {
+      return editable && allowed('link') && link && visual.contains(link) &&
+        /^(?:https?:\/\/|mailto:)/i.test(link.dataset.lonHref || '') &&
+        !link.closest('[data-lon-attachment-ui]') && !link.querySelector('[data-lon-image],[data-lon-attachment-ui],[data-lon-formula]');
+    }
+    function selectedLink() {
+      const node = savedRange?.commonAncestorContainer;
+      if (!node) return null;
+      const el = node.nodeType === 1 ? node : node.parentElement;
+      const link = el.closest('a[data-lon-href]') ||
+        (node === el && savedRange.endOffset === savedRange.startOffset+1 && el.childNodes[savedRange.startOffset]);
+      return link?.dataset && editableLink(link) ? link : null;
+    }
+    function changeLink(link,href,label) {
+      if (!editableLink(link) || isComposing) return;
+      closeDialog();
+      visual.focus({preventScroll:true});
+      markBody();
+      const caret = document.createRange();
+      caret.setStartAfter(link);
+      caret.collapse(true);
+      if (href) {
+        link.dataset.lonHref = href;
+        link.title = link.dataset.lonTitle || href;
+        if (label !== link.textContent) link.textContent = label;
+      } else {
+        const last = link.lastChild;
+        link.replaceWith(...link.childNodes);
+        if (last) {
+          caret.setStartAfter(last);
+          caret.collapse(true);
+        }
+      }
+      const selection = getSelection();
+      selection.removeAllRanges();
+      selection.addRange(caret);
+      remember();
+      updateBody();
+      reflect();
+    }
+    function linkActions(link) {
       remember();
       closeDialog();
-      const selected = window.getSelection()?.toString() || '';
+      const panel = plain('div','lon-format-menu lon-link-actions');
+      dialog = panel;
+      panel.setAttribute('role','group');
+      panel.setAttribute('aria-label','Link actions');
+      const description = plain('div','lon-link-address',link.dataset.lonHref);
+      panel.append(description);
+      function action(label,run) {
+        const button = plain('button','',label);
+        button.type = 'button';
+        button.onclick = () => {
+          if (panel === dialog && editableLink(link)) run();
+        };
+        panel.append(button);
+      }
+      action('Open link',()=>{ closeDialog(); callbacks.onOpenExternal?.(link.dataset.lonHref); });
+      action('Edit link',()=>linkDialog(false,link));
+      action('Remove link',()=>changeLink(link));
+      editBar.prepend(panel);
+      window.addEventListener('lots-privacy-change',closeDialog,{once:true});
+      placeDialog(panel,'link',link);
+    }
+    function linkDialog(video=false,target=null) {
+      remember();
+      closeDialog();
+      const existing = video ? null : target || selectedLink();
+      const selected = existing ? existing.textContent : window.getSelection()?.toString() || '';
       const panel = plain('form', 'lon-link-dialog');
+      window.addEventListener('lots-privacy-change',closeDialog,{once:true});
       dialog = panel;
       panel.setAttribute('role', 'dialog');
-      panel.setAttribute('aria-label', 'Insert link');
+      panel.setAttribute('aria-label', existing ? 'Edit link' : 'Insert link');
       const text = plain('input'), url = plain('input'), label = plain('label', '', 'Text'),
             address = plain('label', '', 'Link');
       text.value = selected;
-      url.placeholder = 'https://';
+      url.placeholder = video?'YouTube or Vimeo URL':'https://';
+      if (existing) url.value = existing.dataset.lonHref;
+      url.autocapitalize = 'none';
+      url.spellcheck = false;
       url.required = true;
       label.append(text);
       address.append(url);
@@ -1458,22 +1811,36 @@
         closeDialog();
         restoreSelection();
       };
-      const add = plain('button', 'lon-add', 'Insert');
+      const add = plain('button', 'lon-add', existing ? 'Save' : 'Insert');
       add.type = 'submit';
-      panel.append(label, address, error, cancel, add);
+      panel.append(label, address, error);
+      if (existing) {
+        const remove = plain('button','lon-unlink','Remove link');
+        remove.type = 'button';
+        remove.onclick = () => { if (dialog === panel) changeLink(existing); };
+        panel.append(remove);
+      }
+      panel.append(cancel,add);
       panel.onsubmit = e => {
         e.preventDefault();
-        const href = safeTarget(url.value.trim());
+        if (dialog !== panel || !editable) return;
+        const value = url.value.trim();
+        const href = webAddress(value) || (/^https?:/i.test(value) ? '' : safeTarget(value));
+        if (video && !videoURL(href)) { error.textContent='Use an HTTPS YouTube or Vimeo video link.'; return; }
         if (!href) {
           error.textContent = 'Enter a web address or email link.';
           url.focus();
           return;
         }
+        if (existing) {
+          const followsAddress = text.value === selected && webAddress(selected) === existing.dataset.lonHref;
+          return changeLink(existing,href,followsAddress ? value : text.value || href);
+        }
         closeDialog();
-        insertLink(href, text.value);
+        insertLink(href, video?'▶ '+(text.value||'Play video'):text.value);
       };
       editBar.prepend(panel);
-      placeDialog(panel, 'link');
+      placeDialog(panel, 'link',existing);
       (selected ? url : text).focus({preventScroll:true});
     }
     function currentSection() {
@@ -1673,7 +2040,12 @@
           if (b.offsetWidth || ['more','table'].includes(action)) continue;
           commands.push([action, b.getAttribute('aria-label')]);
         }
-        commands.push(['strike', 'Strikethrough'],
+        if (callbacks.localLink) commands.push(['local-link','Link local file or folder…']);
+        if (callbacks.playVideo) commands.push(['video','Video link…']);
+        if (currentGroup()) commands.push(['ungroup',ungroup.textContent]);
+        commands.push(['page-break','Page break'],['rtl','Right to left'],['ltr','Left to right'],
+          ['heading-link','Copy heading link'],['typewriter',centered?'Turn off typewriter mode':'Typewriter mode'],
+          ['read-first',setting(note,'readFirst')?'Turn off read first':'Read first by default'],['strike', 'Strikethrough'],
           ['table', tools.querySelector('[data-writer-action="table"]').title], ['divider', 'Divider'],
           ['section', 'Collapsible section'], ['formula', 'TeX formula (⇧⌘M)'], ['code', 'Code block'],
           ['datetime', 'Date and time'], ['internal-link', 'Link to note…'], ['clear-format', 'Clear formatting']);
@@ -1757,8 +2129,15 @@
         showFormatMenu(action);
         return;
       }
-      if (action === 'link') {
-        linkDialog();
+      if (action==='local-link' && callbacks.localLink) {
+        const source=note.id;
+        callbacks.localLink().then(result=>{
+          if (result && note?.id===source && editable) insertLink(result.url,result.name);
+        }).catch(error=>{status.textContent=error.message;});
+        return;
+      }
+      if (action === 'link' || action==='video') {
+        linkDialog(action==='video');
         return;
       }
       if (action === 'formula') {
@@ -1773,14 +2152,43 @@
         });
         return;
       }
+      if (action === 'ungroup') return removeGroup();
       if (action === 'section') {
         insertSection();
         return;
       }
-      if (action === 'divider') {
+      if (action==='read-first') {
+        reading = !setting(note,'readFirst');
+        note.readFirst = reading;
+        preference('readFirst',reading);
+        enable(true);
+        return;
+      }
+      if (action==='typewriter') {
+        centered = !centered;
+        preference('typewriter',centered);
+        root.classList.toggle('lon-centered',centered);
+        centerLine(); return;
+      }
+      if (action==='rtl' || action==='ltr' || action==='heading-link') {
+        const node=savedRange?.startContainer;
+        const block=(node?.nodeType===1?node:node?.parentElement)?.closest('p,h1,h2,h3,h4,h5,h6,li,blockquote,td,th,div');
+        if (!block || block===visual || !visual.contains(block)) return;
+        if (action==='heading-link') {
+          if (!/^H[1-6]$/.test(block.tagName)) { status.textContent='Place the cursor in a heading.'; return; }
+          block.dataset.lonAnchor ||= 'section-'+crypto.randomUUID();
+          const link=':/'+note.id+'#'+block.dataset.lonAnchor;
+          if (callbacks.copyHeading) callbacks.copyHeading(link);
+          else navigator.clipboard.writeText(link).catch(()=>{status.textContent='Could not copy heading link.';});
+        } else block.dir=action;
+        updateBody(); return;
+      }
+      if (action === 'divider' || action === 'page-break') {
         const f = document.createDocumentFragment(), after = plain('p');
         after.append(plain('br'));
-        f.append(plain('hr'), after);
+        const rule=plain('hr');
+        if (action==='page-break') rule.setAttribute('data-page-break','true');
+        f.append(rule, after);
         insertFragment(f);
         return;
       }
@@ -1870,6 +2278,7 @@
         if (row) focusTaskEnd(row);
         return;
       }
+      if (action === 'code' && currentGroup()?.matches('pre')) return removeGroup();
       const cmds = {
         bold: ['bold'],
         italic: ['italic'],
@@ -1905,10 +2314,19 @@
       const value = String(document.queryCommandValue('formatBlock') || '').toLowerCase().replace(/[<>]/g, '');
       style.value = [...style.options].some(o => o.value === value) ? value : 'p';
       reflectStyle();
+      const group = currentGroup();
+      ungroup.hidden = !group;
+      if (group) {
+        const label = {pre:'Remove code block',blockquote:'Remove quote',details:'Ungroup section'}[group.localName];
+        ungroup.textContent = label;
+        ungroup.setAttribute('aria-label',label);
+        ungroup.title = label + ' and keep the contents';
+      }
       const pre = codeBlockAt(savedRange?.startContainer);
       leaveCode.hidden = !pre || codeBlockAt(savedRange.endContainer) !== pre;
       codeLanguage.hidden = !syntax || leaveCode.hidden;
       if (!codeLanguage.hidden) {
+        showDetectedLanguage(pre);
         const hint = window.LotsCodeSyntax.language(pre);
         codeLanguage.value = window.LotsCodeSyntax.canonical(hint) || '';
       }
@@ -1919,6 +2337,8 @@
       if (editable) {
         restoreSelection();
         markBody();
+        const group = currentGroup();
+        if (style.value === 'p' && group?.matches('pre,blockquote')) return removeGroup();
         document.execCommand('formatBlock', false, style.value);
         remember();
         updateBody();
@@ -1973,7 +2393,12 @@
       if (action) return step(action, visual);
       // Some iOS keyboard edits aren't cancelable or supply no target range.
       if (isTaskDeletion(event) && deleteChecklistRow(event)) return;
+      leaveLinkOnSpace(event);
+      linkFinishedWord(event);
       updateBody(event);
+      remember();
+      if (centered) requestAnimationFrame(centerLine);
+      completeInline().catch(()=>{ if (editable) status.textContent='Suggestions unavailable.'; });
     });
     visual.addEventListener('keyup', () => {
       remember();
@@ -1995,8 +2420,18 @@
       const href = target?.dataset.lonHref || target?.dataset.lonImage;
       if (!href)
         return;
-      if (editable && !e.metaKey && !e.ctrlKey && !target.dataset.lonImage)
+      if (callbacks.playVideo && target.textContent.startsWith('▶ ') && videoURL(href)) {
+        e.preventDefault();
+        callbacks.playVideo(videoURL(href));
         return;
+      }
+      if (editable && !e.metaKey && !e.ctrlKey && !target.dataset.lonImage) {
+        if (editableLink(target)) {
+          e.preventDefault();
+          linkActions(target);
+        }
+        return;
+      }
       e.preventDefault();
       if (href.startsWith(':/')) {
         const [id,anchor] = href.slice(2).split('#');
@@ -2257,6 +2692,42 @@
       reflect();
       return true;
     }
+    function currentGroup() {
+      const node = savedRange?.commonAncestorContainer;
+      const el = node?.nodeType === Node.ELEMENT_NODE ? node : node?.parentElement;
+      const group = el?.closest('pre,blockquote,details');
+      return group && visual.contains(group) && !group.closest('[data-lon-attachment-ui]') ? group : null;
+    }
+    function removeGroup() {
+      const group = currentGroup();
+      if (!group || !editable || guarded || isComposing) return;
+      restoreSelection();
+      markBody();
+      // Move the actual nodes so links, inline formatting and embedded files
+      // survive. Restore the caret on its original text node when possible.
+      const {startContainer:node, startOffset:offset} = savedRange;
+      const code = group.matches('pre');
+      const block = plain(code ? 'p' : 'div');
+      if (code) {
+        block.style.whiteSpace = 'pre-wrap';
+        for (const wrapper of group.querySelectorAll('code')) wrapper.replaceWith(...wrapper.childNodes);
+      } else if (group.matches('details')) {
+        const summary = group.querySelector(':scope > summary');
+        if (summary) {
+          const title = plain('p');
+          title.append(...summary.childNodes);
+          summary.replaceWith(title);
+        }
+      }
+      block.append(...group.childNodes);
+      if (!block.hasChildNodes()) block.append(plain('br'));
+      group.replaceWith(block);
+      if (node.nodeType === Node.TEXT_NODE && block.contains(node)) getSelection().collapse(node,offset);
+      else getSelection().collapse(block,0);
+      remember();
+      updateBody();
+      reflect();
+    }
     function codeBlockAt(node) {
       const el = node?.nodeType === Node.ELEMENT_NODE ? node : node?.parentElement;
       const pre = el?.closest('pre');
@@ -2348,8 +2819,10 @@
         formulaDialog();
         return;
       }
-      if (e.key === 'Enter' && e.target.matches('[data-lon-href],[data-lon-image]'))
+      if (e.key === 'Enter' && e.target.matches('[data-lon-href],[data-lon-image]')) {
         openTarget(e.target, e);
+        if (e.defaultPrevented) return;
+      }
       if (!(e.metaKey || e.ctrlKey) || e.altKey || e.isComposing)
         return;
       if (e.shiftKey && ['Period', 'Comma'].includes(e.code)) {
@@ -2475,6 +2948,9 @@
         insertFragment(document.createTextNode(text.replace(/\r\n?/g, '\n')));
         return;
       }
+      if (!pre && /^:\/[0-9a-f]{32}#[\w.-]{1,130}$/.test(text.trim())) {
+        insertLink(text.trim(),'Jump to heading'); return;
+      }
       if (callbacks.linkOnPaste && libraryLink.test(text.trim()) && !pre) {
         insertLink(text.trim().toLowerCase());
         return;
@@ -2482,9 +2958,18 @@
       const rich = e.clipboardData.getData('text/html');
       const clean = rich && cleanTree(inertHTML(rich), 'view');
       if (clean && (clean.textContent.trim() || clean.querySelector('br,hr,table,input,[data-lon-image],[data-lon-formula]'))) {
+        if (!insideLinkExclusion()) linkifyFragment(clean);
         insertFragment(clean);
-      } else {
-        if (text) document.execCommand('insertText', false, text);
+      } else if (text) {
+        const fragment = document.createDocumentFragment();
+        if (!insideLinkExclusion() && /@|https?:|www\./i.test(text)) {
+          for (const [i,line] of text.split(/\r\n?|\n/).entries()) {
+            if (i) fragment.append(plain('br'));
+            fragment.append(document.createTextNode(line));
+          }
+        }
+        if (fragment.hasChildNodes() && linkifyFragment(fragment)) insertFragment(fragment);
+        else document.execCommand('insertText', false, text);
       }
       updateBody();
     });
@@ -2533,7 +3018,7 @@
     menuHistory(action) {
       if (action !== 'undo' && action !== 'redo') return;
       const active = document.activeElement;
-      const root = active?.closest('.lon-title,.lon-rich,.lon-tools,.lon-leave-code,.lon-code-language')?.closest('.lon-editor') ||
+      const root = active?.closest('.lon-title,.lon-rich,.lon-tools,.lon-leave-code,.lon-ungroup,.lon-code-language')?.closest('.lon-editor') ||
           (active === document.body && !document.querySelector('[aria-modal="true"]:not([hidden]),dialog[open]') &&
            [...document.querySelectorAll('.lon-editor')].find(el => el.getClientRects().length));
       if (root && !root.dispatchEvent(new CustomEvent('lots-history', {detail:action, cancelable:true}))) return;

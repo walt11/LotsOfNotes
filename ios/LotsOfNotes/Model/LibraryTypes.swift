@@ -8,6 +8,19 @@ struct LibraryNote: Identifiable, Equatable {
   var notebookIDs: Set<String>
   var pinned, shortcut, locked, readOnly, isConflict: Bool
   var nativeTask = false
+
+  func matchesWidgetScope(_ scope:String, protectedBook:(String)->Bool) -> Bool {
+    switch scope {
+    case "all": return true
+    case "pinned": return pinned
+    case "starred": return shortcut
+    default:
+      if scope.hasPrefix("tag.") { return tagIDs.contains(String(scope.dropFirst(4))) }
+      guard scope.hasPrefix("book.") else { return false }
+      let id = String(scope.dropFirst(5))
+      return !protectedBook(id) && (notebookID == id || notebookIDs.contains(id))
+    }
+  }
 }
 
 struct LibraryNotebook: Identifiable, Equatable {
@@ -81,6 +94,8 @@ struct LibrarySyncChange: Codable, Identifiable, Sendable, Equatable {
   // Only fields the notebook editor can change. They let a rebase distinguish
   // disjoint changes from two writers changing the same field.
   var baseFolder: [String:String]? = nil
+  // Local to this exact outbox revision. A later edit gets a fresh token.
+  var retriesPaused: Bool? = nil
   var id: String { token }
 }
 

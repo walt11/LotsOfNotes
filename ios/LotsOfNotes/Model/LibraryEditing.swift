@@ -252,7 +252,7 @@ extension LibraryStore {
   }
   @discardableResult func saveNote(
     id: String, title: String, body: String, expectedUpdatedAt: Int64, markupLanguage: Int? = nil,
-    preserveCurrent: Bool = false, clearSourceDraft: Bool = false
+    preserveCurrent: Bool = false, clearSourceDraft: Bool = false, typing: Bool = false
   ) throws -> LibraryNote {
     var row = try writableNote(id)
     guard row.fields["is_conflict"] != "1" else { throw LibraryError.unavailable }
@@ -265,7 +265,7 @@ extension LibraryStore {
       if clearSourceDraft { try transaction(local:false,project:false,scope:.settings) { $0.settings.sourceDrafts?.removeValue(forKey:id) } }
       return existing
     }
-    try transaction(changedBody: id, scope: .edit(id)) { state in
+    try transaction(changedBody: id, typing: typing, scope: .edit(id)) { state in
       if clearSourceDraft { state.settings.sourceDrafts?.removeValue(forKey:id) }
       // A local edit can supersede the exact result shown for confirmation.
       // This narrow commit skips the sync-page reconciliation pass.
@@ -379,6 +379,24 @@ extension LibraryStore {
       current.tagIDs.contains($0.id) ? ($0.id,$0.title) : nil
     })
   }
+  func manageTag(id:String, replacement:String?, expectedIDs:Set<String>) throws {
+    guard var tag = data.items[id], tag.type == 5, !tag.hiddenByEncryption, tag.libraryDeleted == 0,
+          tag.fields["is_read_only"] != "1", !expectedIDs.isEmpty else { throw LibraryError.unavailable }
+    let joins = data.items.values.filter { $0.type == 6 && $0.fields["tag_id"] == id }
+    guard Set(joins.compactMap { $0.fields["note_id"] }) == expectedIDs,
+          joins.allSatisfy({ !$0.hiddenByEncryption && $0.fields["is_read_only"] != "1" && $0.libraryDeleted == 0 })
+    else { throw LibraryError.stale }
+    for noteID in expectedIDs { _ = try writableNote(noteID) }
+    if let replacement {
+      tag.title = try Self.name(replacement).lowercased()
+      guard !tags.contains(where:{ $0.title.lowercased() == tag.title }) else { throw LibraryError.stale }
+    }
+    try transaction { state in
+      if replacement == nil { for join in joins { enqueue(join,in:&state,deleted:true) } }
+      enqueue(tag,in:&state,deleted:replacement == nil)
+    }
+  }
+
   func setTags(noteID: String, titles: [String], expectedTags: [String:String]? = nil) throws {
     _ = try writableNote(noteID)
     if let expectedTags, tagSnapshot(noteID:noteID) != expectedTags { throw LibraryError.stale }
@@ -438,11 +456,18 @@ extension LibraryStore {
     }
   }
   @discardableResult func createFromTemplate(id: String, notebookID: String) throws -> LibraryNote {
-    guard templates.contains(where: { $0.id == id }), let source = data.items[id] else {
+    guard templates.contains(where: { $0.id == id }), var source = data.items[id] else {
       throw LibraryError.unavailable
     }
     let target = try writableNotebook(notebookID)
     var created = ""
+    let now = Date()
+    for (token,value) in [("{{date}}",now.formatted(date:.numeric,time:.omitted)),
+                          ("{{time}}",now.formatted(date:.omitted,time:.shortened)),
+                          ("{{datetime}}",now.formatted(date:.numeric,time:.shortened))] {
+      source.title = source.title.replacingOccurrences(of:token,with:value,options:.caseInsensitive)
+      source.body = source.body.replacingOccurrences(of:token,with:value,options:.caseInsensitive)
+    }
     try transaction { state in created = try duplicate(source, to: target, in: &state) }
     guard let note = note(id: created) else { throw LibraryError.unavailable }
     return note

@@ -1,3 +1,4 @@
+import CryptoKit
 import BackgroundTasks
 import SwiftUI
 import WidgetKit
@@ -9,6 +10,7 @@ struct LotsOfNotesApp: App {
     @State private var store: LibraryStore?
     @State private var openError: String?
     @AppStorage("appAppearance") private var appearance = "System"
+    @AppStorage("workspaceTheme") var workspaceTheme = WorkspaceTheme.classic
     @AppStorage("appAccent") private var accent = "Ocean"
 
     fileprivate static var uiTestID: UUID? {
@@ -19,7 +21,7 @@ struct LotsOfNotesApp: App {
         #endif
     }
 
-    private static var isEditorTestHost: Bool {
+    fileprivate static var isEditorTestHost: Bool {
         #if DEBUG
         return uiTestID == nil && ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
         #else
@@ -36,7 +38,8 @@ struct LotsOfNotesApp: App {
     static func forgetLibraryChoices() {
         let defaults = preferences
         for key in defaults.dictionaryRepresentation().keys
-        where ["capture.shareBook", "capture.quickBook", "library.mobile.space", "widgets.selectedNote"].contains(key)
+        where ["capture.shareBook", "capture.quickBook", "library.mobile.space", "library.mobile.expandedBooks", "library.mobile.showBooks",
+               "widgets.scope", "widgets.selectedNote", "widgets.additionalNotes"].contains(key)
             || key.hasPrefix("capture.space.") {
             defaults.removeObject(forKey: key)
         }
@@ -64,6 +67,7 @@ struct LotsOfNotesApp: App {
             .defaultAppStorage(Self.preferences)
             .environmentObject(routes)
             .preferredColorScheme(appearance == "System" ? nil : (appearance == "Dark" ? .dark : .light))
+            .fontDesign(workspaceTheme.design)
             .tint(mobileAccent(accent))
             .onOpenURL { routes.receive($0) }
             .onReceive(CaptureQuickActions.shared.$pending) { event in
@@ -75,11 +79,52 @@ struct LotsOfNotesApp: App {
         }
     }
 
+    #if DEBUG
+    @MainActor private static func seedAttachment(in store: LibraryStore, photo: Bool) throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appendingPathComponent(photo ? "Photo.png" : "Slides.xps")
+        if photo {
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            let renderer = UIGraphicsImageRenderer(size: CGSize(width: 320, height: 180))
+            try renderer.pngData { context in
+                UIColor.systemBlue.setFill()
+                context.fill(CGRect(x: 0, y: 0, width: 320, height: 180))
+            }.write(to: file)
+        } else {
+            let parts = root.appendingPathComponent("parts")
+            try FileManager.default.createDirectory(at: parts, withIntermediateDirectories: true)
+            func part(_ name: String, _ xml: String) throws {
+                try Data(xml.utf8).write(to: parts.appendingPathComponent(name))
+            }
+            try part("Doc.fdseq", #"<FixedDocumentSequence><DocumentReference Source="Doc.fdoc"/></FixedDocumentSequence>"#)
+            try part("Doc.fdoc", #"<FixedDocument><PageContent Source="1.fpage"/><PageContent Source="2.fpage"/></FixedDocument>"#)
+            for page in 1...2 {
+                try part("\(page).fpage", ##"<FixedPage Width="200" Height="100"><Path Fill="#336699" Data="M0,0 H200 V100 H0 Z"/></FixedPage>"##)
+            }
+            try CollectionArchive.compress(parts, to: file)
+        }
+        let book = try store.createNotebook(title: "Prints")
+        let note = try store.createNote(notebookID: book.id, title: "Page controls")
+        let item = try store.attachFile(file, to: note.id)
+        let markup = photo ? #"<img src=":/\#(item.id)" alt="Photo">"# : #"<a href=":/\#(item.id)">Slides.xps</a>"#
+        try store.saveNote(id: note.id, title: note.title,
+            body: "<p>\(markup)</p><p>Editable text</p>",
+            expectedUpdatedAt: note.updatedAt, markupLanguage: 2)
+    }
+    #endif
+
     @MainActor private func openLibrary() {
         do {
             if let id = Self.uiTestID {
                 let root = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
                 store = try LibraryStore(directory: root.appendingPathComponent("UITests", isDirectory: true).appendingPathComponent(id.uuidString, isDirectory: true))
+                #if DEBUG
+                let photo = ProcessInfo.processInfo.arguments.contains("-testPhotoAttachment")
+                if photo || ProcessInfo.processInfo.arguments.contains("-testPagedAttachment"), let store {
+                    try Self.seedAttachment(in: store, photo: photo)
+                }
+                #endif
             } else {
                 store = try AttachmentMaintenance.sharedStore()
             }
@@ -194,6 +239,8 @@ private struct NotesWorkspace: View {
     @AppStorage("capture.retry") private var captureRetry = 0
     @AppStorage("capture.waiting") private var failedCaptures = 0
     @AppStorage("widgets.showTitles") private var widgetTitles = false
+    @AppStorage("widgets.scope") private var widgetScope = "all"
+    @AppStorage("widgets.additionalNotes") private var widgetAdditional = ""
     @AppStorage("widgets.selectedNote") private var widgetSelection = ""
 
     init(store: LibraryStore) {
@@ -240,7 +287,14 @@ private struct NotesWorkspace: View {
                 privacy.relock()
                 AttachmentMaintenance.schedule(for: store)
             }
-            if next == .active && !privacy.appLocked { sync.resume(); importInbox() }
+            if next == .active {
+                // Catch up if iOS suspended the app during the unlock notification.
+                refreshWidgets(recovering: true)
+                if !privacy.appLocked { sync.resume(); importInbox() }
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataDidBecomeAvailableNotification)) { _ in
+            refreshWidgets(recovering: true)
         }
         .task(id: phase) {
             guard phase == .active else { return }
@@ -256,7 +310,10 @@ private struct NotesWorkspace: View {
             else if phase == .active { sync.resume(); importInbox() }
         }
         .onChange(of: store.notes, initial: true) { _, _ in refreshWidgets() }
+        .onChange(of: store.notebooks) { _, _ in refreshWidgets() }
+        .onChange(of: widgetAdditional) { _, _ in refreshWidgets() }
         .onChange(of: widgetTitles) { _, _ in refreshWidgets() }
+        .onChange(of: widgetScope) { _, _ in refreshWidgets() }
         .onChange(of: widgetSelection) { _, _ in refreshWidgets() }
         .onChange(of: privacy.appLockEnabled) { _, _ in refreshWidgets() }
         .onChange(of: captureBook, initial: true) { _, selected in
@@ -274,22 +331,10 @@ private struct NotesWorkspace: View {
         } message: { Text(captureError ?? "") }
     }
 
-    private func refreshWidgets() {
+    private func refreshWidgets(recovering: Bool = false) {
         guard LotsOfNotesApp.uiTestID == nil else { return }
-        let snapshot: WidgetNotes
-        if widgetTitles && !privacy.appLockEnabled {
-            let eligible = store.eligibleWidgetNotes()
-            func summary(_ note: LibraryNote, includeText: Bool) -> WidgetNote {
-                WidgetNote(id: note.id, title: String((note.title.isEmpty ? "Untitled" : note.title).prefix(160)),
-                           excerpt: includeText ? String(MobileNoteText.preview(note).prefix(260)) : "")
-            }
-            snapshot = WidgetNotes(list: eligible.prefix(4).map { summary($0, includeText: false) },
-                                   selected: eligible.first { $0.id == widgetSelection }.map { summary($0, includeText: true) })
-        } else { snapshot = privacy.appLockEnabled ? .locked : .empty }
-        if (try? snapshot.writeIfChanged()) == true {
-            WidgetCenter.shared.reloadTimelines(ofKind: "LotsRecentNotes")
-            WidgetCenter.shared.reloadTimelines(ofKind: "LotsSelectedNote")
-        }
+        guard !recovering || UIApplication.shared.isProtectedDataAvailable else { return }
+        WidgetTaskHandler.refresh(store: store, recovering: recovering)
     }
 
     private func importInbox() {
@@ -321,5 +366,97 @@ private struct NotesWorkspace: View {
             failedCaptures = max(failedCaptures,1)
             captureError = error.localizedDescription
         }
+    }
+}
+
+@MainActor
+enum WidgetTaskHandler {
+    static func run(_ intent: SetWidgetTask) throws {
+        guard LotsOfNotesApp.uiTestID == nil, !LotsOfNotesApp.isEditorTestHost else { throw LibraryError.unavailable }
+        let store = try AttachmentMaintenance.sharedStore()
+        defer { refresh(store: store) }
+        try apply(intent, store: store, defaults: .standard)
+    }
+
+    static func revision(_ note: LibraryNote) -> String {
+        let digest = SHA256.hash(data: Data(note.body.utf8))
+        return "\(note.updatedAt):\(note.markupLanguage):" + Data(digest).base64EncodedString()
+    }
+
+    static func apply(_ intent: SetWidgetTask, store: LibraryStore, defaults: UserDefaults) throws {
+        let id = intent.noteID
+        guard defaults.bool(forKey: "widgets.showTitles"), !defaults.bool(forKey: "mobile.appLockEnabled"),
+              !store.applicationLocked, store.canRead(noteID: id),
+              defaults.string(forKey: "widgets.selectedNote") == id ||
+                (defaults.string(forKey: "widgets.additionalNotes") ?? "").split(separator: ",").contains(Substring(id)),
+              let note = store.eligibleWidgetNotes().first(where: { $0.id == id }),
+              !note.readOnly, store.data.settings.sourceDrafts?[id] == nil else { throw LibraryError.unavailable }
+        guard revision(note) == intent.revision else { throw LibraryError.stale }
+
+        var completed: [Int] = [], tasks: [Int] = []
+        let before = MobileNoteText.widgetPreview(note, completed: &completed, tasks: &tasks)
+        guard let index = tasks.firstIndex(of: intent.line),
+              completed.contains(intent.line) != intent.checked else { throw LibraryError.stale }
+        let rows = MobileNoteText.checklistMarkers(note, includeCompleted: true).filter { !$0.native }
+        guard rows.indices.contains(index) else { throw LibraryError.stale }
+        let row = rows[index]
+        var changed = note
+        changed.body = (note.body as NSString).replacingCharacters(in: row.marker, with: row.replacement)
+
+        // A Markdown renderer can omit a source marker or generate extra rows.
+        // Prove the edit flips only the requested visible checkbox before saving.
+        var expected = String(before.characters).components(separatedBy: "\n")
+        let old = intent.checked ? "☐" : "☑"
+        guard expected.indices.contains(intent.line), expected[intent.line].hasPrefix(old) else { throw LibraryError.stale }
+        expected[intent.line] = (intent.checked ? "☑" : "☐") + expected[intent.line].dropFirst()
+        guard String(MobileNoteText.widgetPreview(changed).characters) == expected.joined(separator: "\n") else {
+            throw LibraryError.stale
+        }
+        try store.saveNote(id: id, title: note.title, body: changed.body, expectedUpdatedAt: note.updatedAt)
+    }
+
+    static func refresh(store: LibraryStore, recovering: Bool = false) {
+        let defaults = LotsOfNotesApp.preferences
+        let widgetTitles = defaults.bool(forKey: "widgets.showTitles")
+        let widgetSelection = defaults.string(forKey: "widgets.selectedNote") ?? ""
+        let widgetAdditional = defaults.string(forKey: "widgets.additionalNotes") ?? ""
+        let widgetScope = defaults.string(forKey: "widgets.scope") ?? "all"
+        let locked = defaults.bool(forKey: "mobile.appLockEnabled") || store.applicationLocked
+        let snapshot: WidgetNotes
+        if widgetTitles && !locked {
+            let eligible = store.eligibleWidgetNotes()
+            func summary(_ note: LibraryNote, includeText: Bool) -> WidgetNote {
+                var completed: [Int] = [], tasks: [Int] = []
+                let preview = includeText ? MobileNoteText.widgetPreview(note, completed: &completed, tasks: &tasks) : nil
+                let interactive = !tasks.isEmpty && !note.readOnly && store.data.settings.sourceDrafts?[note.id] == nil
+                let title = note.title.trimmingCharacters(in: .whitespacesAndNewlines)
+                return WidgetNote(id: note.id, title: String((title.isEmpty ? "Untitled" : title).prefix(160)),
+                                  excerpt: preview.map { String($0.characters.prefix(220)) } ?? "", formatted: preview,
+                                  edited: includeText ? Date(timeIntervalSince1970: Double(note.updatedAt) / 1000) : nil,
+                                  completedLines: completed.isEmpty ? nil : completed,
+                                  taskLines: interactive ? tasks : nil,
+                                  revision: interactive ? revision(note) : nil)
+            }
+            let scoped = eligible.filter { note in
+                note.matchesWidgetScope(widgetScope) { store.isProtected(notebookID:$0) }
+            }
+            let allowed = Set(widgetAdditional.split(separator: ",").map(String.init))
+            let extra = eligible.filter { $0.id != widgetSelection && allowed.contains($0.id) }
+                .map { summary($0, includeText: true) }
+            snapshot = WidgetNotes(list: scoped.prefix(4).map { summary($0, includeText: false) },
+                                   selected: eligible.first { $0.id == widgetSelection }.map { summary($0, includeText: true) },
+                                   additional: extra.isEmpty ? nil : extra)
+        } else { snapshot = locked ? .locked : .empty }
+        publish(recovering: recovering && widgetTitles, write: { try snapshot.writeIfChanged() }) {
+            WidgetCenter.shared.reloadTimelines(ofKind: $0)
+        }
+    }
+
+    static func publish(recovering: Bool, write: () throws -> Bool, reload: (String) -> Void) {
+        // The extension may be displaying a failed read even when the snapshot
+        // bytes never changed. Retry the write before requesting fresh timelines.
+        guard let changed = try? write(), changed || recovering else { return }
+        reload("LotsRecentNotes")
+        reload("LotsSelectedNote")
     }
 }

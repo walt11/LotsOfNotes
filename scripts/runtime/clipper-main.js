@@ -82,7 +82,8 @@ function install({app, ipcMain, BrowserWindow, shellWindows, indexFile}) {
     // Only the two canonical read-only destinations supported by the iOS app.
     // Reuse the bounded, expiring queue and the trusted main-frame check.
     const route = /^lotsofnotes:\/\/(note|notebook)\/([0-9a-f]{32})$/i.exec(url);
-    const clip = route ? {appLink:route[1].toLowerCase(), id:route[2].toLowerCase()} : parseClip(url);
+    const automation = /^lotsofnotes:\/\/action\/(new-note|new-notebook|tag|filter)\?([^#]{1,20000})$/.exec(url);
+    const clip = automation ? {appLink:'action',id:url} : route ? {appLink:route[1].toLowerCase(), id:route[2].toLowerCase()} : parseClip(url);
     if (!clip)
       return;
     expire();

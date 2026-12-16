@@ -17,3 +17,9 @@ The Lots of Notes logo and notebook covers were created for this project. The co
 3. Build the candidate with `python3 scripts/build_mac.py --joplin /path/to/Joplin.app`. Use the existing development identity. Preserve the previous working version until the candidate passes testing.
 4. Run the two-profile Joplin tests, portable round trips and packaged fresh and upgrade scenarios against disposable data. Validate encrypted attachment and note exchanges in both directions. Before migrating personal notes, exercise a disposable server behind the intended proxy with a second client editing the same note.
 5. Run `python3 scripts/verify_bundle.py --manifest release.json`. For a paired release, include `--ios-app` followed by the path to the signed iPhone app. The verifier checks the signatures and compares packaged interface files with source. The manifest records versions and SHA-256 hashes, without signing identities or account details.
+
+## Local Mac XPS renderer
+
+The Mac app runs a separate LotsXPSPreview filter for XPS and OXPS. It takes document bytes on standard input and emits a page count and a single PNG. It has no document path, network service or general-purpose document opener.
+
+The first build downloads the pinned MuPDF 1.28.7 source archive from Artifex, verifies its SHA-256 and builds static libraries under ~/Library/Caches/LotsOfNotes. Subsequent builds reuse that cache. The app includes the filter source, build script, upstream source reference and AGPL license in Contents/Resources/XPS. Keep these with the signed helper.

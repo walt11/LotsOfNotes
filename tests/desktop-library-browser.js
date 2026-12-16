@@ -63,6 +63,18 @@ async function runDesktopLibraryRegression(ui, assert) {
   assert(row.clientHeight===29&&row.querySelector('strong').clientWidth>=100&&row.querySelector('[aria-label="Read only"]'),'compact name before status');
   assert($('.ln-listfoot details').textContent.includes('Projects / Lake survey / Planning / Field guides / Inspection checklists'),'full notebook path');
   await act('sidebar');
+  const fold = i => $('.ln-bookrow [data-section="b'+i+'"]');
+  const branch = i => $('.ln-bookrow [data-book-id="b'+i+'"]');
+  assert(fold(0).getAttribute('aria-expanded')==='false' && !branch(1),'new tree starts folded');
+  for(let i=0;i<4;i++){
+    fold(i).click();
+    assert(branch(i+1) && !branch(i+2),'one level per disclosure '+i);
+  }
+  fold(1).click();
+  fold(1).click();
+  assert(branch(2) && !branch(3),'closing a parent forgets deeper disclosures');
+  fold(2).click();
+  fold(3).click();
   assert($('.ln-bookrow .selected .clip').clientWidth>=100,'nested notebook visible');
   $('[data-book-id=b4]').click();
   const savedScroll=950;

@@ -132,12 +132,56 @@ final class JoplinServer {
     r.httpBody = data
     return r
   }
-  private func check(_ response: URLResponse, body: Data) throws {
+  // Server errors can echo note text, file names, credentials and stack traces.
+  // Translate known validation errors without passing the response to UI or logs.
+  static func rejectionReason(_ info: Object, status: Int) -> String {
+    let nested = info["error"] as? Object
+    let messages = [info["error"], info["message"], nested?["message"], nested?["error"],
+                    info["code"], nested?["code"]].compactMap { $0 as? String }
+    let text = messages.map { String($0.prefix(1024)).lowercased() }.joined(separator:" ")
+    if text.contains("only resource blobs can be associated with a share") {
+      return "The server only accepts a sharing ID in the URL for attachment files. Update the app and retry."
+    }
+    if text.contains("contains a null byte") {
+      let field = text.contains("its title contains") ? "title" : text.contains("its body contains") ? "body" : "data"
+      return "The item’s " + field + " contains an invisible null character that Joplin cannot store."
+    }
+    if text.contains("share not found") || text.contains("sharenotfound") {
+      return "The server cannot find the notebook share. Check whether the notebook is still shared with this account."
+    }
+    if text.contains("id does not match its name") {
+      return "The item ID and its sync filename disagree. Keep your local edits and recover a separate copy."
+    }
+    if text.contains("cannot change its type") {
+      return "The server already uses this ID for a different item type. Recover a separate copy."
+    }
+    if text.contains("name cannot be empty") { return "The server received an empty item name." }
+    if text.contains("quota") || text.contains("storage limit") || text.contains("max_total_item_size") {
+      return "Your account has reached its storage limit. Free up server space and retry."
+    }
+    if text.contains("too large") || text.contains("max_item_size") || text.contains("maximum item size") {
+      return "This item exceeds the server’s size limit. Check the size of the note and its attachments."
+    }
+    if text.contains("read-only") || text.contains("read only") || text.contains("readonly") {
+      return "The server says this item is read-only. Ask the notebook owner for edit access."
+    }
+    if status == 403 || text.contains("permission denied") || text.contains("not allowed") {
+      return "The server denied access. Check your account and notebook permissions."
+    }
+    return messages.allSatisfy { $0.isEmpty }
+      ? "The server returned no explanation. Check the Joplin Server log for this upload."
+      : "The server returned an unrecognized error. Check the Joplin Server log for this upload."
+  }
+
+  private func check(_ response: URLResponse, body: Data, writingItem: Bool = false) throws {
     guard let status = (response as? HTTPURLResponse)?.statusCode else {
       throw URLError(.badServerResponse)
     }
     if (200..<300).contains(status) { return }
     let info = (try? Self.obj(body)) ?? [:]
+    if writingItem && [400, 403, 422].contains(status) {
+      throw JoplinFault.uploadRejected(status, Self.rejectionReason(info,status:status))
+    }
     let code = info["code"] as? String ?? ""
     if (300..<400).contains(status) {
       throw JoplinFault.message("The server redirected the request. Enter its final HTTPS address.")
@@ -203,11 +247,13 @@ final class JoplinServer {
     return (bytes, Validator(response: http))
   }
   func writeItem(
-    _ method: String, path: String, session: JoplinCredentials, query: [URLQueryItem] = [],
+    _ method: String, path: String, session: JoplinCredentials,
     data: Data?, previous: Validator?
   ) async throws {
+    // Serialized items carry share_id in their content. Only .resource/
+    // binaries use the URL parameter (see binaryRequest).
     var req = try request(
-      base: session.base, token: session.sessionID, method: method, path: path, query: query,
+      base: session.base, token: session.sessionID, method: method, path: path, query: [],
       data: data, json: false)
     if let previous {
       if let tag = previous.etag {
@@ -219,7 +265,7 @@ final class JoplinServer {
       req.setValue("*", forHTTPHeaderField: "If-None-Match")
     }
     let (bytes, response) = try await network.data(for: req)
-    try check(response, body: bytes)
+    try check(response, body: bytes, writingItem:true)
   }
   func object(
     _ method: String, _ path: String, _ session: JoplinCredentials, query: [URLQueryItem] = [],
@@ -267,7 +313,7 @@ final class JoplinServer {
     let r = try binaryRequest("PUT",name:name,session:session,shareID:shareID)
     do {
       let (body, response) = try await network.upload(for: r, fromFile: file)
-      try check(response, body: body)
+      try check(response, body: body, writingItem:true)
     } catch { throw binaryFailure(error,request:r) }
   }
 }

@@ -2,6 +2,8 @@
 (() => {
   'use strict';
   const modes = ['text','thumbnail','small','medium','large'];
+  const layouts = new Map([['row','File row'],['preview','Preview'],
+    ['compact','Compact Link'],['full','Full Filename']]);
   const reference = /^:\/([a-f0-9]{32})$/i;
   const selector = '[data-lon-image],[data-lon-href]';
   const widgetSelector = '[data-lon-attachment-ui]';
@@ -31,8 +33,9 @@
     return {name,label:(!image && !long && caption) || name,
       description:caption && caption !== name && (long || image) ? caption : ''};
   }
+  function paged(info) {return info.kind === 'pdf' || info.kind === 'xps';}
   function description(info) {
-    const type = info.kind === 'pdf' ? 'PDF' : info.kind === 'image' ? 'Image' : info.kind === 'text' ? 'Text file' : 'File';
+    const type = paged(info) ? info.kind.toUpperCase() : info.kind === 'image' ? 'Image' : info.kind === 'text' ? 'Text file' : 'File';
     const size = Number(info.size);
     if (!Number.isFinite(size) || size <= 0) return type;
     if (size < 1024) return type + ' · ' + size + ' B';
@@ -48,6 +51,7 @@
     const infoFor = options.attachmentInfo || ((id, n) => window.notesAPI.attachmentInfo(id, n));
     const pageFor = options.previewAttachment || ((id, n, page, size) => window.notesAPI.previewAttachment(id, n, page, size));
     const downloadFor = options.downloadAttachment || ((id, n) => window.notesAPI.downloadAttachment(id, n));
+    const saveOriginal = options.saveAttachment || window.notesAPI?.saveAttachment;
     const downloadMode = options.attachmentDownloadMode || (() => window.LotsAccount?.attachmentDownloadMode?.() || 'note');
     function openNoteDownloads() {
       return downloadMode() === 'note' && !document.hidden && !visual.closest('[inert],[hidden]');
@@ -63,25 +67,360 @@
       return allowed(n) && !n.readOnly && !n.trashed && !!options.canEdit?.();
     }
     function defaultMode(r) {
-      return ['image','pdf'].includes(r.info.kind) ? 'medium' : 'text';
+      return ['image','xps','pdf'].includes(r.info.kind) ? 'medium' : 'text';
+    }
+    function layoutFor(r) {
+      if (r.info.kind === 'image') return '';
+      const layout = (!editable() ? r.sessionStyle : undefined) ?? r.chip.dataset.lonAttachmentStyle;
+      // Old notes stored only the size. Keep text links compact and honor
+      // existing preview sizes without rewriting the saved attachment.
+      if (r.info.kind === 'xps' && r.sessionMode && r.sessionMode !== 'text') return 'preview';
+      if (layouts.has(layout)) return layout;
+      const mode = (!editable() && r.sessionMode) || r.chip.dataset.lonAttachmentMode || defaultMode(r);
+      return mode === 'text' ? 'compact' : 'preview';
     }
     function modeFor(r) {
       const stored = r.chip.dataset.lonAttachmentMode;
-      if (!editable() && r.sessionMode)
+      if (r.sessionMode && (!editable() || r.info.kind === 'xps'))
         return r.sessionMode === 'original' ? defaultMode(r) : r.sessionMode;
+      const layout = layoutFor(r);
+      if (layout === 'compact' || layout === 'full') return 'text';
+      if (layout === 'row') return 'thumbnail';
+      if (layout === 'preview' && (!modes.includes(stored) || stored === 'text'))
+        return defaultMode(r) === 'text' || stored === 'text' ? 'small' : defaultMode(r);
       return modes.includes(stored) ? stored : defaultMode(r);
     }
     function renderable(r) {
       return !r.previewFailed && !cacheState(r) && r.info.state === 'ready' &&
         r.info.local !== false && r.info.canPreview === true && r.info.previewSupported !== false &&
-        ['image','pdf','text'].includes(r.info.kind);
+        ['image','xps','pdf','text'].includes(r.info.kind);
+    }
+    // Only the selected picture has an overlay. Keep transient controls inside
+    // the attachment UI so copy, history and saved markup never include them.
+    let active = null;
+    function dismiss() {
+      if (!active) return;
+      const {more, panel, listeners} = active;
+      active = null;
+      listeners.abort();
+      panel?.remove();
+      more.setAttribute('aria-expanded','false');
+      more.closest('.lon-file')?.removeAttribute('data-actions');
+    }
+    function reveal(r) {
+      if (active?.record === r) return;
+      dismiss();
+      const listeners = new AbortController();
+      active = {record:r, more:r.more, listeners};
+      r.widget.dataset.actions = '';
+      if (r.photo) {
+        // A tall photo may start above the visible part of the note.
+        const frame = r.view.getBoundingClientRect();
+        const top = visual.closest('.lon-page-scroll')?.getBoundingClientRect().top || 0;
+        r.grip.style.top = r.more.style.top = Math.max(0, Math.min(frame.height-44, Math.max(0,top-frame.top)+4))+'px';
+      }
+      const capture = {capture:true, signal:listeners.signal};
+      const outside = e => { if (!r.widget.contains(e.target)) dismiss(); };
+      document.addEventListener('pointerdown', outside, capture);
+      document.addEventListener('focusin', outside, capture);
+      document.addEventListener('keydown', e => {
+        if (e.key !== 'Escape') return;
+        e.preventDefault(); e.stopPropagation();
+        dismiss();
+        (r.photo ? r.view : r.more).focus({preventScroll:true});
+      }, capture);
+      window.addEventListener('resize', dismiss, capture);
+      document.addEventListener('scroll', e => {
+        if (!active?.panel?.contains(e.target)) dismiss();
+      }, capture);
+    }
+    function showActions(r, point) {
+      if (!live(r)) return;
+      if (active?.record === r && active.panel) { dismiss(); return; }
+      reveal(r);
+      const panel = element('span','lon-file-actions');
+      active.panel = panel;
+      panel.setAttribute('popover','manual');
+      panel.setAttribute('role','group');
+      panel.setAttribute('aria-label','Attachment actions');
+      r.widget.append(panel);
+      r.more.setAttribute('aria-expanded','true');
+      function item(label, handler, style) {
+        const b = control(label,label);
+        if (style) b.className = style;
+        b.onclick = e => {
+          e.stopPropagation();
+          if (active?.panel === panel && live(r)) handler();
+        };
+        panel.append(b);
+        return b;
+      }
+      item(r.info.kind === 'xps' ? 'Open original externally…' : r.info.kind === 'image' ? 'Open image' : 'Open attachment', () => { dismiss(); acquire(r,true); });
+      if (saveOriginal) item(window.notesAPI?.saveAttachmentLabel || 'Save attachment as…', async () => {
+        dismiss();
+        if (!live(r) || r.saving) return;
+        r.saving = true;
+        try {
+          if (cacheState(r)) await acquire(r,false);
+          if (live(r) && !cacheState(r)) await saveOriginal(r.id,r.noteId);
+        } catch (error) { if (live(r)) options.report?.(error); }
+        finally { r.saving = false; }
+      });
+      if (r.info.kind !== 'image') {
+        const filename = element('span','lon-file-filename',r.name);
+        panel.prepend(filename);
+        panel.append(element('span','lon-file-section',editable() ? 'Display style' : 'Display style for this view'));
+        for (const [style,label] of layouts) {
+          if (style === 'preview' && !renderable(r) && !r.info.previewSupported) continue;
+          const b = item(label, () => {
+            dismiss();
+            // Choosing Preview explicitly leaves Thumbnail. File row also
+            // renders a thumbnail, but can have a larger saved size to keep.
+            const size = style === 'preview' && r.chip.dataset.lonAttachmentMode === 'thumbnail'
+              ? 'medium' : '';
+            if (editable() && options.setStyle) {
+              r.sessionMode = '';
+              r.sessionStyle = undefined;
+              options.setStyle(r.chip,style,size);
+            } else {
+              r.sessionMode = size;
+              r.sessionStyle = style;
+            }
+            updateMode(r);
+          });
+          b.dataset.layout = style;
+          b.setAttribute('aria-pressed',String(style === layoutFor(r)));
+        }
+      }
+      if ((r.info.kind === 'image' || layoutFor(r) === 'preview') && r.verified && renderable(r)) {
+        panel.append(element('span','lon-file-section',(r.info.kind === 'image' ? 'Image size' : 'Preview size') + (editable() ? '' : ' for this view')));
+        for (const option of r.select.options) {
+          if (option.value === 'text' && r.info.kind !== 'image') continue;
+          const b = item(option.value === 'text' ? 'Text link' : option.textContent, () => {
+            dismiss();
+            r.select.value = option.value;
+            r.select.dispatchEvent(new Event('change',{bubbles:true}));
+          });
+          b.dataset.size = option.value;
+          b.setAttribute('aria-pressed',String(option.selected));
+        }
+      }
+      if (editable() && options.removeAttachment) item('Delete attachment…', () => {
+        panel.replaceChildren(element('span','lon-file-question','Remove this attachment from this note? Other copies will stay in place.'));
+        const cancel = item('Cancel',dismiss);
+        item('Delete attachment', () => {
+          dismiss();
+          if (editable()) options.removeAttachment(r.chip);
+        }, 'lon-file-delete');
+        cancel.focus({preventScroll:true});
+      }, 'lon-file-delete');
+      panel.showPopover();
+      const rect = r.more.getBoundingClientRect();
+      const x = point?.x ?? rect.right, y = point?.y ?? rect.bottom;
+      const viewport = window.visualViewport;
+      const left = viewport?.offsetLeft || 0, top = viewport?.offsetTop || 0;
+      const width = viewport?.width || innerWidth, height = viewport?.height || innerHeight;
+      panel.style.maxHeight = Math.max(44,height-16)+'px';
+      panel.style.left = Math.max(left+8, Math.min(x-panel.offsetWidth,left+width-panel.offsetWidth-8))+'px';
+      panel.style.top = Math.max(top+8, Math.min(y+4,top+height-panel.offsetHeight-8))+'px';
+      panel.querySelector('button').focus({preventScroll:true});
+    }
+    // Keep the move entirely inside this editor. No file bytes, HTML or
+    // resource references are placed on the system drag board.
+    let drag;
+    function destination(x,y) {
+      const hit = document.elementFromPoint(x,y);
+      if (!hit || !visual.contains(hit) || hit.closest('pre,code,.lon-formula')) return;
+      const section = hit.closest('summary')?.parentElement;
+      const other = hit.closest('[data-lon-image],[data-lon-href]');
+      const range = document.createRange();
+      if (section?.matches('details')) {
+        const body = section.querySelector(':scope > summary + div:last-child') || section;
+        range.selectNodeContents(body); range.collapse(false);
+        return {range,section,box:hit.closest('summary').getBoundingClientRect()};
+      }
+      if (other) {
+        if (other === drag.record.chip) return;
+        const box = other.getBoundingClientRect();
+        const after = y > box.top+box.height/2;
+        if (after) range.setStartAfter(other); else range.setStartBefore(other);
+        range.collapse(true);
+        return {range,box:{left:box.left,width:box.width,bottom:after ? box.bottom : box.top}};
+      }
+      const caret = document.caretRangeFromPoint?.(x,y);
+      if (!caret || !visual.contains(caret.startContainer)) return;
+      const node = caret.startContainer;
+      const parent = node.nodeType === 1 ? node : node.parentElement;
+      if (parent.closest('summary,pre,code,a,[contenteditable=false],.lon-formula,[data-lon-href],[data-lon-image]') ||
+          parent.matches('table,thead,tbody,tr,ul,ol')) return;
+      const rect = caret.getBoundingClientRect();
+      return rect.height ? {range:caret,caret:rect} : {range:caret,box:hit.getBoundingClientRect()};
+    }
+    function startDrag(r,event,stopHold) {
+      if (!editable() || !options.moveAttachment || !live(r) || !event.isPrimary || event.button !== 0) return;
+      const handle = event.target.closest('.lon-file-grip');
+      if (!handle && (event.pointerType !== 'mouse' || event.target.closest('button,select,.lon-file-actions'))) return;
+      if (handle || event.pointerType === 'mouse') event.preventDefault();
+      drag?.cancel();
+      const controller = new AbortController(), opts = {capture:true,signal:controller.signal};
+      const scroll = visual.closest('.lon-page-scroll');
+      let marker, frame, x = event.clientX, y = event.clientY;
+      const opened = new Set();
+      function finish(target) {
+        controller.abort();
+        cancelAnimationFrame(frame);
+        marker?.remove();
+        delete r.widget.dataset.moving;
+        drag = null;
+        for (const section of opened) {
+          if (!target || !section.contains(target.range.startContainer)) section.open = false;
+        }
+        if (target && live(r) && editable()) options.moveAttachment(r.chip,target.range);
+      }
+      drag = {record:r,cancel:()=>finish(null)};
+      function draw() {
+        if (!live(r) || !editable()) return finish(null);
+        const bounds = scroll?.getBoundingClientRect();
+        if (bounds && x >= bounds.left && x <= bounds.right && y >= bounds.top && y <= bounds.bottom) {
+          if (y < bounds.top+36) scroll.scrollTop -= 9;
+          else if (y > bounds.bottom-36) scroll.scrollTop += 9;
+        }
+        const target = destination(x,y);
+        marker.hidden = !target;
+        if (target) {
+          const {section,box,caret} = target;
+          if (section && !section.open) {opened.add(section); section.open = true;}
+          Object.assign(marker.style, {left:(caret || box).left+'px',top:(caret ? caret.top : box.bottom-2)+'px',
+              width:(caret ? 3 : box.width)+'px',height:(caret ? caret.height : 3)+'px'});
+        }
+        frame = requestAnimationFrame(draw);
+      }
+      document.addEventListener('pointermove', e => {
+        if (e.pointerId !== event.pointerId) return;
+        x = e.clientX; y = e.clientY;
+        if (marker || Math.hypot(x-event.clientX,y-event.clientY)<6) return;
+        stopHold(); dismiss();
+        marker = element('div','lon-file-drop');
+        marker.setAttribute('aria-hidden','true');
+        document.body.append(marker);
+        r.widget.dataset.moving = '';
+        draw();
+      },opts);
+      document.addEventListener('pointerup', e => {
+        if (e.pointerId !== event.pointerId) return;
+        const target = marker && destination(e.clientX,e.clientY);
+        if (target?.section) target.section.open = true;
+        finish(target);
+      },opts);
+      document.addEventListener('pointercancel',e => {
+        if (e.pointerId === event.pointerId) finish(null);
+      },opts);
+      document.addEventListener('keydown', e => { if (e.key === 'Escape') finish(null); },opts);
+      window.addEventListener('blur',drag.cancel,opts);
+    }
+    function wireActions(r) {
+      const {widget, view, more} = r;
+      more.onclick = () => showActions(r);
+      widget.addEventListener('dragstart',e => e.preventDefault());
+      widget.addEventListener('pointerdown', e => startDrag(r,e,() => {
+        cancel(); suppressUntil = Date.now()+900;
+      }));
+      let hold, start, suppressUntil = 0;
+      function cancel() { clearTimeout(hold); start = null; }
+      widget.addEventListener('pointerdown', e => {
+        cancel();
+        if (!e.isPrimary || e.button !== 0 || e.target.closest('button,select,.lon-file-actions')) return;
+        suppressUntil = 0;
+        start = {x:e.clientX,y:e.clientY};
+        hold = setTimeout(() => {
+          if (!start || !live(r)) return;
+          if (drag?.record === r) drag.cancel();
+          suppressUntil = Date.now()+900;
+          showActions(r,start);
+          cancel();
+        },500);
+      });
+      widget.addEventListener('pointermove', e => {
+        if (start && Math.hypot(start.x-e.clientX,start.y-e.clientY)>10) cancel();
+      });
+      // WebKit can omit pointerup when the editor cancels the tap to keep
+      // the keyboard closed. Never leave the hold timer armed after touchend.
+      for (const type of ['pointercancel','pointerup','pointerleave','touchend','touchcancel'])
+        widget.addEventListener(type,cancel,{passive:true});
+      widget.addEventListener('contextmenu', e => {
+        if (e.target.closest('select,.lon-file-actions')) return;
+        e.preventDefault(); e.stopPropagation(); cancel();
+        if (active?.record !== r || !active.panel) showActions(r,{x:e.clientX,y:e.clientY});
+      });
+      view.addEventListener('click', e => {
+        if (!r.photo || !live(r) || e.target.closest('button') || Date.now()<suppressUntil) return;
+        if (active?.record === r) dismiss();
+        else reveal(r);
+      });
+      view.addEventListener('keydown', e => {
+        if (r.photo && ['Enter',' '].includes(e.key)) {
+          e.preventDefault(); showActions(r);
+        }
+      });
+    }
+    // Measure only the display button. Its contents never enter the note.
+    function fitName(r) {
+      const button = r.open, name = r.displayName;
+      if (!name) return;
+      button.textContent = name;
+      const fits = () => button.scrollWidth <= button.clientWidth && button.scrollHeight <= button.clientHeight + 1;
+      if (layoutFor(r) === 'full' || !button.clientWidth || fits()) return;
+      const parts = Array.from(new Intl.Segmenter(undefined,{granularity:'grapheme'}).segment(name),s=>s.segment);
+      let lo = 0, hi = parts.length - 1;
+      const shorten = length => {
+        const tail = Math.min(length,Math.max(4,Math.floor(length * .46)));
+        return parts.slice(0,length-tail).join('')+'…'+parts.slice(parts.length-tail).join('');
+      };
+      while (lo < hi) {
+        const mid = Math.ceil((lo+hi)/2);
+        button.textContent = shorten(mid);
+        if (fits()) lo = mid;
+        else hi = mid-1;
+      }
+      button.textContent = shorten(lo);
     }
     function updatePicker(r) {
       // No disabled or hidden menu for VoiceOver to discover on a plain file.
       const preview = r.verified && renderable(r);
-      const label = preview && r.mode !== 'text' ? r.label : r.name;
-      if (r.open.textContent !== label) r.open.textContent = label;
+      const image = r.info.kind === 'image';
+      const photo = image && r.mode !== 'text';
+      if (active?.record === r && (photo !== r.photo || !r.visible)) dismiss();
+      r.photo = photo;
+      r.widget.toggleAttribute('data-photo',photo);
+      r.header.hidden = photo;
+      if (image) r.open.removeAttribute('title');
+      const actionsHost = photo ? r.widget : r.header;
+      if (r.grip.parentNode !== actionsHost) actionsHost.prepend(r.grip);
+      r.grip.hidden = !editable() || !options.moveAttachment;
+      if (r.more.parentNode !== actionsHost) actionsHost.append(r.more);
+      const layout = layoutFor(r);
+      if (layout) r.widget.dataset.layout = layout;
+      else delete r.widget.dataset.layout;
+      r.meta.hidden = image || layout === 'compact';
+      r.more.hidden = false;
+      if (photo) {
+        r.view.tabIndex = 0;
+        r.view.setAttribute('role','button');
+        r.view.setAttribute('aria-label',(r.chip.dataset.lonAlt || 'Image') + ', show image actions');
+      } else {
+        r.view.removeAttribute('role'); r.view.removeAttribute('tabindex'); r.view.removeAttribute('aria-label');
+      }
+      // Some importers append a size to the original link caption. Keep it in
+      // the saved note, but show the size only once on the card.
+      const caption = r.label.replace(/\s*\([\d.,]+\s*[KMGT]?i?B\)$/i,'');
+      r.displayName = image ? 'Image' : layout === 'preview' && preview && !r.chip.dataset.lonAttachmentStyle
+        ? caption || r.name : r.name;
+      const ext = r.name.match(/\.([a-z0-9]{1,5})$/i)?.[1];
+      r.badge.textContent = ext?.toUpperCase() || 'FILE';
+      r.badge.hidden = layout !== 'compact' && !(layout === 'row' && r.view.hidden);
+      fitName(r);
       if (r.open.title) r.open.setAttribute('aria-label',r.open.title);
+      r.select.hidden = true;
       if (!preview) r.select.remove();
       else if (!r.select.parentNode) r.open.after(r.select);
       if (r.disclose) {
@@ -151,10 +490,11 @@
       b.className = 'lon-file-retry'; b.onclick = action; r.view.append(b);
     }
     function pageState(r) {
-      const pdf = r.verified && r.info.kind === 'pdf' && r.mode !== 'text' && !cacheState(r);
-      r.nav.hidden = !pdf;
-      r.prev.disabled = !pdf || r.page <= 1;
-      r.next.disabled = !pdf || r.page >= r.total;
+      const paging = layoutFor(r) === 'preview' && ['small','medium','large'].includes(r.mode) &&
+        r.verified && paged(r.info) && r.total > 1 && !cacheState(r);
+      r.nav.hidden = !paging;
+      r.prev.disabled = !paging || r.page <= 1;
+      r.next.disabled = !paging || r.page >= r.total;
       r.counter.textContent = r.total ? r.page + ' / ' + r.total : 'Page ' + r.page;
       r.counter.setAttribute('aria-label', r.total ? 'Page '+r.page+' of '+r.total : 'Page '+r.page);
     }
@@ -178,7 +518,15 @@
       r.download.textContent = label[state] || '';
       r.download.setAttribute('aria-label', (label[state] || 'Download')+' '+r.label);
       r.open.disabled = state === 'encrypted';
-      const verb = state && state !== 'encrypted' ? 'Download and open ' : 'Open ';
+      const verb = r.info.kind === 'xps' ? 'Preview inline ' :
+        state && state !== 'encrypted' ? 'Download and open ' : 'Open ';
+      if (!state && r.info.kind === 'xps' && (r.previewFailed || r.info.state !== 'ready')) {
+        r.transfer.hidden = false;
+        r.download.hidden = true;
+        r.transferStatus.textContent = r.info.state === 'too-large'
+          ? 'This XPS exceeds the 64 MiB inline preview limit.'
+          : 'Could not preview this XPS. Select the filename to retry.';
+      }
       r.open.title = verb + (r.info.title || r.label);
       r.open.setAttribute('aria-label', verb + r.label);
       if (state !== 'downloading' || !r.visible || transfers.has(r.id)) {
@@ -189,6 +537,18 @@
         r.poll = setTimeout(() => {r.poll = 0; if (live(r) && r.visible) resolveInfo(r, true);}, 1000);
       }
       return state;
+    }
+    function previewXPS(r) {
+      if (!live(r)) return;
+      // A click is a temporary display choice, even in a read-only note.
+      // Download completion calls updateMode without opening the original.
+      r.sessionMode = r.mode === 'large' ? 'medium' : 'large';
+      r.deferred = false;
+      if (cacheState(r)) return acquire(r,false);
+      if (r.previewFailed || r.info.state !== 'ready') {
+        r.page = 1;
+        resolveInfo(r,true);
+      } else updateMode(r);
     }
     function openFile(r) {
       return Promise.resolve().then(() => live(r) && options.onOpen?.(r.id, r.noteId))
@@ -259,48 +619,62 @@
       const originalBounds = r.originalWidth || r.originalHeight;
       r.widget.style.width = Math.max(145, originalBounds ? width+2 : Math.min(430,width+2))+'px';
     }
-    function request(r) {
+    function request(r, targetPage) {
       if (!live(r) || !r.visible || !r.info || !r.widget || !renderable(r) ||
-          r.pending || r.loaded || r.deferred) return;
+          r.pending || (r.loaded && !targetPage) || r.deferred) return;
       // A file saved as text must pass the same decoder before offering sizes.
       // Probe only local, visible files, at the smallest supported resolution.
       const probe = r.mode === 'text';
       if (probe && r.verified) return;
-      const serial = ++r.serial, page = probe ? 1 : r.page;
+      const serial = ++r.serial, page = probe ? 1 : targetPage || r.page;
+      const turning = !!targetPage && r.loaded;
+      const failed = () => {
+        if (!turning) return unavailable(r);
+        pageState(r);
+        r.counter.textContent = r.page+' / '+r.total+' · Page '+page+' failed. Retry with arrow.';
+        r.counter.setAttribute('aria-label',r.counter.textContent);
+      };
       r.pending = true;
       if (!probe) {
         r.view.setAttribute('aria-busy','true');
-        r.view.replaceChildren(element('span','lon-file-message','Loading preview…'));
+        if (turning) {
+          r.prev.disabled = r.next.disabled = true;
+          r.counter.textContent = 'Loading page '+page+'…';
+        } else r.view.replaceChildren(element('span','lon-file-message','Loading preview…'));
       }
       enqueue(r, async () => {
         const valid = () => live(r) && r.visible && serial === r.serial && renderable(r);
         if (!valid()) return;
         try {
           const resolution = {text:128, thumbnail:256, small:512, medium:896, large:1500}[r.mode];
-          const result = await pageFor(r.id, r.noteId, page, resolution);
+          let result = await pageFor(r.id, r.noteId, page, resolution);
           if (!valid()) return;
           if (result && transferStates.has(result.state)) {setInfo(r, result); return;}
           if (!result || result.canPreview === false || (result.state && result.state !== 'ready')) {
-            unavailable(r); return;
+            failed(); return;
+          }
+          if (r.info.kind === 'xps' && result.xps) {
+            result = await window.LotsXPS.render(result.xps,page,resolution,valid);
+            if (!valid()) return;
           }
           let preview;
           if (r.info.kind === 'text' && typeof result.text === 'string' && result.text.length) {
             if (!probe) preview = element('pre', 'lon-file-text', result.text);
-          } else if (['pdf','image'].includes(r.info.kind) && typeof result.dataUrl === 'string' &&
+          } else if (['pdf','xps','image'].includes(r.info.kind) && typeof result.dataUrl === 'string' &&
                      result.dataUrl.startsWith('data:image/png;base64,')) {
             const img = element('img','lon-file-picture');
             img.draggable = false;
-            img.alt = r.info.kind === 'pdf' ? r.label + ', page ' + page : (r.chip.dataset.lonAlt || r.label);
+            img.alt = paged(r.info) ? r.label + ', page ' + page : (r.chip.dataset.lonAlt || r.label);
             img.src = result.dataUrl;
             await img.decode();
             if (!valid()) return;
-            if (!img.naturalWidth || !img.naturalHeight) {unavailable(r); return;}
+            if (!img.naturalWidth || !img.naturalHeight) {failed(); return;}
             preview = img;
-          } else {unavailable(r); return;}
+          } else {failed(); return;}
           r.verified = true;
           updatePicker(r);
           if (probe) return;
-          makeRoom(r);
+          if (!turning) makeRoom(r);
           r.view.replaceChildren(preview);
           if (preview.localName === 'img') sizePicture(r,preview);
           r.view.style.minHeight = '';
@@ -309,17 +683,17 @@
           r.used = ++order; r.loaded = true;
           pageState(r);
         } catch {
-          if (valid()) unavailable(r);
+          if (valid()) failed();
         } finally {
           if (serial === r.serial) {r.pending = false; r.view?.removeAttribute('aria-busy');}
         }
       });
     }
     function navigate(r, page) {
-      if (!live(r) || r.mode === 'text' || r.info.kind !== 'pdf' || !r.total) return;
+      if (!live(r) || r.nav.hidden || r.mode === 'text' || !paged(r.info) || !r.total) return;
       const next = Math.min(r.total, Math.max(1, page));
       if (next === r.page) return;
-      r.page = next; r.deferred = false; release(r, true); pageState(r); request(r);
+      r.deferred = false; request(r,next);
     }
     function updateMode(r) {
       if (!r.widget || !live(r)) return;
@@ -361,10 +735,19 @@
       widget.dataset.lonAttachmentUi = '';
       widget.contentEditable = 'false';
       widget.setAttribute('role','group'); widget.setAttribute('aria-label','Attachment: '+r.label);
+      const grip = control('⠿','Drag attachment');
+      grip.className = 'lon-file-grip';
+      const more = control('•••','Attachment actions');
+      more.className = 'lon-file-more';
+      more.setAttribute('aria-expanded','false');
       const header = element('span','lon-file-header');
       const open = control(r.label, 'Open '+r.label);
       open.className = 'lon-file-open'; open.dataset.attachmentAction = 'open';
-      open.addEventListener('click', () => acquire(r, true));
+      open.addEventListener('click', e => {
+        e.preventDefault();
+        if (r.info.kind === 'xps') previewXPS(r);
+        else acquire(r,true);
+      });
       const select = element('select','lon-file-mode');
       select.setAttribute('aria-label','Preview size or text link for '+r.name);
       if (r.description) {
@@ -407,16 +790,20 @@
       transfer.append(transferStatus, download);
       const view = element('span','lon-file-view');
       const nav = element('span','lon-file-nav');
-      nav.setAttribute('role','group'); nav.setAttribute('aria-label','PDF pages');
-      const prev = control('‹','Previous PDF page'), next = control('›','Next PDF page');
+      const format = r.info.kind === 'xps' ? 'XPS' : 'PDF';
+      nav.setAttribute('role','group'); nav.setAttribute('aria-label',format+' pages');
+      const prev = control('‹','Previous '+format+' page'), next = control('›','Next '+format+' page');
       const counter = element('span','lon-file-count');
       counter.setAttribute('aria-live','polite');
       prev.onclick = () => navigate(r,r.page-1); next.onclick = () => navigate(r,r.page+1);
-      nav.append(prev,counter,next); header.append(open); widget.append(header,meta,transfer,view,nav);
+      const badge = element('span','lon-file-badge');
+      badge.hidden = true;
+      badge.setAttribute('aria-hidden','true');
+      nav.append(prev,counter,next); header.append(badge,open); widget.append(header,meta,transfer,view,more,nav);
       for (const type of ['click','dblclick','input','change']) widget.addEventListener(type, e => e.stopPropagation());
       widget.addEventListener('keydown', e => {
         if (!live(r)) return;
-        if (e.target !== select && !e.metaKey && !e.ctrlKey && !e.altKey && r.info.kind === 'pdf' &&
+        if (!nav.hidden && e.target !== select && !e.metaKey && !e.ctrlKey && !e.altKey && paged(r.info) &&
             ['ArrowLeft','ArrowRight'].includes(e.key)) {
           e.preventDefault(); navigate(r, r.page + (e.key === 'ArrowLeft' ? -1 : 1));
         }
@@ -431,7 +818,10 @@
       r.chip.setAttribute('role','presentation'); r.chip.removeAttribute('tabindex');
       r.chip.append(widget);
       options.onBuild?.();
-      Object.assign(r, {widget,select,view,nav,prev,next,counter,meta,open,transfer,transferStatus,download});
+      Object.assign(r, {widget,badge,select,view,nav,prev,next,counter,meta,open,transfer,transferStatus,download,header,more,grip});
+      r.nameObserver = new ResizeObserver(() => fitName(r));
+      r.nameObserver.observe(open);
+      wireActions(r);
     }
     function setInfo(r, info) {
       if (r.info && (r.previewFailed || r.info.state !== info.state || r.info.kind !== info.kind ||
@@ -444,7 +834,7 @@
       r.info = info;
       build(r);
       r.name = info.title?.trim() || r.name;
-      r.meta.textContent = (info.title && info.title !== r.label ? info.title+' · ' : '') + description(info);
+      r.meta.textContent = description(info);
       updateMode(r);
     }
     function resolveInfo(r, force = false) {
@@ -486,6 +876,7 @@
         if (!r || !live(r)) continue;
         r.visible = entry.isIntersecting;
         if (!r.visible) {
+          if (active?.record === r) dismiss();
           clearTimeout(r.poll); r.poll = 0;
           release(r, true); r.deferred = false; considerAuto(r);
         } else if (r.info) {
@@ -504,10 +895,13 @@
       }
     }, {root:null,rootMargin:'0px'}) : null;
     function forget(r) {
+      if (drag?.record === r) drag.cancel();
+      if (active?.record === r) dismiss();
       observer?.unobserve(r.chip);
       inWindow?.unobserve(r.chip);
       cancelAuto(r);
       clearTimeout(r.poll);
+      r.nameObserver?.disconnect();
       release(r); r.widget?.remove();
       if (r.attrs) {
         for (const [name,value] of [['role',r.attrs.role],['tabindex',r.attrs.tab],['contenteditable',r.attrs.editable]]) {
@@ -567,7 +961,7 @@
       queueMicrotask(() => {refreshQueued = false; refresh();});
     });
     changes.observe(visual,{subtree:true,childList:true,attributes:true,
-      attributeFilter:['data-lon-image','data-lon-href','data-lon-attachment-mode']});
+      attributeFilter:['data-lon-image','data-lon-href','data-lon-attachment-mode','data-lon-attachment-style']});
     window.addEventListener('lots-privacy-change', clear);
     function reevaluate() {
       for (const r of records.values()) {

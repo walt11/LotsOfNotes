@@ -20,7 +20,7 @@ PRODUCT_NAME = "Lots of Notes"
 BUNDLE_ID = "net.lotsofnotes.mac-desktop"
 VERSION = "3.7.24"
 APP_VERSION = "1.1.0"
-APP_BUILD = "22"
+APP_BUILD = "43"
 EXPECTED_HEADER = "d85f871a957954e20d13b017ed8e845097d1a6396a404b72a7afd8bfeb674343"
 BLOCK_SIZE = 4 * 1024 * 1024
 
@@ -132,12 +132,13 @@ html[data-lots-window] body > :not(#lots-app) { display:none !important }
                  'export.css', 'find-replace.css', 'attachments.css', 'table-editor.css']:
         if (folder / name).exists():
             markup = markup.replace('</head>', f'<link rel="stylesheet" href="lots/{name}">\n</head>')
-    tags = []
+    policy = html.escape((folder / 'privacy-policy.txt').read_text())
+    tags = [f'<template id="lots-privacy-policy">{policy}</template>']
     if (folder / 'view.html').exists():
         tags.append((folder / 'view.html').read_text())
     for name in ['menu-keys.js', 'privacy.js', 'publish.js', 'account.js', 'templates.js', 'history.js',
                  'organization.js', 'import-upnote.js', 'markdown.js', 'portable-format.js', 'portable.js', 'export.js', 'adapter.js', 'formula.js', 'popovers.js',
-                 'attachments.js', 'table-editor.js', 'vendor/highlight.min.js', 'code-syntax.js', 'editor.js',
+                 'xps.js', 'attachments.js', 'table-editor.js', 'vendor/highlight.min.js', 'code-syntax.js', 'editor.js',
                  'library-state.js', 'note-tools.js', 'inspector.js', 'writing-settings.js', 'tutorial.js',
                  'saved-searches.js', 'conflict-compare.js', 'find-replace.js', 'clipper.js', 'notebook-covers.js', 'app.js']:
         if name == 'menu-keys.js' or (folder / name).exists():
@@ -162,7 +163,7 @@ def add_changes(archive, runtime_only):
                   'app/note-tools.js', 'app/inspector.js', 'app/export.js',
                   'scripts/joplin-hook.py', 'scripts/account-hook.py', 'scripts/history-hook.py',
                   'scripts/runtime/privacy-auth.swift', 'scripts/runtime/preview-attachment.swift',
-                  'app/popovers.js', 'app/attachments.js', 'app/attachments.css', 'app/table-editor.js', 'app/table-editor.css', 'assets/Logo.png']:
+                  'app/popovers.js', 'app/xps.js', 'app/attachments.js', 'app/attachments.css', 'app/table-editor.js', 'app/table-editor.css', 'assets/Logo.png']:
             if not (ROOT / p).is_file():
                 raise ValueError(f"Required source is missing: {p}")
         for script in ['joplin-hook', 'account-hook', 'history-hook']:
@@ -280,8 +281,18 @@ def customize_bundle(app, temporary, archive_hash, identity):
             '-module-cache-path', temporary / 'swift-module-cache',
             ROOT / 'scripts/runtime' / filename, '-o', helper)
         run('/usr/bin/codesign', '--force', '--sign', identity, '--timestamp=none', helper)
+    xps = contents / 'MacOS/LotsXPSPreview'
+    run('python3', ROOT / 'scripts/build_xps.py', xps)
+    run('/usr/bin/codesign', '--force', '--sign', identity, '--timestamp=none', xps)
     make_icon(contents / 'Resources/icon.icns', temporary)
     (contents / 'Resources/app-update.yml').unlink(missing_ok=True)
+    # Library validation requires Electron and its nested libraries to share a team.
+    # Deep signing alone can leave upstream signatures on these files.
+    for pattern in ('*.dylib', '*.node'):
+        for library in sorted(contents.rglob(pattern)):
+            if library.is_file() and not library.is_symlink():
+                run('/usr/bin/codesign', '--force', '--sign', identity, '--timestamp=none',
+                    '--preserve-metadata=entitlements,flags', library)
     # The notarization ticket covers the unmodified upstream binary only.
     (contents / 'CodeResources').unlink(missing_ok=True)
     run('/usr/bin/codesign', '--force', '--deep', '--sign', identity, '--timestamp=none',

@@ -98,8 +98,13 @@ class Browser:
                         "targetId": target, "flatten": True,
                     })["sessionId"]
                 self.session = sessions[target]
-                if self.js("document.querySelector('#lots-app')?.dataset.ready === 'true'"):
-                    return
+                # Chromium may replace the initial document during this readiness probe.
+                try:
+                    if self.js("document.querySelector('#lots-app')?.dataset.ready === 'true'"):
+                        return
+                except RuntimeError as error:
+                    if 'Inspected target navigated or closed' not in str(error):
+                        raise
             time.sleep(0.2)
         raise TimeoutError("The writing interface did not open")
 
@@ -231,7 +236,7 @@ def exercise(app, profile):
             return books.length === 1 && books[0].title === 'My Notebook';
         })()"""
         driver.wait(single_default, "The new profile did not open with a single default notebook")
-        driver.click('[data-action="all"]')
+        driver.click('.ln-sidebar [data-book-id]')
         driver.click('[data-action="new-note"]')
         driver.set_text(title_selector, note_title)
         driver.set_text(body_selector, body)
@@ -276,8 +281,8 @@ def exercise(app, profile):
         driver.set_text(search, "Nothing matches this search 42")
         driver.wait("document.querySelectorAll('.ln-row').length === 0",
                     "Search did not exclude unrelated notes")
-        driver.click('[data-action="settings"]')
-        driver.click('[data-open="sync-settings"]')
+        driver.click('[data-action="library-menu"]')
+        driver.click('.ln-menu [data-action="sync-settings"]')
         sheet = '.la-sheet[role="dialog"][aria-label="Sync settings"]'
         driver.wait(f"document.querySelector({json.dumps(sheet)})?.getClientRects().length",
                     "Sync settings did not open in the custom sheet")
@@ -310,6 +315,64 @@ def exercise(app, profile):
         driver.wait(formatted, "The bold word did not retain its appearance after relaunch")
         print("Passed persistence of a formatted HTML note through a full app relaunch")
 
+        # All Notes routes new notes to a private Inbox, separate from the starter book.
+        for title in ("First Inbox note", "Second Inbox note"):
+            driver.click('[data-action="all"]')
+            driver.click('[data-action="new-note"]')
+            driver.wait(f"document.querySelector({json.dumps(title_selector)})?.value === ''",
+                        "New note did not open")
+            driver.set_text(title_selector, title)
+            driver.wait(f"""(async () => {{
+                const {{notes, notebooks}} = await window.notesAPI.snapshot();
+                const inbox = notebooks.find(b => b.title === 'Inbox' && !b.shared && !b.readOnly);
+                // The organization service may also have written its metadata folder.
+                return notebooks.filter(b => b.title === 'Inbox').length === 1 &&
+                    notebooks.filter(b => b.title === 'My Notebook').length === 1 &&
+                    !!inbox && notes.some(n => n.title === {json.dumps(title)} && n.notebookId === inbox.id);
+            }})()""", "All Notes should reuse one private Inbox")
+
+
+def exercise_zoom(driver):
+    def send(method, **params):
+        driver.command("Input." + method, params, session=driver.session)
+
+    def key(value, code, modifiers=8):
+        for kind in ("keyDown", "keyUp"):
+            send("dispatchKeyEvent", type=kind, key=value, code=code, modifiers=modifiers)
+
+    driver.js("document.activeElement.blur()")
+    key("0", "Digit0", 4)
+    base = driver.js("window.devicePixelRatio")
+    key("+", "Equal")
+    driver.wait(f"devicePixelRatio > {base}", "Shift plus did not zoom in")
+    key("_", "Minus")
+    driver.wait(f"devicePixelRatio === {base}", "Shift minus did not zoom out")
+    send("dispatchMouseEvent", type="mouseWheel", x=200, y=200, deltaX=0, deltaY=-100, modifiers=8)
+    driver.wait(f"devicePixelRatio > {base}", "Shift wheel did not zoom in")
+    key("0", "Digit0", 4)
+    driver.wait(f"devicePixelRatio === {base}", "Command zero did not reset zoom")
+    send("synthesizePinchGesture", x=200, y=200, scaleFactor=1.25, gestureSourceType="mouse")
+    driver.wait(f"devicePixelRatio > {base}", "Trackpad pinch did not zoom in")
+    key("0", "Digit0", 4)
+    driver.wait(f"devicePixelRatio === {base}", "Pinch zoom did not reset")
+    send("synthesizePinchGesture", x=200, y=200, scaleFactor=0.8, gestureSourceType="mouse")
+    driver.wait(f"devicePixelRatio < {base}", "Trackpad pinch did not zoom out")
+    key("0", "Digit0", 4)
+    driver.wait(f"devicePixelRatio === {base}", "Pinch out did not reset")
+    send("dispatchMouseEvent", type="mouseWheel", x=200, y=200, deltaX=0, deltaY=100, modifiers=8)
+    driver.wait(f"devicePixelRatio < {base}", "Shift wheel did not zoom out")
+    key("0", "Digit0", 4)
+    driver.wait(f"devicePixelRatio === {base}", "Wheel zoom did not reset")
+    assert driver.js("""(() => {
+        const field = document.querySelector('input[data-action="search"]');
+        field.focus();
+        const typed = ['+', '_'].every(key => field.dispatchEvent(new KeyboardEvent('keydown',
+            {key, bubbles:true, cancelable:true, shiftKey:true})));
+        field.blur();
+        return typed;
+    })()"""), "Zoom interfered with typing in search"
+    print("Workspace keyboard, Shift wheel and pinch zoom passed")
+
 
 def exercise_wide_workspace(executable, profile):
     script = (ROOT / "tests/workspace-regression.js").read_text()
@@ -320,6 +383,68 @@ def exercise_wide_workspace(executable, profile):
             }, session=driver.session)
             messages = driver.js(script + f"\nrunWorkspaceRegression({phase})", timeout=120)
             print(*messages, sep="\n")
+
+
+def exercise_xps(driver):
+    import base64
+    from xps_fixture import fixture
+    files = {name: base64.b64encode(data).decode() for name, data in [
+        ("Plan.XPS", fixture()), ("Plan.oxps", fixture(True)), ("Damaged.xps", b"PK\x03\x04broken")]}
+    script = (ROOT / "tests/xps-browser.js").read_text()
+    print(driver.js(script + "\nverifyXPS(" + json.dumps(files) + ")", timeout=60))
+
+
+def exercise_backup_schedule(exe, profile):
+    # Stub just the native directory picker. Run the packaged scheduler and
+    # export path on a disposable library, then simulate an overdue launch.
+    dest=profile/'test destination'
+    dest.mkdir()
+    selector={'folder':str(dest),'inode':dest.stat().st_ino,'device':dest.stat().st_dev}
+    key="'lots-ui-v1.'+encodeURIComponent(window.lotsDraftNamespace||'primary')"
+    prefs="JSON.parse(localStorage.getItem("+key+"))"
+    with launch(exe, profile) as driver:
+        assert_workspace(driver)
+        driver.js("""(async()=>{
+            const first=await notesAPI.createNotebook('Schedule test')
+            await notesAPI.createNote(first,'First note','First body',1)
+            window.LotsExport={...window.LotsExport,chooseBackupFolder:async()=>("""+json.dumps(selector)+""")}
+        })()""")
+        driver.click('#lots-app [data-action="settings"]')
+        driver.click('[data-page="privacy"]')
+        driver.click('.ln-policy summary')
+        assert driver.js("document.querySelector('.ln-policy').open")
+        assert driver.js("document.querySelector('.ln-policy article').innerText.includes('Retention and deletion')")
+        assert driver.js("document.querySelector('.ln-policy [data-open=public-policy]').getClientRects().length > 0")
+        print("Verified offline privacy policy and public link in Mac Settings")
+        driver.click('[data-page="backups"]')
+        driver.click('[data-open="library-backups"]')
+        assert driver.js("document.querySelector('.ln-dialog select[name=hours]').value")=='24'
+        driver.click('.ln-dialog button[type=submit]')
+        driver.wait(prefs+"?.backups?.library?.last","Missing first backup",20)
+        driver.wait("document.querySelector('[data-backup-status]').innerText.includes('Last backup')","Missing status")
+        assert len(list(dest.glob('Snapshot *')))==1
+        driver.js("""(async()=>{
+            const second=await notesAPI.createNotebook('Later')
+            await notesAPI.createNote(second,'Added later','Second body',1)
+        })()""")
+        # Advance the schedule without changing the machine clock.
+        driver.js("(()=>{const k="+key+",p=JSON.parse(localStorage[k]); p.backups.library.last=1;p.backups.library.attempt=1;localStorage[k]=JSON.stringify(p)})()")
+    with launch(exe, profile) as driver:
+        driver.wait(prefs+"?.backups?.library?.last>1","Overdue backup not run on launch",25)
+        copies=sorted(dest.glob('Snapshot *'))
+        assert len(copies)==2, len(copies)
+        manifest=json.loads((copies[-1]/'LotsOfNotes.json').read_text())
+        assert {'First note','Added later'} <= {r['title'] for r in manifest['notes']}
+        driver.click('#lots-app [data-action="settings"]')
+        driver.click('[data-page="backups"]')
+        driver.click('[data-open="backup-now"]')
+        driver.wait(prefs+".backups.library.history.length===3","Manual backup failed",20)
+        driver.click('[data-open="library-backups"]')
+        driver.js("document.querySelector('.ln-dialog select[name=hours]').value='0'")
+        driver.click('.ln-dialog button[type=submit]')
+        driver.wait(prefs+".backups.library.hours===0","Could not turn off schedule")
+        assert len(list(dest.glob('Snapshot *')))==3
+        print('PASS: Settings, initial backup, relaunch catch-up, new notebook, manual backup and disabling schedule')
 
 
 def main():
@@ -335,10 +460,31 @@ def main():
         profile = Path(directory).resolve()
         (profile / ".lotsofnotes-test-home").touch()
         exercise(exe, profile)
+    with tempfile.TemporaryDirectory(prefix="lotsofnotes-features-") as directory:
+        profile = Path(directory).resolve()
+        (profile / ".lotsofnotes-test-home").touch()
+        with launch(exe, profile) as driver:
+            assert_workspace(driver)
+            exercise_zoom(driver)
+            code = (ROOT / "tests/code-block-browser.js").read_text()
+            print(driver.js(code + "\nrunCodeBlockBrowserRegression(false)", timeout=60))
+            for module, check in [("link-editing", "runLinkEditingRegression"),
+                                  ("attachment-tail", "runAttachmentTailBrowserRegression"),
+                                  ("select-spacing", "runSelectSpacingBrowserRegression"),
+                                  ("attachments", "runAttachmentsBrowserRegression")]:
+                script = (ROOT / f"tests/{module}-browser.js").read_text()
+                print(driver.js(script + "\n" + check + "()", timeout=60))
+            exercise_xps(driver)
+            script = (ROOT / "tests/library-features-browser.js").read_text()
+            print(driver.js(script + "\nverifyLibraryFeatures()", timeout=100))
     with tempfile.TemporaryDirectory(prefix="lotsofnotes-wide-") as directory:
         profile = Path(directory).resolve()
         (profile / ".lotsofnotes-test-home").touch()
         exercise_wide_workspace(exe, profile)
+    with tempfile.TemporaryDirectory(prefix="lotsofnotes-backups-") as directory:
+        profile = Path(directory).resolve()
+        (profile / ".lotsofnotes-test-home").touch()
+        exercise_backup_schedule(exe, profile)
 
 
 if __name__ == "__main__":

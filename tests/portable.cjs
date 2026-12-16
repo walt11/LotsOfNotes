@@ -3,7 +3,7 @@ const assert=require('node:assert/strict');
 const fs=require('node:fs/promises');
 const path=require('node:path');
 require('../app/portable-format.js');
-module.exports=async (core,api)=>{
+module.exports=async (core,api,withReadOnlyShare)=>{
   require('../app/portable.js');
   const old=window.LotsPrivacy, bridge=core.testBridge, previous=bridge.showOpenDialog;
   const dir=await fs.mkdtemp(path.join(core.Setting.value('tempDir'),'portable-check-'));
@@ -32,6 +32,49 @@ module.exports=async (core,api)=>{
       user_created_time:1700000000000,user_updated_time:1700010000000},{autoTimestamp:false});
     await core.Note.save({id:target,is_todo:1,todo_completed:1700200000000});
     bridge.showOpenDialog=async()=>[dir];
+    const backup = await window.LotsExport.chooseBackupFolder();
+    const otherRoot=await api.createNotebook('Second notebook');
+    const otherNote=await api.createNote(otherRoot,'Second','New content',1);
+    const secretBook=await api.createNotebook('Excluded notebook');
+    const secretChild=await api.createNotebook('Excluded child',secretBook);
+    const secret=await api.createNote(secretChild,'Do not export','Sensitive text',1);
+    const privateNote=await api.createNote(otherRoot,'Locked','Locked body',1);
+    // Keep unrelated fixtures out of this test even if temporarily readable.
+    window.LotsPrivacy.isNoteProtected=id=>![n,target,otherNote,secret].includes(id);
+    window.LotsPrivacy.isProtected=id=>id===secretBook;
+    const all=await window.LotsExport.backup('library',backup);
+    const manifest=JSON.parse(await fs.readFile(path.join(dir,all.name,'LotsOfNotes.json'),'utf8'));
+    assert.equal(all.notes,3);
+    assert.equal(all.files,1);
+    assert.ok(all.skipped>=2);
+    assert.deepEqual(new Set(manifest.notes.map(r=>r.id)),new Set([target,n,otherNote]));
+    assert.ok(!manifest.books.some(r=>[secretBook,secretChild].includes(r.id)));
+    assert.ok(!JSON.stringify(manifest).includes(privateNote));
+    window.LotsPrivacy.status=()=>({appLocked:true});
+    await assert.rejects(window.LotsExport.backup('library',backup),/Unlock/);
+    window.LotsPrivacy.status=()=>({appLocked:false});
+    window.LotsPrivacy.isNoteProtected=blocked;
+    window.LotsPrivacy.isProtected=blocked;
+    bridge.showOpenDialog=async()=>[path.join(dir,all.name)];
+    const allPlan=await window.LotsExport.choosePortable();
+    assert.equal(allPlan.count,3);
+    const recovered=await allPlan.restore();
+    const restored=await api.snapshot();
+    const roots=restored.notebooks.filter(b=>b.parentId===recovered);
+    const restoredOther=roots.find(b=>b.title==='Second notebook');
+    assert.ok(restoredOther && roots.some(b=>b.title==='Trip 🚆'));
+    assert.ok(restored.notes.some(r=>r.notebookId===restoredOther.id && r.body==='New content' && r.id!==otherNote));
+    assert.ok(restored.notes.some(r=>r.id===otherNote));
+    await assert.rejects(window.LotsExport.backup('library',{...backup,device:-1}),/destination changed/);
+    console.log('PASS: Scheduled library snapshot, protected descendants, excluded notes, changed device and separate recovery.');
+    bridge.showOpenDialog=async()=>[dir];
+    const snapshot = await window.LotsExport.backup(root,backup);
+    assert.match(snapshot,/^Snapshot /);
+    assert.equal(JSON.parse(await fs.readFile(path.join(dir,snapshot,'LotsOfNotes.json'),'utf8')).notes.length,2);
+    const latest=await window.LotsExport.backup(root,{...backup,keep:1,attachments:false,history:[snapshot]});
+    assert.equal(JSON.parse(await fs.readFile(path.join(dir,latest,'LotsOfNotes.json'),'utf8')).files.length,0);
+    assert.ok((await fs.stat(path.join(dir,'Archived snapshots',snapshot))).isDirectory());
+    await assert.rejects(window.LotsExport.backup(root,{...backup,inode:0}),/destination changed/);
     const location=path.join(dir,await window.LotsExport.portable({notebookId:root}));
     const json=JSON.parse(await fs.readFile(path.join(location,'LotsOfNotes.json'),'utf8'));
     const legacy=structuredClone(json);
@@ -73,6 +116,63 @@ module.exports=async (core,api)=>{
     await assert.rejects(window.LotsExport.choosePortable(),/invalid/);
     json.notes[0].path=original;
     console.log('PASS: portable Markdown nested files, titles, literal text, memberships, tags, internal links, original binary, hashes, unsafe path.');
+    // Convert the disposable nested fixture into a share, including its file.
+    const shareId='a'.repeat(32);
+    for(const id of [root,sub])await core.Folder.save({id,share_id:shareId});
+    for(const id of [target,n])await core.Note.save({id,share_id:shareId});
+    await core.Resource.save({id:resource.id,share_id:shareId});
+    window.LotsPrivacy.isNoteProtected=id=>![n,target,otherNote].includes(id);
+    await assert.rejects(window.LotsExport.portable({notebookId:root}),/private selection/);
+    const full=await withReadOnlyShare(shareId,async()=>{
+      assert.ok((await api.snapshot()).notes.find(note=>note.id===n).readOnly);
+      return window.LotsExport.backup('library',backup);
+    });
+    assert.equal(full.sharedBooks,2);
+    assert.equal(full.notes,3);
+    const sharedSnapshot=await window.LotsExport.backup(root,backup);
+    for(const name of [full.name,sharedSnapshot]){
+      const folder=path.join(dir,name);
+      const data=JSON.parse(await fs.readFile(path.join(folder,'LotsOfNotes.json'),'utf8'));
+      assert.ok(!JSON.stringify(data).includes(shareId));
+      assert.ok(data.books.some(b=>b.id===sub && b.parent===root));
+      assert.ok(data.notes.some(note=>note.id===n));
+      assert.equal(await fs.readFile(path.join(folder,data.files.find(f=>f.id===resource.id).path),'utf8'),'Full resolution');
+    }
+    bridge.showOpenDialog=async()=>[path.join(dir,sharedSnapshot)];
+    const recoveredShare=await (await window.LotsExport.choosePortable()).restore();
+    const after=await api.snapshot();
+    const privateRoot=after.notebooks.find(b=>b.parentId===recoveredShare);
+    const privateChild=after.notebooks.find(b=>b.parentId===privateRoot.id);
+    assert.ok(!privateRoot.shared && !privateChild.shared);
+    const recoveredNote=after.notes.find(note=>note.notebookId===privateChild.id);
+    assert.ok(!recoveredNote.shareId && recoveredNote.id!==n);
+    const recoveredFile=await core.Resource.load(recoveredNote.body.match(/\[asset\]\(:\/([a-f0-9]{32})/)[1]);
+    assert.ok(!recoveredFile.share_id && recoveredFile.id!==resource.id);
+    assert.equal(await fs.readFile(core.Resource.fullPath(recoveredFile),'utf8'),'Full resolution');
+    assert.equal((await core.Note.load(n)).share_id,shareId);
+    // Sharing can change between the first snapshot and publication.
+    const before=await fs.readdir(dir);
+    let reads=0;
+    window.notesAPI={...api,snapshot:async()=>{
+      const view=await api.snapshot();
+      if(++reads===2){
+        for(const b of view.notebooks)if(b.shareId===shareId)b.shareId='b'.repeat(32);
+        for(const note of view.notes)if(note.shareId===shareId)note.shareId='b'.repeat(32);
+      }
+      return view;
+    }};
+    try { await assert.rejects(window.LotsExport.backup('library',backup),/selection changed/); }
+    finally { window.notesAPI=api; }
+    assert.deepEqual(await fs.readdir(dir),before);
+    await core.Note.save({id:n,share_id:''});
+    const pending=await window.LotsExport.backup('library',backup);
+    assert.equal(pending.notes,2);
+    window.LotsPrivacy.isProtected=id=>id===root;
+    assert.equal((await window.LotsExport.backup('library',backup)).notes,1);
+    await core.Resource.save({id:resource.id,share_id:''});
+    await core.Note.save({id:target,share_id:''});
+    for(const id of [root,sub])await core.Folder.save({id,share_id:''});
+    console.log('PASS: read-only library and shared branch backups, mid-backup share changes, private restore, original attachment, protected and mismatched shares.');
   } finally {
     window.LotsPrivacy=old;
     bridge.showOpenDialog=previous;delete window.confirm;

@@ -9,7 +9,7 @@ const path = require('node:path');
 const { EventEmitter } = require('node:events');
 const { pathToFileURL } = require('node:url');
 
-test('the private profile keeps its branded menu across startup, sync updates, and focus changes', () => {
+test('the private profile keeps its branded menu across startup, sync updates, and focus changes', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'lots-menu-'));
   try {
     fs.writeFileSync(path.join(root, '.lotsofnotes-test-home'), '');
@@ -17,6 +17,8 @@ test('the private profile keeps its branded menu across startup, sync updates, a
       setName() {}, setPath() {}, setAppLogsPath() {}, isReady: () => true,
     });
     const ipcMain = new EventEmitter();
+    const handlers = {};
+    ipcMain.handle=(key,callback)=>{ handlers[key]=callback; };
     const installed = [];
     const clicked = [];
     const nativeHistory = [];
@@ -39,10 +41,13 @@ test('the private profile keeps its branded menu across startup, sync updates, a
     class BrowserWindow extends EventEmitter {
       static getFocusedWindow(){return focusedWindow;}
       static getAllWindows(){return windows;}
-      constructor() {
+      static fromWebContents(){return focusedWindow;}
+      constructor(options) {
         super();
         child=this;
+        this.options=options;
         this.webContents=Object.assign(new EventEmitter(), {
+          session:Object.assign(new EventEmitter(),{setPermissionCheckHandler(){},setPermissionRequestHandler(){}}),
           setWindowOpenHandler(){},send:(channel,payload)=>clicked.push([channel,payload.action])
         });
       }
@@ -50,9 +55,10 @@ test('the private profile keeps its branded menu across startup, sync updates, a
       destroy(){this.destroyed=true;this.emit('closed');}
       setAlwaysOnTop(checked){this.pinned=checked;}
       async loadFile() {}
+      async loadURL(url) {this.url=url;}
       show(){}
     }
-    const input = { argv: ['LotsOfNotes', '--profile=/elsewhere', '--profile', '/another/library'], env: { LOTSOFNOTES_TEST_HOME: root } };
+    const input = { argv: ['LotsOfNotes', '--remote-debugging-pipe', '--profile=/elsewhere', '--profile', '/another/library'], env: { LOTSOFNOTES_TEST_HOME: root } };
     const windows = [focusedWindow];
     const electron = { app, ipcMain, Menu, BrowserWindow };
     const code = fs.readFileSync(path.join(__dirname, '../scripts/runtime/main-entry.js'), 'utf8');
@@ -79,6 +85,27 @@ test('the private profile keeps its branded menu across startup, sync updates, a
     assert.equal(installed[0][0].label, 'Lots of Notes');
     app.emit('ready');
     ipcMain.emit('lotsofnotes:shell-visible', event, true);
+    let revealed;
+    const fixture=path.join(root,'Example.txt');
+    fs.writeFileSync(fixture,'Temporary test file');
+    electron.dialog={showOpenDialog:async()=>({filePaths:[fixture]})};
+    electron.shell={showItemInFolder:file=>{revealed=file;}};
+    const link=await handlers['lots:pick-local'](event);
+    assert.match(link.url,/^lotsofnotes:\/\/local\/[a-f0-9]{32}$/);
+    assert.equal(link.name,'Example.txt');
+    handlers['lots:show-local'](subframe,link.url);
+    handlers['lots:show-local'](event,'file://'+fixture);
+    assert.equal(revealed,undefined);
+    handlers['lots:show-local'](event,link.url);
+    assert.equal(revealed,fixture);
+    ipcMain.emit('lots:video',event,'https://example.org/untrusted');
+    assert.equal(child,undefined);
+    const video='https://player.vimeo.com/video/1234567';
+    ipcMain.emit('lots:video',event,video);
+    assert.equal(child.url,video);
+    assert.equal(child.options.webPreferences.nodeIntegration,false);
+    assert.equal(child.options.webPreferences.sandbox,true);
+    child.destroy(); child=undefined;
     const workspaceMenu = installed.at(-1);
     assert.notEqual(workspaceMenu, oldNative);
     Menu.setApplicationMenu(updatedNative);

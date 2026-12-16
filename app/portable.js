@@ -31,12 +31,25 @@
       }finally{await dest.close()}
     }finally{await h.close()}
   }
-  async function planFor({notebookId,noteId}){
+  async function planFor({notebookId,noteId,library=false},backup){
     unlocked();
     const privacy=window.LotsPrivacy, snapshot=await window.notesAPI.snapshot(), org=window.LotsOrganization.index(snapshot);
     const books=new Map(org.notebooks.map(b=>[b.id,b])), tree=new Set(), added=new Set();
     const pkg={format:'LotsOfNotes/1',books:[],notes:[],files:[],external:[]};
-    if(notebookId){
+    // A library schedule must never inherit a temporary privacy unlock.
+    // Check the complete parent chain, including secondary memberships.
+    const permitted=new Map();
+    function eligibleTree(id,depth=0){
+      if(permitted.has(id))return permitted.get(id);
+      const b=books.get(id);
+      if(!b||depth>64||b.trashed||org.scope(id)===null||b.privacyLocked||privacy.isProtected(id))return false;
+      const ok=(!b.parentId||eligibleTree(b.parentId,depth+1))&&privacy.canAccessFolder(id,snapshot.notebooks);
+      permitted.set(id,ok);
+      return ok;
+    }
+    if(library){
+      for(const id of books.keys())if(eligibleTree(id))tree.add(id);
+    }else if(notebookId){
       if(!books.has(notebookId))fail('The notebook has moved. Choose it again.');
       tree.add(notebookId);
       for(const id of tree)for(const b of books.values())if(b.parentId===id)tree.add(b.id);
@@ -44,31 +57,50 @@
     function include(id,depth=0){
       if(added.has(id))return;
       const b=books.get(id);
-      if(!b||depth>64||b.shared||privacy.isProtected(id)||!privacy.canAccessFolder(id,snapshot.notebooks))
+      if(!eligibleTree(id)||depth>64)fail('A notebook is protected or its sharing status is unavailable.');
+      if(!backup && org.scope(id)!=='')
         fail('Portable export requires an unprotected private selection. Resolve protected or shared notebooks first.');
       if(b.parentId)include(b.parentId,depth+1);
       added.add(id);pkg.books.push({id,title:b.title,parent:b.parentId||''});
     }
     for(const id of tree)include(id);
     const rows=[];
+    let skipped=0;
     for(const n of snapshot.notes){
       const memberships=org.notebookIds(n);
-      if(n.trashed || (noteId ? n.id!==noteId : !memberships.some(id=>tree.has(id))))continue;
-      if(n.shareId||n.conflict||n.protected||privacy.isNoteProtected(n.id)|| !privacy.canAccessNote(n.id,n.notebookId,snapshot.notebooks))
+      if(n.trashed)continue;
+      if(!library && (noteId ? n.id!==noteId : !memberships.some(id=>tree.has(id))))continue;
+      // Require the note and its complete notebook path to agree on the share.
+      if(org.noteScope(n)===null||(!backup&&n.shareId)||n.conflict||n.protected||n.privacyLocked||privacy.isNoteProtected(n.id)||
+         !privacy.canAccessNote(n.id,n.notebookId,snapshot.notebooks)||
+         (library && (!memberships.length||!memberships.every(id=>tree.has(id))))) {
+        if(library){skipped++;continue;}
         fail('Resolve locked, shared or conflicting notes before exporting this selection.');
+      }
       for(const id of memberships)include(id);
       rows.push(n);
       pkg.notes.push({id:n.id,title:n.title||'',books:memberships,tags:n.tags||[],language:n.markupLanguage});
     }
-    if(!rows.length)fail('No private notes were found in this selection.');
-    return {pkg,rows,stamp:JSON.stringify([pkg,rows.map(n=>[n.id,n.updatedAt,n.body])])};
+    if(!rows.length)fail('No eligible notes were found in this selection.');
+    // Recheck sharing before publication without storing share IDs in the package.
+    const scopes=pkg.books.map(b=>org.scope(b.id));
+    return {pkg,rows,skipped,sharedBooks:scopes.filter(Boolean).length,
+      stamp:JSON.stringify([pkg,scopes,rows.map(n=>[n.id,n.shareId,n.updatedAt,n.body])])};
   }
-  async function portable(core,scope,markdown){
-    const {path,fs}=core,{pkg,rows,stamp}=await planFor(scope);
-    if(!ask('Export '+rows.length+' notes, their notebook paths and original files? Missing attachments will be downloaded. The new folder contains readable, unencrypted copies.'))return false;
-    const chosen=await core.bridge.showOpenDialog({properties:['openDirectory','createDirectory'],title:'Save Markdown with files and folders'});
+  async function portable(core,scope,markdown,backup){
+    const {path,fs}=core,{pkg,rows,skipped,sharedBooks,stamp}=await planFor(scope,backup);
+    if(!backup&&!ask('Export '+rows.length+' notes, their notebook paths and original files? Missing attachments will be downloaded. The new folder contains readable, unencrypted copies.'))return false;
+    const chosen=backup?[backup.folder]:await core.bridge.showOpenDialog({properties:['openDirectory','createDirectory'],title:'Save Markdown with files and folders'});
     if(!chosen?.length)return false;
     const root=await fs.realpath(chosen[0]);
+    async function checkDestination(){
+      if(!backup)return;
+      const stat=await fs.stat(root);
+      if(root!==backup.folder || await fs.realpath(root)!==root || stat.ino!==backup.inode ||
+         (backup.device!==undefined && stat.dev!==backup.device))
+        fail('Backup destination changed. Choose it again.');
+    }
+    await checkDestination();
     const dir=await fs.mkdtemp(path.join(root,'.lots-portable-'));
     let published=false;
     try{
@@ -78,10 +110,14 @@
       for(const n of rows){
         unlocked();
         const row=await core.Note.load(n.id);
-        if(!row||row.deleted_time||row.share_id||row.is_locked||row.encryption_applied||row.body!==n.body||row.updated_time!==n.updatedAt)fail('A note changed. Choose the export again.');
+        if(!row||row.deleted_time||row.parent_id!==n.notebookId||(row.share_id||'')!==(n.shareId||'')||row.is_locked||row.encryption_applied||row.body!==n.body||row.updated_time!==n.updatedAt)fail('A note changed. Choose the export again.');
         sources.set(n.id,row);
+        if (backup?.attachments===false) continue;
         for(const id of window.notesAPI.referenceIds(row)){
-          if(files.has(id))continue;
+          if(files.has(id)){
+            if((files.get(id).item.share_id||'')!==(n.shareId||''))fail('An attachment belongs to another share.');
+            continue;
+          }
           let item=await window.notesAPI.permittedResource(id,n.id);
           if(!item){
             if(await core.Note.load(id,{fields:['id']}))continue;
@@ -89,7 +125,7 @@
           }
           if(!await core.Resource.isReady(item))await window.notesAPI.downloadAttachment(id,n.id);
           item=await window.notesAPI.permittedResource(id,n.id);
-          if(!item||item.share_id||!await core.Resource.isReady(item))fail('Attachment unavailable. Download it before exporting.');
+          if(!item||(item.share_id||'')!==(n.shareId||'')||!await core.Resource.isReady(item))fail('Attachment unavailable. Download it before exporting.');
           const title=path.basename(item.filename||item.title||'Attachment').replace(/[\\:\x00-\x1f\x7f/]/g,'-').replace(/^\.+/,'')||'Attachment';
           pkg.files.push({id,title});
           files.set(id,{item,note:n.id});
@@ -102,7 +138,7 @@
         const file=core.Resource.fullPath(item);
         f.hash=await readFile(core,await fs.realpath(path.dirname(file)),path.basename(file),4294967294,path.join(dir,f.path));
         const fresh=await window.notesAPI.permittedResource(f.id,note);
-        if(!fresh||fresh.updated_time!==item.updated_time||fresh.blob_updated_time!==item.blob_updated_time)fail('An attachment changed during export.');
+        if(!fresh||fresh.share_id!==item.share_id||fresh.updated_time!==item.updated_time||fresh.blob_updated_time!==item.blob_updated_time)fail('An attachment changed during export.');
       }
       let total=0;
       for(const n of pkg.notes){
@@ -121,15 +157,18 @@
       }
       pkg.external=[...external];
       fmt.validate(pkg);
-      if(external.size&&!ask(external.size+' links point outside this export and may need the original library. Save the package anyway?'))return false;
+      if(!backup&&external.size&&!ask(external.size+' links point outside this export and may need the original library. Save the package anyway?'))return false;
       const manifest=JSON.stringify(pkg,null,2);
       if(byteLength(manifest)>16*1024*1024)fail('This manifest is too large. Export smaller collections.');
       await write('LotsOfNotes.json',manifest);
-      if((await planFor(scope)).stamp!==stamp)fail('The selection changed. Start the export again.');
+      if((await planFor(scope,backup)).stamp!==stamp)fail('The selection changed. Start the export again.');
+      await checkDestination();
       unlocked();
-      const dest=path.join(root,'Portable Notes '+new Date().toISOString().slice(0,10)+' '+lookupID().slice(0,8));
+      const prefix=backup ? 'Snapshot '+new Date().toISOString().replace(/:/g,'-') : 'Portable Notes '+new Date().toISOString().slice(0,10);
+      const dest=path.join(root,prefix+' '+lookupID().slice(0,8));
       await fs.rename(dir,dest);published=true;
-      return path.basename(dest);
+      const name=path.basename(dest);
+      return scope.library ? {name,notes:rows.length,files:pkg.files.length,sharedBooks,skipped} : name;
     }finally{if(!published)await fs.rm(dir,{force:true,recursive:true})}
   }
   async function choosePortable(core){

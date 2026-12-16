@@ -77,17 +77,21 @@ extension LibraryView {
             if template {
                 Button { sheet = .useTemplate(note.id) } label: { Label("New note from template", systemImage: "doc.badge.plus") }
             }
-            Button { run { try store.setNotePinned(id: note.id, !note.pinned) } } label: {
-                Label(note.pinned ? "Unpin note" : "Pin note", systemImage: note.pinned ? "pin.slash" : "pin")
+            if !note.readOnly {
+                if !template {
+                    Button { sheet = .moveNote(note.id) } label: { Label("Move note", systemImage: "folder") }
+                }
+                Button { sheet = .tags(note.id) } label: { Label("Edit tags", systemImage: "number") }
             }
             Button { run { try store.setNoteShortcut(id: note.id, !note.shortcut) } } label: {
                 Label(note.shortcut ? "Remove from Quick Access" : "Add to Quick Access", systemImage: note.shortcut ? "star.slash" : "star")
             }
+            Button { run { try store.setNotePinned(id: note.id, !note.pinned) } } label: {
+                Label(note.pinned ? "Unpin note" : "Pin to top", systemImage: note.pinned ? "pin.slash" : "pin")
+            }
             if !note.readOnly {
-                Button { sheet = .tags(note.id) } label: { Label("Edit tags", systemImage: "number") }
                 if !template {
                     Button { sheet = .memberships(note.id) } label: { Label("Add to notebooks", systemImage: "books.vertical") }
-                    Button { sheet = .moveNote(note.id) } label: { Label("Move note", systemImage: "folder") }
                     Button { run { try store.setTemplate(noteID: note.id, true) } } label: {
                         Label("Save as template", systemImage: "square.on.square")
                     }
@@ -158,8 +162,24 @@ extension LibraryView {
         } label: { Label("Sort notes", systemImage:"arrow.up.arrow.down") }
     }
 
-    @ViewBuilder func listActions(_ filter: LibraryScope, _ data: LibraryCatalog) -> some View {
-        Button { isSearching = true } label: { Label("Search notes", systemImage: "magnifyingglass") }
+    private func hasMergePair(_ notes:[LibraryNote]) -> Bool {
+        var scopes = Set<String>()
+        for note in notes where store.canMerge(note, in:space) {
+            if !scopes.insert(note.shareID).inserted { return true }
+        }
+        return false
+    }
+
+    @ViewBuilder var captureChoices: some View {
+            Button { newNote(checklist: true) } label: { Label("Checklist", systemImage: "checklist") }
+            Button { beginCapture(.files) } label: { Label("Import files", systemImage: "folder") }
+            Button { beginCapture(.camera) } label: { Label("Take photo", systemImage: "camera") }
+            Button { beginCapture(.photos) } label: { Label("Photo library", systemImage: "photo.on.rectangle") }
+            Button { beginCapture(.scan) } label: { Label("Scan document", systemImage: "doc.viewfinder") }
+            Button { beginCapture(.drawing) } label: { Label("Drawing", systemImage: "pencil.tip") }
+    }
+
+    @ViewBuilder func listActions(_ filter: LibraryScope, _ data: LibraryCatalog, _ notes:[LibraryNote]) -> some View {
         Menu {
             ForEach(LibraryQuery.Filter.allCases, id:\.self) { key in
                 Button { toggleFilter(key) } label: {
@@ -167,23 +187,23 @@ extension LibraryView {
                 }
             }
         } label: { Label("Filter notes",systemImage:"line.3.horizontal.decrease.circle") }
-        Button { sheet = .recovery } label: { Label("Sync and recovery",systemImage:"arrow.triangle.2.circlepath") }
+        if case .notebook(let parent) = filter, !data.subnotebooks(in:filter).isEmpty {
+            let hidden = collapsedSubnotebooks.contains(parent)
+            Button {
+                if hidden { collapsedSubnotebooks.remove(parent) }
+                else { collapsedSubnotebooks.insert(parent) }
+            } label: { Label(hidden ? "Show subnotebooks" : "Hide subnotebooks", systemImage:"books.vertical") }
+        }
         sortMenu(filter, data)
         Button { preference { $0.showPreview.toggle() } } label: {
             Label(store.preferences.showPreview ? "Use compact list" : "Show note previews", systemImage: "list.bullet")
         }
         Button { sheet = .newBook(nil) } label: { Label("New notebook", systemImage: "book.closed") }
-        Menu {
-            Button { newNote(checklist: true) } label: { Label("Checklist", systemImage: "checklist") }
-            Button { beginCapture(.files) } label: { Label("Import files", systemImage: "folder") }
-            Button { beginCapture(.camera) } label: { Label("Take photo", systemImage: "camera") }
-            Button { beginCapture(.photos) } label: { Label("Photo library", systemImage: "photo.on.rectangle") }
-            Button { beginCapture(.scan) } label: { Label("Scan document", systemImage: "doc.viewfinder") }
-            Button { beginCapture(.drawing) } label: { Label("Drawing", systemImage: "pencil.tip") }
-        } label: { Label("Capture", systemImage: "plus") }
+        Menu { captureChoices } label: { Label("Capture", systemImage: "plus") }
+        Button { isSearching = true } label: { Label("Search notes", systemImage: "magnifyingglass") }
+        Button { sheet = .recovery } label: { Label("Sync and recovery",systemImage:"arrow.triangle.2.circlepath") }
         if filter != .templates && filter != .trash {
-            let eligible = data.notes(filter, query: query, preferences: store.preferences).filter { store.canMerge($0, in: space) }
-            if Dictionary(grouping: eligible, by: \.shareID).values.contains(where: { $0.count > 1 }) {
+            if hasMergePair(notes) {
                 Button { sheet = .merge(filter) } label: { Label("Merge notes…", systemImage: "doc.on.doc") }
             }
         }
@@ -196,7 +216,7 @@ extension LibraryView {
         }
         Button { sheet = .portableImport } label: { Label("Import portable folder…", systemImage: "folder.badge.plus") }
         Button { sheet = .export(filter) } label: { Label("Export notes…", systemImage: "square.and.arrow.up") }
-            .disabled(data.notes(filter, query: query, preferences: store.preferences).isEmpty)
+            .disabled(notes.isEmpty)
         if case .notebook(let id) = filter, let book = data.byID[id] {
             Menu { bookActions(book, data, includeDelete: false) } label: { Label("Notebook actions", systemImage: "book") }
             deleteNotebookButton(book)

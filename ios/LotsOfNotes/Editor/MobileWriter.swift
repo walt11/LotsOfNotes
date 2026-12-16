@@ -3,7 +3,7 @@ import SwiftUI
 import WebKit
 
 enum WriterSheet: String, Identifiable {
-    case markdown, portableMarkdown, insert, attach, camera, photos, scan, drawing, pickNote, details, share
+    case video, markdown, portableMarkdown, insert, attach, camera, photos, scan, drawing, pickNote, details, share, saveAttachment
     var id: String { rawValue }
 }
 
@@ -63,6 +63,7 @@ private final class WriterKeyboardWebView: WKWebView {
 final class MobileWriter: NSObject, ObservableObject, WKNavigationDelegate, WKScriptMessageHandlerWithReply {
     @Published private(set) var needsReload = false
     private var retries = 0
+    var videoURL: URL?
     @Published var sheet: WriterSheet?
     @Published var issue: String?
     @Published var linkedNote: String?
@@ -228,7 +229,9 @@ final class MobileWriter: NSObject, ObservableObject, WKNavigationDelegate, WKSc
         newestWrite = 0
         var data: [String: Any] = ["id":note.id,"notebookId":note.notebookID,"title":note.title,"body":note.body,
                                    "markupLanguage":note.markupLanguage,"readOnly":note.readOnly || note.deletedAt > 0,
-                                   "generation":session,"anchor":anchor]
+                                   "generation":session,"anchor":anchor,
+                                   "typewriter":UserDefaults.standard.bool(forKey:"writer.typewriter"),
+                                   "readFirst":UserDefaults.standard.bool(forKey:"writer.readFirst")]
         if let info = note.editorReadOnlyInfo {
             data["readOnlyLabel"] = info.label
             data["readOnlyReason"] = info.reason
@@ -352,7 +355,7 @@ final class MobileWriter: NSObject, ObservableObject, WKNavigationDelegate, WKSc
                       let text = payload["body"] as? String, let format = payload["markupLanguage"] as? Int,
                       [1,2].contains(format), payload["id"] as? String == id else { throw LibraryError.unavailable }
                 if title != loaded.title || text != loaded.body || format != loaded.markupLanguage {
-                    let value = try store.saveNote(id:id,title:title,body:text,expectedUpdatedAt:loaded.updatedAt,markupLanguage:format)
+                    let value = try store.saveNote(id:id,title:title,body:text,expectedUpdatedAt:loaded.updatedAt,markupLanguage:format,typing:true)
                     self.loaded = value
                     current = value
                 }
@@ -370,6 +373,50 @@ final class MobileWriter: NSObject, ObservableObject, WKNavigationDelegate, WKSc
                 }
                 replyHandler(nil,warning)
             }
+            return
+        }
+        if name == "preference", let key = payload["key"] as? String,
+           ["typewriter","readFirst"].contains(key), let value = payload["value"] as? Bool {
+            UserDefaults.standard.set(value,forKey:"writer."+key)
+            replyHandler(nil,nil); return
+        }
+        if name == "copyHeading", let link = payload["link"] as? String, link.hasPrefix(":/"+id+"#") {
+            UIPasteboard.general.setItems([["public.utf8-plain-text":link]],options:[.localOnly:true,.expirationDate:Date().addingTimeInterval(300)])
+            replyHandler(nil,nil); return
+        }
+        if name == "video", sheet == nil, let value = payload["url"] as? String,
+           value.range(of:#"^https://(www\.youtube-nocookie\.com/embed/[a-zA-Z0-9_-]{11}|player\.vimeo\.com/video/[0-9]{5,15})$"#,options:.regularExpression) != nil,
+           let url = URL(string:value) {
+            videoURL = url
+            sheet = .video
+            replyHandler(nil,nil); return
+        }
+        if name == "suggest" {
+            let books = store.visibleNotebooks
+            let notes = store.visibleNotes.filter { $0.deletedAt == 0 && !$0.isConflict &&
+                privacy?.allows(noteID:$0.id,notebookID:$0.notebookID) == true }
+            if payload["prefix"] as? String == "#" {
+                let used = Set(notes.flatMap { $0.tagIDs })
+                replyHandler(store.tags.filter { used.contains($0.id) }.map { ["id":$0.id,"title":$0.title] },nil)
+            } else {
+                let paths = Dictionary(uniqueKeysWithValues:books.map { ($0.id,$0.title) })
+                replyHandler(notes.filter { $0.id != id }.map { ["id":$0.id,"title":$0.title,"notebook":paths[$0.notebookID] ?? ""] },nil)
+            }
+            return
+        }
+        if ["addTag","newLinkedNote"].contains(name), let title = payload["title"] as? String {
+            do {
+                guard fresh.editorReadOnlyInfo == nil, !title.isEmpty else { throw LibraryError.unavailable }
+                if name == "addTag" {
+                    let tags = store.tagSnapshot(noteID:id)
+                    try store.setTags(noteID:id,titles:Array(tags.values)+[title],expectedTags:tags)
+                    replyHandler(nil,nil)
+                } else {
+                    guard fresh.shareID.isEmpty && !fresh.locked else { throw LibraryError.unavailable }
+                    let created = try store.createNote(notebookID:fresh.notebookID,title:title)
+                    replyHandler(created.id,nil)
+                }
+            } catch { replyHandler(nil,error.localizedDescription) }
             return
         }
         if name == "pickNote" {
@@ -479,16 +526,39 @@ final class MobileWriter: NSObject, ObservableObject, WKNavigationDelegate, WKSc
             url = native()
             guard url != nil else { throw LibraryError.noLocalFile }
         }
+        if action == "saveAttachment" {
+            guard active(), let url, sheet == nil, exported == nil else { throw LibraryError.unavailable }
+            let copy = try await NoteFileExporter.attachment(url, title: resource.title)
+            guard active(), sheet == nil, exported == nil else {
+                NoteFileExporter.discard(copy)
+                throw LibraryError.unavailable
+            }
+            exported = copy
+            sheet = .saveAttachment
+            return true
+        }
         if action == "openResource" || action == "reference" {
             guard active(), let url else { throw LibraryError.unavailable }
             quickLook = url; return nil
         }
-        let kind = AttachmentThumbnail.kind(resource.mime)
+        let kind = AttachmentThumbnail.kind(resource.mime, title: resource.title)
         let supported = kind != "file" && resource.size > 0 && resource.size <= AttachmentThumbnail.limit(kind)
         var result: [String:Any] = ["id":id,"title":resource.title,"mime":resource.mime,"kind":kind,"size":resource.size,
                                     "local":url != nil,"previewSupported":supported,"canPreview":supported && url != nil,
                                     "state":url == nil ? "missing" : kind == "file" ? "unsupported" : supported ? "ready" : "too-large"]
         if action == "metadata" || action == "download" { return result }
+        if action == "xpsRange" {
+            guard kind == "xps", supported, let url, let offset = payload["offset"] as? Int,
+                  let length = payload["length"] as? Int, let size = payload["size"] as? Int else {
+                throw LibraryError.unavailable
+            }
+            let chunk = try await Task.detached {
+                try AttachmentThumbnail.xpsRange(url: url, offset: offset, length: length, expectedSize: size)
+                    .base64EncodedString()
+            }.value
+            guard active() else { throw LibraryError.unavailable }
+            return chunk
+        }
         guard action == "preview" else { throw LibraryError.unavailable }
         if let url, supported, let page = payload["page"] as? Int, let side = payload["side"] as? Int {
             let value = await Task.detached { AttachmentThumbnail.render(url:url,kind:kind,page:page,side:side) }.value
@@ -496,6 +566,7 @@ final class MobileWriter: NSObject, ObservableObject, WKNavigationDelegate, WKSc
             if let value {
                 result["page"] = page; result["pageCount"] = value.pageCount
                 if let text = value.text { result["text"] = text }
+                if let size = value.xpsSize { result["xpsSize"] = size }
                 if let png = value.png { result["dataUrl"] = "data:image/png;base64," + png.base64EncodedString() }
             } else { result["state"] = "unsupported"; result["canPreview"] = false }
         }
@@ -597,6 +668,30 @@ final class MobileWriter: NSObject, ObservableObject, WKNavigationDelegate, WKSc
     }
 
     func jump(_ index: Int) { sheet = nil; invoke("phoneWriter.jump(arg)",argument:index) }
+
+    func publishCurrent(_ publish: Bool, id:String) {
+        guard let web, let store, let loaded, let privacy, let sync, loaded.id == id else { return }
+        let expected = session
+        Task {
+            do {
+                _ = try await web.callAsyncJavaScript("await phoneWriter.flush(); return true",arguments:[:],in:nil,contentWorld:.page)
+                guard expected == session, let note = store.note(id:id), !note.locked,
+                      note.editorReadOnlyInfo == nil, privacy.allows(noteID:id,notebookID:note.notebookID)
+                else { throw LibraryError.stale }
+                if publish {
+                    let link = try await sync.publish(noteID:id)
+                    try store.setOrganization("published."+id,"1")
+                    guard expected == session, privacy.allows(noteID:id,notebookID:note.notebookID) else { return }
+                    UIPasteboard.general.setItems([["public.url":link]],options:[.localOnly:true,.expirationDate:Date().addingTimeInterval(300)])
+                    issue = "Public link copied for five minutes."
+                } else {
+                    try await sync.stopPublishing(noteID:id)
+                    try store.setOrganization("published."+id,nil)
+                    issue = "Public links revoked."
+                }
+            } catch { issue = error.localizedDescription }
+        }
+    }
 
     func openAfterFlush(_ target: WriterSheet) {
         guard let web, let store, let loaded, let privacy else { return }

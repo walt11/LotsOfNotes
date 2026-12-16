@@ -103,10 +103,11 @@
         const folderParents = new Map(folders.map(folder => [folder.id,folder.parent_id || '']));
         const books = folders.filter(f => !f.encryption_applied).map(folder => ({
             id: folder.id, title: folder.title, parentId: folder.parent_id || '',
-            shared: Boolean(folder.share_id), shareId: folder.share_id || '', readOnly: readOnly(Folder, folder, true),
+            shared: Boolean(folder.share_id) || Number(folder.is_shared) === 1, shareId: folder.share_id || '', readOnly: readOnly(Folder, folder, true),
             trashed: Boolean(folder.deleted_time), deletedAt: folder.deleted_time, updatedAt: folder.updated_time, organization: window.LotsOrganization.fields(folder),
         }));
         return {
+            tagTitles: [...tagTitles],
             notebooks: books.filter(f => !f.trashed),
             trashedNotebooks: books.filter(f => f.trashed),
             notes: notes.map(note => ({
@@ -290,22 +291,22 @@
         if (!restoring) for (const note of members) clearPickedResources(note.id);
     }
 
-    async function chooseMarkdownFiles() {
+    async function chooseMarkdownFiles(migration = false) {
         await ready;
         const unlocked = () => {
             if (window.LotsPrivacy?.status?.().appLocked) throw Error('Unlock the app to import notes.');
         };
         unlocked();
         const paths = await core.bridge.showOpenDialog({
-            title:'Import Markdown', properties:['openFile','multiSelections'],
-            filters:[{name:'Markdown files',extensions:['md','markdown']}]
+            title:migration?'Choose exported notes':'Import Markdown', properties:['openFile','multiSelections'],
+            filters:migration?[{name:'Note exports',extensions:['enex','json','html','htm','txt','md','markdown']}]:[{name:'Markdown files',extensions:['md','markdown']}]
         });
         const documents = [];
         let total = 0;
         for (const file of paths || []) {
             unlocked();
             const name = core.path.basename(file);
-            if (!/\.(?:md|markdown)$/i.test(name)) throw Error('Choose .md or .markdown files.');
+            if (!migration && !/\.(?:md|markdown)$/i.test(name)) throw Error('Choose .md or .markdown files.');
             const handle = await core.fs.open(file, core.fs.constants.O_RDONLY | core.fs.constants.O_NOFOLLOW | core.fs.constants.O_NONBLOCK);
             try {
                 const stat = await handle.stat();
@@ -319,7 +320,12 @@
                 try { body = new TextDecoder('utf-8',{fatal:true}).decode(bytes); } catch {}
                 if (typeof body !== 'string' || body.includes('\0')) throw Error(name+' must be UTF-8 text.');
                 const title = name.replace(/\.(?:md|markdown)$/i,'').replace(/[\x00-\x1f\x7f-\x9f\u2028\u2029]+/g,' ').trim();
-                documents.push({title:title || 'Untitled',body});
+                if (migration) {
+                    for (const entry of window.LotsMarkdown.migration(name,body)) {
+                        if (documents.length>=5000) throw Error('Choose up to 5,000 notes per batch.');
+                        documents.push(entry);
+                    }
+                } else documents.push({title:title || 'Untitled',body});
             } finally { await handle.close(); }
         }
         unlocked();
@@ -468,6 +474,35 @@
                 .map(tag => ({ id: tag.id, title: tag.title, applied: selected.has(tag.id) }))
                 .sort((a,b) => a.title.localeCompare(b.title)),
         };
+    }
+
+    // Keep the tag ID on rename so notebook filters and sort settings stay valid.
+    function manageTag(id, previous, replacement, expectedIDs) {
+        const work=writeQueue.then(async()=>{
+            await ready;
+            const tag=await core.Tag.load(id);
+            if (!tag || tag.title!==previous || tag.encryption_applied || readOnly(core.Tag,tag,true))
+                throw Error('Tag unavailable. Refresh the list.');
+            const joins=(await core.NoteTag.all()).filter(row=>row.tag_id===id);
+            const expected=new Set(expectedIDs);
+            if (!joins.length || joins.length!==expected.size || joins.some(row=>!expected.has(row.note_id) ||
+                row.encryption_applied || readOnly(core.NoteTag,row,true))) throw Error('Tag membership changed or is protected. Refresh and try again.');
+            const folders=await core.Folder.all({includeDeleted:false});
+            const notes=await core.Note.byIds([...expected]);
+            if (notes.length!==expected.size || notes.some(n=>!canEdit(n,folders))) throw Error('All affected notes must be unlocked and writable.');
+            if (replacement!==null) {
+                const title=replacement.trim().normalize('NFC');
+                if (!title || /[\x00-\x1f]/.test(title) || await core.Tag.loadByTitle(title)) throw Error('Choose an unused tag name.');
+                await core.Tag.save({id,title},{userSideValidation:true});
+            } else {
+                const options={sourceDescription:'Remove library tag',userSideValidation:true};
+                await core.NoteTag.batchDelete(joins.map(row=>row.id),options);
+                if ((await core.NoteTag.all()).some(row=>row.tag_id===id)) throw Error('Tag membership changed. Refresh and try again.');
+                await core.Tag.delete(id,options);
+            }
+        });
+        writeQueue=work.catch(()=>{});
+        return work;
     }
 
     function changeTag(noteId, selection, apply) {
@@ -665,10 +700,13 @@
         clearPickedResources(id);
     }
 
-    async function restoreNote(id) {
+    async function restoreNote(id, expected) {
         await ready;
         const note = await core.Note.load(id);
         if (!note || !canAccessNote(note) || !note.deleted_time) throw new Error('This note is unavailable.');
+        if (expected && (note.deleted_time !== expected.deletedAt || note.updated_time !== expected.updatedAt ||
+            note.parent_id !== expected.notebookId || note.share_id || note.is_conflict))
+            throw Error('This item changed. Check the latest version in Trash before restoring it.');
         if ((await core.Folder.load(note.parent_id))?.deleted_time) throw Error('Restore the notebook first.');
         checkTrashAccess(core.Note, note);
         if (note.is_conflict) {
@@ -936,8 +974,10 @@
         return {directory, basename};
     }
 
-    const limits = {pdf:24*1024*1024, image:16*1024*1024, text:256*1024};
-    function attachmentKind(mime) {
+    const limits = {xps:64*1024*1024, pdf:24*1024*1024, image:16*1024*1024, text:256*1024};
+    function attachmentKind(mime, resource) {
+        if (['application/vnd.ms-xpsdocument','application/oxps','application/xps','application/vnd.openxps'].includes(mime) ||
+            /\.o?xps$/i.test(resource.title || '') || /^o?xps$/i.test(resource.file_extension || '')) return 'xps';
         if (mime === 'application/pdf') return 'pdf';
         if (/^image\/(png|jpeg|gif|webp|bmp|tiff|avif|heic|heif)$/.test(mime)) return 'image';
         if (['text/plain','text/csv','text/tab-separated-values','text/markdown','application/json'].includes(mime)) return 'text';
@@ -964,7 +1004,7 @@
         const resource = await permittedResource(id,noteId);
         if (!resource || epoch !== previewEpoch) return null;
         const mime = String(resource.mime || 'application/octet-stream').split(';')[0].trim().toLowerCase();
-        const kind = attachmentKind(mime);
+        const kind = attachmentKind(mime,resource);
         const size = Math.max(0,Number(resource.size) || 0);
         const info = {id,title:resource.title || 'Attachment',mime,size,kind,local:false,
             previewSupported:Number.isSafeInteger(size) && size > 0 && size <= limits[kind]};
@@ -1188,6 +1228,52 @@
         return after;
     }
 
+    // Export the original bytes only to a user-selected destination. Recheck
+    // note access after the dialog and again before publishing the complete copy.
+    async function saveAttachment(id,noteId) {
+        await ready;
+        const epoch = previewEpoch;
+        const resource = await checkedDownloadSource(id,noteId,epoch);
+        const name = core.path.basename(resource.title || 'Attachment')
+            .replace(/[\\/:\x00-\x1f\x7f]/g,'_').replace(/^\.+/,'').trim() || 'Attachment';
+        const destination = await core.bridge.showSaveDialog({defaultPath:name});
+        if (!destination) return false;
+        const current = await checkedDownloadSource(id,noteId,epoch);
+        const file = resourceFile(current);
+        if (!file || current.encryption_blob_encrypted) throw unavailableAttachment();
+        const root = await core.fs.realpath(file.directory);
+        const folder = await core.fs.realpath(core.path.dirname(destination));
+        if (folder === root || folder.startsWith(root+core.path.sep)) throw Error('Choose a folder outside attachment storage.');
+        const temporary = core.path.join(folder,'.lots-attachment-'+core.crypto.randomUUID()+'.tmp');
+        const input = await core.fs.open(core.path.join(root,file.basename),
+            core.fs.constants.O_RDONLY | core.fs.constants.O_NOFOLLOW | core.fs.constants.O_NONBLOCK);
+        try {
+            const stat = await input.stat();
+            if (!stat.isFile() || stat.nlink !== 1) throw unavailableAttachment();
+            const output = await core.fs.open(temporary,'wx',0o600);
+            try {
+                try {
+                    const buffer = Buffer.alloc(256*1024);
+                    for (let offset=0;offset<stat.size;) {
+                        if (epoch !== previewEpoch) throw unavailableAttachment();
+                        const {bytesRead} = await input.read(buffer,0,Math.min(buffer.length,stat.size-offset),offset);
+                        if (!bytesRead) throw unavailableAttachment();
+                        await output.writeFile(buffer.subarray(0,bytesRead));
+                        offset += bytesRead;
+                    }
+                    await output.sync();
+                } finally {await output.close();}
+                const after = await input.stat();
+                if (stat.size !== after.size || stat.mtimeMs !== after.mtimeMs) throw unavailableAttachment();
+                await checkedDownloadSource(id,noteId,epoch);
+                await core.fs.rename(temporary,destination);
+                return true;
+            } finally {
+                await core.fs.unlink(temporary).catch(e => {if (e.code !== 'ENOENT') throw e;});
+            }
+        } finally {await input.close();}
+    }
+
     async function openResource(id, noteId) {
         const epoch = previewEpoch;
         await downloadAttachment(id,noteId);
@@ -1397,10 +1483,10 @@
         restoreNotebook: id => setNotebookTrash(id, true),
         ready, snapshot, createNotebook, renameNotebook, createNote, chooseMarkdownFiles, saveNote, trashNote, restoreNote, emptyTrash,
         shareNotebook, invitations, settings, sync, pickAttachment, pickRichAttachment, resourceURL, openResource, openExternal,
-        attachmentInfo, previewAttachment, downloadAttachment, viewAttachments,
+        attachmentInfo, previewAttachment, downloadAttachment, saveAttachment, viewAttachments,
         configureCache:(ids,days)=>attachmentCache.configure(ids,days),
         sweepAttachmentCache: () => attachmentCache.sweep(),
-        renderMarkdown, textFromHtml, noteTags, changeTag, linkChoices, linkTarget,
+        renderMarkdown, textFromHtml, noteTags, changeTag, manageTag, linkChoices, linkTarget,
         checkpointNoteVersion, restoreNoteVersion,
         formulaMarkup: (tex, block) => window.LotsFormula.markup(core.Katex, tex, block),
     });

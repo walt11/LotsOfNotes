@@ -146,5 +146,34 @@
     const value = restore(compact(children(template.content)));
     return value ? value+'\n' : '';
   }
-  window.LotsMarkdown = Object.freeze({fromHTML});
+  // Read the text portions of common exports without opening referenced URLs.
+  function migration(filename,source) {
+    const fallback=filename.replace(/\.[^.]+$/,'');
+    function documentFor(title,body) {
+      if (typeof body!=='string') throw Error('This export has no readable note text.');
+      const label=typeof title==='string' && title.trim() ? title : body.split('\n')[0] || fallback;
+      return {title:label.replace(/[\x00-\x1f]/g,' ').trim().slice(0,255)||'Untitled',body};
+    }
+    if (/\.enex$/i.test(filename)) {
+      if (/<!ENTITY|<!DOCTYPE[^>]*\[/i.test(source)) throw Error('Unsupported XML declarations.');
+      const xml=new DOMParser().parseFromString(source.replace(/<!DOCTYPE[^>]*>/i,''),'application/xml');
+      if (xml.querySelector('parsererror') || xml.documentElement.localName!=='en-export') throw Error('Invalid Evernote export.');
+      return [...xml.querySelectorAll('en-export > note')].map(row=>{
+        const content=row.querySelector('content')?.textContent;
+        if (!content) throw Error('An Evernote entry has no content.');
+        const body=fromHTML(content.replace(/<en-todo\b([^>]*)\/?\s*>/gi,(_,attrs)=>
+          /checked=["']true["']/i.test(attrs)?'☑ ':'☐ '));
+        return documentFor(row.querySelector('title')?.textContent,body);
+      });
+    }
+    if (/\.json$/i.test(filename)) {
+      const json=JSON.parse(source);
+      if (Array.isArray(json?.activeNotes)) return json.activeNotes.map(n=>documentFor(n.title,n.content));
+      if (json?.isTrashed===true) return [];
+      const body=Array.isArray(json?.listContent)?json.listContent.map(n=>'- ['+(n.isChecked?'x':' ')+'] '+n.text).join('\n'):json?.textContent;
+      return [documentFor(json?.title,body)];
+    }
+    return [documentFor(fallback,/\.html?$/i.test(filename)?fromHTML(source):source)];
+  }
+  window.LotsMarkdown = Object.freeze({fromHTML,migration});
 })();

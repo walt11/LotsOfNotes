@@ -1,4 +1,4 @@
-// Keep only thumbnails in the local profile. PNG denotes artwork with transparency.
+// Retain the original local thumbnails as migration inputs. PNG denotes artwork with transparency.
 (() => {
   'use strict';
   const valid = data => typeof data === 'string' && /^data:image\/(jpeg|png);base64,[0-9a-z+/=]+$/i.test(data);
@@ -141,7 +141,7 @@
   }
 
   function open(profile) {
-    const cache = new Map();
+    const cache = new Map(), originals = new Map();
     const ready = new Promise((resolve, reject) => {
       const request = indexedDB.open('lots-covers.' + profile, 1);
       request.onupgradeneeded = () => request.result.createObjectStore('covers', {keyPath: 'id'});
@@ -156,6 +156,7 @@
       for (const {id, image, prepared} of rows) {
         const html = markup(image);
         if (!html) continue;
+        originals.set(id, image);
         cache.set(id, html);
         // Older builds flattened all covers onto white. Clean up these JPEGs
         // only in memory, once per profile load. Never undo a new opt-out.
@@ -165,7 +166,7 @@
             legacy.src = image;
             await legacy.decode();
             const art = artwork(legacy, true);
-            if (art) cache.set(id, markup(art.image));
+            if (art) { originals.set(id, art.image); cache.set(id, markup(art.image)); }
           } catch { /* Keep the stored thumbnail if conversion fails. */ }
         }
       }
@@ -173,6 +174,7 @@
     });
     return {
       ready,
+      original: id => originals.get(id),
       has: id => cache.has(id),
       image: id => cache.get(id) || '',
       async save(id, image) {
@@ -186,7 +188,7 @@
           transaction.oncomplete = resolve;
           transaction.onabort = () => reject(transaction.error || new Error('The cover could not be saved.'));
         });
-        if (image) cache.set(id, html); else cache.delete(id);
+        if (image) { originals.set(id,image); cache.set(id, html); } else { originals.delete(id); cache.delete(id); }
       }
     };
   }

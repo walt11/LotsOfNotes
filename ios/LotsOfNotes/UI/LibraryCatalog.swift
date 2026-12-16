@@ -10,10 +10,16 @@ enum LibraryScope: Hashable {
 struct LibraryQuery {
     enum Filter: String, CaseIterable {
         case attachment = "has:attachment", task = "is:task", conflict = "is:conflict", pending = "is:pending"
+        case uncategorized = "is:uncategorized"
+        case today = "is:today", untagged = "is:untagged", published = "is:published"
         case pinned = "is:pinned", starred = "is:starred"
 
         var label: String {
             switch self {
+            case .uncategorized: "Inbox only"
+            case .today: "Today"
+            case .untagged: "Untagged"
+            case .published: "Published"
             case .attachment: "Attachments"
             case .task: "Open tasks"
             case .conflict: "Conflicts"
@@ -25,6 +31,10 @@ struct LibraryQuery {
 
         var icon: String {
             switch self {
+            case .uncategorized: "tray"
+            case .today: "calendar"
+            case .untagged: "tag.slash"
+            case .published: "globe"
             case .attachment: "paperclip"
             case .task: "checklist"
             case .conflict: "doc.on.doc"
@@ -53,7 +63,11 @@ struct LibraryQuery {
         let options: String.CompareOptions = [.caseInsensitive, .diacriticInsensitive]
         for word in words {
             if let hit = body.range(of:word, options:options, locale:.current) {
-                let start = body.index(hit.lowerBound, offsetBy:-12, limitedBy:body.startIndex) ?? body.startIndex
+                var start = body.index(hit.lowerBound, offsetBy:-12, limitedBy:body.startIndex) ?? body.startIndex
+                let prefix = body[..<start].suffix(19)
+                if let space = prefix.lastIndex(where: { $0.isWhitespace }) {
+                    start = body.index(after: space)
+                } else if prefix.count < 19 { start = body.startIndex }
                 let visible = body[start...].prefix(140)
                 return (start == body.startIndex ? "" : "…") + String(visible)
             }
@@ -102,8 +116,42 @@ extension LibraryAppLink {
     }
 }
 
+// Notebook IDs are unique across spaces. Store only explicit disclosures,
+// so loading new descendants during sync never expands the whole sidebar.
+struct NotebookExpansion: RawRepresentable, Equatable {
+    private(set) var ids: Set<String>
+
+    init(rawValue: String = "") {
+        ids = Set(rawValue.split(separator: ",").map(String.init))
+    }
+
+    var rawValue: String { ids.sorted().joined(separator: ",") }
+
+    mutating func toggle(_ id: String, in library: LibraryCatalog) {
+        if !ids.insert(id).inserted {
+            // Reopening a closed branch reveals only its immediate children.
+            ids = ids.filter { !library.nestedUnder($0, parent: id) }
+        }
+    }
+
+    mutating func revealParent(_ parent: String?, in library: LibraryCatalog) {
+        var next = parent, seen = Set<String>()
+        while let id = next, seen.insert(id).inserted, let book = library.byID[id] {
+            ids.insert(id)
+            next = book.parentID
+        }
+    }
+}
+
 struct LibraryCatalog {
     private let spaceID: String
+    let sidebar: [String:String]
+    func ordered<T:Identifiable>(_ items:[T], key:String) -> [T] where T.ID == String {
+        var ranks = [String:Int]()
+        for (index,id) in sidebar[key,default:""].split(separator:",").enumerated() { ranks[String(id)] = index }
+        return items.sorted { ranks[$0.id,default:Int.max] < ranks[$1.id,default:Int.max] }
+    }
+    func shown(_ id:String) -> Bool { sidebar["muted."+id] != "1" }
     let books: [LibraryNotebook]
     let allLiveBooks: [LibraryNotebook]
     let trashedBooks: [LibraryNotebook]
@@ -119,6 +167,7 @@ struct LibraryCatalog {
     let tagNames: [String: String]
 
     @MainActor init(store: LibraryStore, space: String, appLocked: Bool = false) {
+        sidebar = appLocked ? [:] : store.sidebar
         spaceID = space
         manualOrders = appLocked ? [:] : store.manualOrders
         let templateFolders = store.templateNotebookIDs
@@ -203,8 +252,18 @@ struct LibraryCatalog {
             for (index, noteID) in (manualOrders[id] ?? []).enumerated() { manualRanks[noteID] = index }
         }
         let parsed = LibraryQuery(query)
-        let filters = parsed.filters, words = parsed.words
+        let filters = parsed.filters
+        let tags = parsed.words.filter { $0.lowercased().hasPrefix("tag:") }.map { String($0.dropFirst(4)).replacingOccurrences(of:"%20",with:" ") }
+        let words = parsed.words.filter { !$0.lowercased().hasPrefix("tag:") }
         return candidates.filter { note in
+            if filters.contains(.uncategorized) {
+                guard let home = byID[note.notebookID], home.title == "Inbox", home.parentID == nil,
+                      home.shareID.isEmpty, note.notebookIDs.subtracting([home.id]).isEmpty else { return false }
+            }
+            if filters.contains(.today) && !Calendar.current.isDateInToday(Date(timeIntervalSince1970:Double(note.updatedAt)/1000)) { return false }
+            if filters.contains(.untagged) && !note.tagIDs.isEmpty { return false }
+            if filters.contains(.published) && sidebar["published."+note.id] != "1" { return false }
+            if !tags.allSatisfy({ name in note.tagIDs.contains { tagNames[$0]?.caseInsensitiveCompare(name) == .orderedSame } }) { return false }
             if filters.contains(.conflict) && !note.isConflict { return false }
             if filters.contains(.pending) && !pendingIDs.contains(note.id) { return false }
             if filters.contains(.pinned) && !note.pinned { return false }
@@ -213,7 +272,8 @@ struct LibraryCatalog {
             let files = filters.contains(.attachment) ? filenames(note) : nil
             if files?.isEmpty == true { return false }
             if words.isEmpty { return true }
-            let searchable = ([note.title, MobileNoteText.plain(note.body, markup: note.markupLanguage)] +
+            let body = store.searchBody(note) { MobileNoteText.plain(note.body, markup: note.markupLanguage) }
+            let searchable = ([note.title, body] +
                 note.tagIDs.compactMap { tagNames[$0] }).joined(separator: " ")
             let missing = words.filter { searchable.range(of:$0, options:[.diacriticInsensitive,.caseInsensitive], locale:.current) == nil }
             guard !missing.isEmpty else { return true }
@@ -290,21 +350,41 @@ struct LibraryCatalog {
         }
     }
 
-    func rows(collapsed: Set<String>) -> [(book: LibraryNotebook, depth: Int, hasChildren: Bool)] {
+    struct TreeRow {
+        let book: LibraryNotebook
+        let depth: Int
+        let hasChildren: Bool
+        let family: Int
+        // One entry per visible indent. True if another sibling follows.
+        let guides: [Bool]
+    }
+
+    func subnotebooks(in filter: LibraryScope) -> [LibraryNotebook] {
+        guard case .notebook(let parent) = filter, books.contains(where: { $0.id == parent }) else { return [] }
+        let children = books.filter { $0.parentID == parent && $0.id != parent && shown($0.id) }
+        return ordered(children, key:"tree."+parent)
+    }
+
+    func rows(expanded: Set<String>) -> [TreeRow] {
         let ids = Set(books.map(\.id))
         let children = Dictionary(grouping: books) { book -> String in
             guard let parent = book.parentID, ids.contains(parent) else { return "" }
             return parent
         }
-        var seen = Set<String>(), result: [(LibraryNotebook, Int, Bool)] = []
-        func walk(_ parent: String, depth: Int) {
-            for book in children[parent] ?? [] where seen.insert(book.id).inserted {
-                let hasChildren = !(children[book.id] ?? []).isEmpty
-                result.append((book, depth, hasChildren))
-                if hasChildren && !collapsed.contains(book.id) { walk(book.id, depth: depth + 1) }
+        var seen = Set<String>(), result: [TreeRow] = []
+        func walk(_ parent: String, depth: Int, family: Int, lines: [Bool]) {
+            let siblings = ordered((children[parent] ?? []).filter { shown($0.id) }, key:"tree."+(parent.isEmpty ? spaceID : parent))
+            for (index,book) in siblings.enumerated() where seen.insert(book.id).inserted {
+                let hasChildren = children[book.id]?.contains(where:{ shown($0.id) }) == true
+                let tone = depth == 0 ? (Int(book.id.prefix(3),radix:16) ?? 0) % 6 : family
+                let guides = depth == 0 ? [] : Array(lines.suffix(3)) + [index < siblings.count-1]
+                result.append(TreeRow(book:book,depth:depth,hasChildren:hasChildren,family:tone,guides:guides))
+                if hasChildren && expanded.contains(book.id) {
+                    walk(book.id,depth:depth+1,family:tone,lines:guides)
+                }
             }
         }
-        walk("", depth: 0)
+        walk("",depth:0,family:0,lines:[])
         return result
     }
 
@@ -352,12 +432,16 @@ enum MobileNoteText {
         var native: Bool { id == -1 }
     }
     private static let markdownTask = try! NSRegularExpression(
-        pattern: #"^(?:[ \t]*>[ \t]?)*[ \t]*(?:[-*+]|\d{1,9}[.)])[ \t]+(\[ \])(?=[ \t]|$)"#)
+        pattern: #"^(?:[ \t]*>[ \t]?)*[ \t]*(?:[-*+]|\d{1,9}[.)])[ \t]+(\[[ xX]\])(?=[ \t]|$)"#)
     private static let fence = try! NSRegularExpression(pattern: #"^(?:[ \t]*>[ \t]?)*[ \t]*([~\x60]{3,})(.*)$"#)
     private static let literal = try! NSRegularExpression(pattern: #"(?s)<!--.*?(?:-->|$)|(\x60+)[^\n]*?\1"#)
 
     // Return offsets in the original UTF-16 source. Never search/replace task labels.
     @MainActor static func pending(_ note: LibraryNote) -> [TaskRow] {
+        checklistMarkers(note, includeCompleted: false)
+    }
+
+    @MainActor static func checklistMarkers(_ note: LibraryNote, includeCompleted: Bool) -> [TaskRow] {
         var rows: [TaskRow] = []
         if note.nativeTask {
             rows.append(TaskRow(id: -1, title: note.title.isEmpty ? "Complete to-do" : note.title,
@@ -365,7 +449,7 @@ enum MobileNoteText {
         }
         let text = note.body as NSString
         let full = NSRange(location: 0, length: text.length)
-        guard note.body.contains("<") || (note.markupLanguage == 1 && note.body.contains("[ ]")) else { return rows }
+        guard note.body.contains("<") || (note.markupLanguage == 1 && (includeCompleted || note.body.contains("[ ]"))) else { return rows }
         func record(_ range: NSRange, _ value: String) {
             let start = NSMaxRange(range)
             let tail = text.substring(with: NSRange(location:start, length:min(800,text.length-start)))
@@ -447,8 +531,10 @@ enum MobileNoteText {
                 }
                 guard ["ul","ol","li","input"].contains(name) else { continue }
                 var attrs = [String:String](), ranges = [String:NSRange]()
+                var checkedAttribute: NSRange?
                 for attr in NoteReferences.attributes.matches(in:raw,range:NSRange(location:tag.range.length,length:source.length-tag.range.length)) {
                     let key = source.substring(with:attr.range(at:1)).lowercased()
+                    if key == "checked" { checkedAttribute = attr.range }
                     if let v = (2...4).map({attr.range(at:$0)}).first(where:{$0.location != NSNotFound}) {
                         attrs[key] = source.substring(with:v).lowercased()
                         ranges[key] = v
@@ -462,7 +548,16 @@ enum MobileNoteText {
                     let flag = attrs["data-checked"] ?? lists.last?.checked
                     let kind = attrs["data-list"]
                     var replacement: String?
-                    if flag == "false" {
+                    if includeCompleted && flag == "true" {
+                        replacement = ranges["data-checked"].map { source.replacingCharacters(in:$0,with:"false") }
+                            ?? source.replacingCharacters(in:NSRange(location:tag.range.length,length:0),with:" data-checked=\"false\"")
+                    } else if includeCompleted, kind == "checked", let r = ranges["data-list"] {
+                        replacement = source.replacingCharacters(in:r,with:"unchecked")
+                    } else if includeCompleted, classes.contains("checked"), let r = ranges["class"],
+                              lists.last?.task == true || classes.contains("task-list-item") || attrs["data-type"] == "taskitem" {
+                        let other = source.substring(with:r).split(whereSeparator: \.isWhitespace).filter { $0.lowercased() != "checked" }
+                        replacement = source.replacingCharacters(in:r,with:other.joined(separator:" "))
+                    } else if flag == "false" {
                         replacement = ranges["data-checked"].map { source.replacingCharacters(in:$0,with:"true") } ?? source.replacingCharacters(in:NSRange(location:tag.range.length,length:0),with:" data-checked=\"true\"")
                     } else if flag != "true", kind == "unchecked", let r = ranges["data-list"] {
                         replacement = source.replacingCharacters(in:r,with:"checked")
@@ -475,7 +570,9 @@ enum MobileNoteText {
                     items.append((lists.count, replacement == nil ? nil : match.range, replacement ?? ""))
                 } else if attrs["type"] == "checkbox" {
                     if !items.isEmpty && items.last?.depth == lists.count { items[items.count-1].marker = nil }
-                    if attrs["checked"] == nil {
+                    if includeCompleted, let checkedAttribute {
+                        record(match.range,source.replacingCharacters(in:checkedAttribute,with:""))
+                    } else if attrs["checked"] == nil {
                         record(match.range,source.replacingCharacters(in:NSRange(location:tag.range.length,length:0),with:" checked"))
                     }
                 }
@@ -483,7 +580,10 @@ enum MobileNoteText {
             if !hidden.isEmpty { excluded.insert(integersIn:cursor..<text.length) }
             while !items.isEmpty { finishItem() }
         }
-        for range in markdownMarkers where !excluded.contains(range.location) { record(range,"[x]") }
+        for range in markdownMarkers where !excluded.contains(range.location) {
+            if text.substring(with:range) == "[ ]" { record(range,"[x]") }
+            else if includeCompleted { record(range,"[ ]") }
+        }
         return rows.sorted { $0.id < $1.id }
     }
     @MainActor static func hasToDo(_ note: LibraryNote) -> Bool { !pending(note).isEmpty }
@@ -522,6 +622,143 @@ enum MobileNoteText {
             }
         }
         return (decoded as String).split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    }
+
+    // Use the editor's local Markdown parser, then project only visible text and
+    // inline styles. No web view, external resources or link targets in snapshots.
+    @MainActor static func widgetPreview(_ note: LibraryNote) -> AttributedString {
+        var completed: [Int] = []
+        return widgetPreview(note, completed: &completed)
+    }
+
+    @MainActor static func widgetPreview(_ note: LibraryNote, completed: inout [Int]) -> AttributedString {
+        var tasks: [Int] = []
+        return widgetPreview(note, completed: &completed, tasks: &tasks)
+    }
+
+    @MainActor static func widgetPreview(_ note: LibraryNote, completed: inout [Int], tasks: inout [Int]) -> AttributedString {
+        completed = []
+        tasks = []
+        var line = 0
+        // Supply enough text for a full large widget at smaller Dynamic Type sizes.
+        let limit = 720
+        var input = String(note.body.prefix(8192))
+        // A large embedded image can cross the input limit. Never treat its
+        // partial tag (including encoded bytes) as visible text.
+        if input.utf8.count < note.body.utf8.count, let open = input.lastIndex(of: "<"),
+           !input[open...].contains(">") {
+            let image = input[open...].lowercased().hasPrefix("<img ")
+            input.replaceSubrange(open..., with: image ? "<img>" : "")
+        }
+        let html: String
+        if note.markupLanguage == 1 {
+            guard let value = NoteReferences.renderMarkdown?.call(withArguments: [input]), value.isString,
+                  let rendered = value.toString() else {
+                return AttributedString(String(plain(input, markup: 1).prefix(limit)))
+            }
+            html = rendered
+        } else {
+            html = input
+        }
+        let source = html as NSString
+        var output = AttributedString()
+        var remaining = limit
+        var styles: [(String, InlinePresentationIntent)] = []
+        var ignored: [String] = []
+        var lists: [(number: Int?, task: Bool, checked: String?)] = []
+        var marker = "", separator = ""
+        var hasImage = false
+        let headings = ["h1","h2","h3","h4","h5","h6","summary","th"]
+        let blocks = ["p","div","section","article","br","hr","li","ul","ol","tr","pre","blockquote","details"]
+        func append(_ text: String) {
+            guard remaining > 0 else { return }
+            let prefix = output.characters.isEmpty ? "" : separator
+            if prefix == "\n" { line += 1 }
+            if marker == "☑ " || marker == "☐ " {
+                if !tasks.isEmpty && tasks.last == line { tasks.removeLast() }
+                if prefix == "\n" || output.characters.isEmpty { tasks.append(line) }
+            }
+            if marker == "☑ " { completed.append(line) }
+            let piece = String((prefix + marker + text).prefix(remaining))
+            var part = AttributedString(piece)
+            let intent = styles.reduce(InlinePresentationIntent()) { $0.union($1.1) }
+            if !intent.isEmpty { part.inlinePresentationIntent = intent }
+            output.append(part)
+            remaining -= piece.count
+            separator = ""
+            marker = ""
+        }
+        func emit(_ range: NSRange) {
+            guard ignored.isEmpty, range.length > 0 else { return }
+            let raw = source.substring(with: range)
+            let preserveLines = note.markupLanguage == 1 || styles.contains { $0.0 == "pre" }
+            for (i, line) in raw.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).enumerated() {
+                if i > 0 && preserveLines { separator = "\n" }
+                else if (i > 0 || line.first?.isWhitespace == true) && separator.isEmpty { separator = " " }
+                let text = plain(String(line), markup: 2)
+                if !text.isEmpty { append(text) }
+                if line.last?.isWhitespace == true && separator.isEmpty { separator = " " }
+                if remaining == 0 { break }
+            }
+        }
+        var cursor = 0
+        for token in NoteReferences.tokens.matches(in: html, range: NSRange(location: 0, length: source.length)) {
+            emit(NSRange(location: cursor, length: token.range.location - cursor))
+            if remaining == 0 { return output }
+            cursor = NSMaxRange(token.range)
+            let raw = source.substring(with: token.range)
+            let element = raw as NSString
+            guard let tag = NoteReferences.tag.firstMatch(in: raw, range: NSRange(location: 0, length: element.length)) else { continue }
+            let name = element.substring(with: tag.range(at: 2)).lowercased()
+            let closing = element.substring(with: tag.range(at: 1)) == "/"
+            if NoteReferences.hidden.contains(name) && name != "pre" && name != "code" {
+                if closing, let i = ignored.lastIndex(of: name) { ignored.removeSubrange(i...) }
+                else if !closing && !raw.hasSuffix("/>") { ignored.append(name) }
+                continue
+            }
+            guard ignored.isEmpty else { continue }
+            if blocks.contains(name) || (headings.contains(name) && name != "th") { separator = "\n" }
+            if closing {
+                if let i = styles.lastIndex(where: { $0.0 == name }) { styles.remove(at: i) }
+                if name == "ul" || name == "ol" { _ = lists.popLast() }
+                if name == "li" { marker = "" }
+                if name == "td" || name == "th" { separator = "  " }
+                continue
+            }
+            var attrs: [String:String] = [:]
+            if ["input","ul","ol","li"].contains(name) {
+                for attr in NoteReferences.attributes.matches(in: raw, range: NSRange(location: 0, length: element.length)) {
+                    let key = element.substring(with: attr.range(at: 1)).lowercased()
+                    let value = (2...4).map { attr.range(at: $0) }.first { $0.location != NSNotFound }
+                    attrs[key] = value.map { element.substring(with: $0).lowercased() } ?? ""
+                }
+            }
+            switch name {
+            case "strong","b": styles.append((name, .stronglyEmphasized))
+            case "em","i","blockquote": styles.append((name, .emphasized))
+            case "del","s","strike": styles.append((name, .strikethrough))
+            case "pre","code": styles.append((name, .code))
+            case "ul","ol":
+                lists.append((name == "ol" ? Int(attrs["start"] ?? "") ?? 1 : nil,
+                              attrs["class"]?.contains("joplin-checklist") == true || attrs["data-is-checklist"] == "1", attrs["data-checked"]))
+            case "li":
+                let classes = (attrs["class"] ?? "").split(separator: " ")
+                if let number = lists.last?.number {
+                    marker = "\(number). "
+                    lists[lists.count - 1].number = number &+ 1
+                } else { marker = "• " }
+                let checked = attrs["data-checked"] ?? lists.last?.checked
+                if checked != nil || ["checked","unchecked"].contains(attrs["data-list"] ?? "")
+                    || lists.last?.task == true || classes.contains("task-list-item") || attrs["data-type"] == "taskitem" {
+                    marker = checked == "true" || attrs["data-list"] == "checked" || classes.contains("checked") ? "☑ " : "☐ "
+                }
+            case "input" where attrs["type"] == "checkbox": marker = attrs["checked"] == nil ? "☐ " : "☑ "
+            case "img": hasImage = true
+            default: if headings.contains(name) { styles.append((name, .stronglyEmphasized)) }
+            }
+        }
+        emit(NSRange(location: cursor, length: source.length - cursor))
+        return output.characters.isEmpty && hasImage ? AttributedString("Image attachment") : output
     }
 
     static func preview(_ note: LibraryNote) -> String {

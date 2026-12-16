@@ -13,15 +13,67 @@ import Foundation
   var picks: [String: (note: String, version: Int64)] = [:]
   var attachmentViewers: [UUID: String] = [:]
   @Published private(set) var searches:[LibrarySearch] = []
+  @Published private(set) var coverValues = [String:String]()
+  @Published private(set) var sidebar = [String:String]()
   @Published private(set) var manualOrders: [String: [String]] = [:]
-  @Published private(set) var notes: [LibraryNote] = []
+  // Edits commit and update the in-memory projection synchronously. Coalesce
+  // only view notifications so a burst of typing doesn't rebuild the entire
+  // library on the main actor between keyboard events. Full refreshes (including
+  // locks and sync) still publish immediately through the other @Published fields.
+  // Cache only the current readable projection. Never persist search text.
+  // Replacing rows (including a lock or account change) invalidates all entries.
+  private final class SearchEntry {
+    let body, text: String
+    let markup: Int
+    init(_ note: LibraryNote, _ text: String) {
+      body = note.body
+      markup = note.markupLanguage
+      self.text = text
+    }
+  }
+  private let searchText = NSCache<NSString, SearchEntry>()
+  private(set) var notes: [LibraryNote] = [] {
+    didSet { searchText.removeAllObjects() }
+  }
+  func searchBody(_ note: LibraryNote, render: () -> String) -> String {
+    let key = note.id as NSString
+    guard !applicationLocked, note.deletedAt == 0, !note.locked else { return render() }
+    if let hit = searchText.object(forKey: key), hit.markup == note.markupLanguage, hit.body == note.body {
+      return hit.text
+    }
+    let text = render()
+    let size = text.utf8.count + note.body.utf8.count
+    if size <= 256 * 1024 { searchText.setObject(SearchEntry(note, text), forKey: key, cost: size) }
+    return text
+  }
+  private var editRefresh: Task<Void,Never>?
+  private var lastEdit = ContinuousClock.now
+
+  private func scheduleEditRefresh() {
+    lastEdit = .now
+    guard editRefresh == nil else { return }
+    // Wait for a pause rather than interrupting a burst with a fixed-rate
+    // redraw. Bound the wait so long typing sessions still update other views.
+    let deadline = lastEdit + .seconds(2)
+    editRefresh = Task { @MainActor [weak self] in
+      while let last = self?.lastEdit {
+        let next = min(last + .milliseconds(750), deadline)
+        if next <= .now { break }
+        do { try await Task.sleep(until:next,clock:.continuous) } catch { return }
+      }
+      guard !Task.isCancelled else { return }
+      self?.editRefresh = nil
+      self?.objectWillChange.send()
+    }
+  }
+
   @Published private(set) var notebooks: [LibraryNotebook] = []
   @Published private(set) var tags: [LibraryTag] = []
   @Published private(set) var spaces: [LibrarySpace] = []
   @Published private(set) var preferences = LibraryPreferences()
   private(set) var applicationLocked = false
   @Published private(set) var isUnlocked = false
-  @Published private(set) var changeSequence = 0
+  private(set) var changeSequence = 0
   var visibleNotes: [LibraryNote] { notes }
   var visibleNotebooks: [LibraryNotebook] { notebooks }
   var hasProtectedItems: Bool { !data.settings.locks.isEmpty }
@@ -61,6 +113,8 @@ import Foundation
         ofItemAtPath: resourceDirectory.path)
     #endif
     database = try LibraryDatabase(url: directory.appendingPathComponent("library.sqlite3"))
+    searchText.totalCostLimit = 12 * 1024 * 1024
+    searchText.countLimit = 15000
     data = try database.load()
     refresh()
   }
@@ -86,7 +140,7 @@ import Foundation
     return .init(id: id, type: type, title: title.components(separatedBy: .newlines).joined(separator: " "), body: body, fields: attrs)
   }
   func transaction(
-    local: Bool = true, project: Bool = true, changedBody: String? = nil,
+    local: Bool = true, project: Bool = true, changedBody: String? = nil, typing: Bool = false,
     scope: LibraryDatabase.CommitScope = .full, _ update: (inout LibraryState) throws -> Void
   ) throws {
     var next = data
@@ -133,6 +187,12 @@ import Foundation
           || ($0.updatedAt == updated.updatedAt && $0.id > updated.id)
       }
       projection.insert(updated, at: target ?? projection.count)
+      if typing {
+        scheduleEditRefresh()
+      } else {
+        cancelEditRefresh()
+        objectWillChange.send()
+      }
       notes = projection
     } else {
       refresh()
@@ -308,11 +368,30 @@ import Foundation
     try setLocked(notebookID: id, locked: value)
   }
   func setPreferences(_ value: LibraryPreferences) throws {
-    try transaction(local: false) { $0.settings.preferences = value }
+    guard !applicationLocked else { throw LibraryError.unavailable }
+    let old = preferences
+    let before = old.listSorts ?? [:], after = value.listSorts ?? [:]
+    let changed = Set(before.keys).union(after.keys).filter { before[$0] != after[$0] }
+    let global = old.sortRule(for:nil) != value.sortRule(for:nil)
+    try transaction(local: global || !changed.isEmpty) { state in
+      if global { try setOrganization("sort.default", value.sortRule(for:nil).wire, in:&state) }
+      for key in changed where LibraryOrganization.validScope(key) {
+        try setOrganization("sort." + key, after[key]?.wire, in:&state)
+      }
+      state.settings.preferences = value
+    }
+  }
+
+  private func cancelEditRefresh() {
+    editRefresh?.cancel()
+    editRefresh = nil
   }
 
   func refresh() {
+    cancelEditRefresh()
     if applicationLocked {
+      coverValues = [:]
+      sidebar = [:]
       manualOrders = [:]
       searches = []
       notes = []
@@ -324,6 +403,7 @@ import Foundation
     }
     let state = data
     let organization = LibraryOrganization(state)
+    sidebar = organization.sidebar
     searches = organization.searches.values.sorted { $0.name < $1.name }
     let items = Array(state.items.values)
     let occupied = Set(items.map(\.libraryParent))
@@ -402,6 +482,8 @@ import Foundation
       + organization.spaces.map { LibrarySpace(id: $0.key, title: $0.value) }.sorted {
         $0.title < $1.title
       }
-    preferences = state.settings.preferences
+    let visibleCovers = organization.covers.filter { byID[$0.key] != nil }
+    if visibleCovers != coverValues { coverValues = visibleCovers }
+    preferences = organization.applyingSorts(to: state.settings.preferences)
   }
 }

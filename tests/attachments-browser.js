@@ -38,7 +38,7 @@ async function runAttachmentsBrowserRegression() {
   ]);
   const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGP4FBzsmtHKsHnVNB5lVwAo2gUykfRi6QAAAABJRU5ErkJggg==';
   const portrait = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAoAAAAUCAIAAAA7jDsBAAAAFUlEQVR4nGMQMgnDgxhGpUelqSUNAGspeeHZj04qAAAAAElFTkSuQmCC';
-  const reads = [], previews = [], writes = [], opened = [], downloads = [], waiters = new Map();
+  const reads = [], previews = [], writes = [], opened = [], saved = [], downloads = [], waiters = new Map();
   let selected = {id:id(300), notebookId:id(350)}, delayed = null, sensor, strictSensor, downloadMode = 'click';
   const realObserver = window.IntersectionObserver;
   const priorHidden = Object.getOwnPropertyDescriptor(document,'hidden');
@@ -66,6 +66,7 @@ async function runAttachmentsBrowserRegression() {
         else node.dataset.lonAttachmentMode=mode;
       },
       onOpen:(rid,nid) => opened.push([rid,nid]),
+      saveAttachment:(rid,nid) => saved.push([rid,nid]),
       downloadAttachment:(rid,nid) => {
         downloads.push([rid,nid]);
         return new Promise((resolve,reject) => waiters.set(rid,{resolve,reject}));
@@ -98,7 +99,7 @@ async function runAttachmentsBrowserRegression() {
     assert(widget(pdf).dataset.presentation === 'medium', 'PDF did not default to medium');
     await until(() => widget(picture).querySelector('img')?.style.width.includes('63px'), 'Authored dimensions and source aspect were not applied');
     const pictureCard = widget(picture);
-    assert(pictureCard.querySelector('.lon-file-open').textContent === 'map.png', 'Image link must show its filename');
+    assert(pictureCard.querySelector('.lon-file-header').hidden, 'Image header should be hidden');
     assert(!pictureCard.textContent.includes('Recognized text') &&
       !pictureCard.querySelector('.lon-file-meta').textContent.includes('map.png'), 'Image card repeated its description or filename');
     assert(pictureCard.querySelector('img').alt === transcript && picture.dataset.lonAlt === transcript,
@@ -106,7 +107,7 @@ async function runAttachmentsBrowserRegression() {
     const disclosure = pictureCard.querySelector('.lon-file-disclosure');
     disclosure.click();
     assert(pictureCard.querySelector('.lon-file-description').textContent===transcript &&
-      pictureCard.querySelector('.lon-file-open').textContent==='map.png', 'Description altered the filename');
+      pictureCard.querySelector('.lon-file-header').hidden, 'Description revealed the filename');
     disclosure.click();
     assert(!pictureCard.textContent.includes('Recognized text'), 'Closed description remained visible');
     assert(widget(pdf).querySelector('.lon-file-open').textContent === 'Mission packet', 'Authored link text was replaced');
@@ -126,6 +127,10 @@ async function runAttachmentsBrowserRegression() {
     await until(() => pictureCard.querySelector('img')?.style.width.includes('63px'), 'Restoring original size lost authored bounds');
     assert(!picture.hasAttribute('data-lon-attachment-mode') && writes.at(-1)==='original','Restoring original size retained an override');
     assert(widget(binary).dataset.presentation === 'text', 'Unknown files should start as links');
+    widget(binary).querySelector('.lon-file-more').click();
+    widget(binary).querySelector('[aria-label="Save attachment as…"]').click();
+    assert(saved.length===1 && saved[0][0]===id(3) && saved[0][1]===selected.id && !opened.length,
+      'Saving an unpreviewable original should preserve its note and resource IDs without opening it');
     widget(binary).querySelector('button[data-attachment-action="open"]').click();
     await until(() => opened.length === 1, 'Opening the attachment did not invoke its native action');
     assert(opened[0][0] === id(3) && opened[0][1] === selected.id, 'Open received a stale resource or note');
@@ -138,6 +143,9 @@ async function runAttachmentsBrowserRegression() {
     await until(() => widget(pdf).querySelector('img') && previews.some(p => p.rid===id(1) && p.maxSide===256), 'Thumbnail did not use a small raster');
     assert(pdf.firstElementChild.localName === 'em' && pdf.firstElementChild.textContent==='Mission packet', 'The original rich attachment label was modified');
     const next = widget(pdf).querySelector('[aria-label="Next PDF page"]');
+    assert(next.disabled && widget(pdf).querySelector('.lon-file-nav').hidden,'Thumbnail PDF showed page controls');
+    change(pdf,'small');
+    await until(()=>widget(pdf).querySelector('img') && !next.disabled,'Small PDF did not restore page controls');
     next.click();
     await until(() => widget(pdf)?.querySelector('.lon-file-count')?.textContent === '2 / 3', 'The PDF page did not advance');
     widget(pdf).querySelector('[aria-label="Previous PDF page"]').click();

@@ -32,6 +32,11 @@ app.setAppLogsPath(path.join(root, 'logs'));
 // The renderer obtains these arguments from the main process, so the same
 // restriction protects both the database and its single-instance lock.
 for (let i = process.argv.length - 1; i > 0; i--) {
+  // Electron has already opened the test pipe. Joplin rejects this Chromium switch.
+  if (process.env.LOTSOFNOTES_TEST_HOME && process.argv[i] === '--remote-debugging-pipe') {
+    process.argv.splice(i, 1);
+    continue;
+  }
   if (process.argv[i] === '--profile') process.argv.splice(i, 2);
   else if (process.argv[i].startsWith('--profile=')) process.argv.splice(i, 1);
 }
@@ -86,6 +91,7 @@ function getWorkspaceMenu() {
       command('New Notebook…', 'new-book', 'Command+Shift+N'), { type: 'separator' },
       command('New from Template…', 'from-template'), command('Save as Template…', 'save-template'),
       command('Import Markdown files…', 'import-md'), command('Import Markdown with files and folders…','import-portable'),
+      command('Import from another app…','import-other'),
       command('Import from UpNote…', 'import-upnote'),
       command('Install Web Clipper…', 'web-clipper'),
       {label:'Export Note', submenu:[command('Markdown only…','export-md'),command('Markdown with files and folders…','export-portable-note'),command('HTML…','export-html'),command('Plain Text…','export-txt'),command('PDF…','export-pdf')]},
@@ -184,6 +190,7 @@ ipcMain.on('lotsofnotes:shell-visible', (event, visible) => {
   if (visible === true) shellWindows.add(event.sender);
   else {
     shellWindows.delete(event.sender);
+    videos.get(event.sender)?.destroy();
     event.sender.setIgnoreMenuShortcuts(false);
   }
   if (visible !== true) {
@@ -200,9 +207,54 @@ app.on('web-contents-created', (_event, contents) => {
   contents.on('before-input-event', (_event, input) => {
     if (!shellWindows.has(contents)) return;
     const keys = input.shift ? shifted : simple;
-    const custom = input.meta && !input.control && !input.alt && keys.has(input.key.toLowerCase());
+    const custom = input.meta && ['+', '=', '-', '0'].includes(input.key) ||
+      input.meta && !input.control && !input.alt && keys.has(input.key.toLowerCase());
     contents.setIgnoreMenuShortcuts(custom);
   });
+});
+// Resolve device-only opaque links in the main process. Never run a path supplied by note HTML.
+function trustedWorkspace(event) {
+  try {
+    return event.senderFrame && event.senderFrame===event.sender.mainFrame && shellWindows.has(event.sender) &&
+      fileURLToPath(event.senderFrame.url)===path.join(__dirname,'..','index.html');
+  } catch { return false; }
+}
+const videos = new WeakMap();
+ipcMain.handle?.('lots:pick-local',async event=>{
+  if (!trustedWorkspace(event)) return;
+  const result=await require('electron').dialog.showOpenDialog(BrowserWindow.fromWebContents(event.sender),{
+    title:'Link on this Mac only',properties:['openFile','openDirectory']});
+  if (result.canceled || !result.filePaths[0] || !trustedWorkspace(event)) return;
+  const file=result.filePaths[0], id=require('node:crypto').randomBytes(16).toString('hex');
+  const folder=path.join(userData,'local-links');
+  fs.mkdirSync(folder,{recursive:true,mode:0o700});
+  fs.writeFileSync(path.join(folder,id),file,{flag:'wx',mode:0o600});
+  return {url:'lotsofnotes://local/'+id,name:path.basename(file)};
+});
+ipcMain.handle?.('lots:show-local',(event,url)=>{
+  if (!trustedWorkspace(event) || typeof url!=='string' || !/^lotsofnotes:\/\/local\/[a-f0-9]{32}$/.test(url)) return;
+  let file;
+  try { file=fs.readFileSync(path.join(userData,'local-links',url.slice(-32)),'utf8'); } catch {}
+  if (!file || !fs.existsSync(file)) throw Error('This link is unavailable on this Mac.');
+  require('electron').shell.showItemInFolder(file);
+});
+ipcMain.on('lots:video',(event,url)=>{
+  if (!trustedWorkspace(event) || typeof url!=='string' ||
+      !/^https:\/\/(?:www\.youtube-nocookie\.com\/embed\/[A-Za-z0-9_-]{11}|player\.vimeo\.com\/video\/\d{5,15})$/.test(url)) return;
+  const owner=event.sender;
+  videos.get(owner)?.destroy();
+  const player=new BrowserWindow({width:760,height:475,parent:BrowserWindow.fromWebContents(owner),
+    webPreferences:{sandbox:true,contextIsolation:true,nodeIntegration:false,partition:'lots-video'}});
+  videos.set(owner,player);
+  const web=player.webContents;
+  web.session.setPermissionRequestHandler((_wc,_p,respond)=>respond(false));
+  web.session.setPermissionCheckHandler(()=>false);
+  web.session.on('will-download',event=>event.preventDefault());
+  web.setWindowOpenHandler(()=>({action:'deny'}));
+  web.on('will-navigate',event=>event.preventDefault());
+  web.on('will-redirect',event=>event.preventDefault());
+  player.once('closed',()=>{ if (videos.get(owner)===player) videos.delete(owner); });
+  player.loadURL(url).catch(()=>{ if(!player.isDestroyed()) player.destroy(); });
 });
 require('./export-main.js').install({ipcMain, shellWindows});
 require('./clipper-main.js').install({app, ipcMain, BrowserWindow, shellWindows, indexFile:path.join(__dirname, '..', 'index.html')});

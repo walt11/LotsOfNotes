@@ -15,6 +15,46 @@ private func rejects(_ work: () throws -> Void) throws {
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent(
       "lots-batch-" + UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: directory) }
+    if let path = CommandLine.arguments.dropFirst().first {
+      let file = URL(fileURLWithPath:path)
+      let incoming = try JSONDecoder().decode([String].self,from:Data(contentsOf:file))
+      let bridge = try LibraryStore(directory:directory.appendingPathComponent("bridge"))
+      let id = String(repeating:"1",count:32), tag = "tag:personal:" + String(repeating:"2",count:32)
+      let first = String(repeating:"3",count:32), second = String(repeating:"4",count:32)
+      var book = LibraryStore.newRow(2,title:"Example")
+      book.id = id
+      var rows = [book]
+      for noteID in [first,second] {
+        var row = LibraryStore.newRow(1,title:"Test")
+        row.id = noteID
+        row.fields["parent_id"] = id
+        rows.append(row)
+      }
+      for text in incoming {
+        var item = LibraryStore.newRow(2,title:"Metadata")
+        item.fields["user_data"] = text
+        rows.append(try JoplinWire.parse(JoplinWire.encode(item),expectedID:item.id))
+      }
+      try bridge.applySyncPage(rows.map { .upsert($0) },cursor:"1",account:"test")
+      try require(bridge.coverValues[id] == "folder-lilac" && bridge.manualOrders[id] == [second,first],"Mac ranks and style")
+      try require(bridge.preferences.sortRule(for:tag).wire == "title:desc" &&
+        bridge.preferences.sortRule(for:"book:"+id).wire == "created:asc" &&
+        bridge.preferences.sortRule(for:nil).wire == "updated:asc","Mac sort scopes")
+      let tagID = String(repeating:"2",count:32)
+      try require(bridge.sidebar["tree.personal"] == id && bridge.sidebar["labels.personal"] == tagID &&
+                  bridge.sidebar["muted."+tagID] == "1","Mac sidebar order and hidden tag")
+      try bridge.setOrganization("muted."+tagID,nil)
+      try bridge.setOrganization("tree.personal",id+","+first)
+      try bridge.setNotebookCover("book-cobalt",id:id)
+      try bridge.arrangeNotes(notebookID:id,orderedIDs:[first,second],previousOrder:[second,first])
+      var rules = bridge.preferences
+      rules.changeSort(for:tag,field:.created,descending:false)
+      try bridge.setPreferences(rules)
+      let outgoing = try bridge.pendingSyncItems().compactMap { change in
+        try JoplinWire.parse(JoplinWire.encode(change.item),expectedID:change.item.id).fields["user_data"]
+      }
+      try JSONEncoder().encode(outgoing).write(to:file)
+    }
     var store = try LibraryStore(directory: directory)
     let book = try store.createNotebook(title: "Studio")
     let other = try store.createNotebook(title: "Collection")
@@ -61,6 +101,28 @@ private func rejects(_ work: () throws -> Void) throws {
     try require(
       peer.manualOrders[book.id] == [first.id, third.id, second.id],
       "Private manual order follows native sync items")
+    let cover = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+    try peer.migrateAppearance(covers:[book.id:"folder-sage"])
+    try require(peer.coverValues[book.id] == "folder-sage", "Legacy choice seeded")
+    try peer.setNotebookCover(cover,id:book.id)
+    try peer.setNotebookCover("book-grid",id:other.id)
+    try peer.migrateAppearance(covers:[book.id:"folder-plum"])
+    var rules = peer.preferences
+    rules.changeSort(for:nil, field:.title)
+    rules.changeSort(for:"book:" + book.id, field:.created,descending:false)
+    rules.showPreview = false
+    try peer.setPreferences(rules)
+    let receiver = try LibraryStore(directory:directory.appendingPathComponent("receiver"))
+    try receiver.applySyncPage(journal.map { .upsert($0.item) },cursor:"1",account:"test")
+    try receiver.applySyncPage(peer.pendingSyncItems().map { .upsert($0.item) },cursor:"2",account:"test")
+    try require(receiver.coverValues[book.id] == cover && receiver.coverValues[other.id] == "book-grid", "Incoming photo and style")
+    try require(receiver.preferences.sort == .title && receiver.preferences.showPreview, "Global sort sync, local layout")
+    try require(receiver.preferences.sortRule(for:"book:" + book.id).wire == "created:asc", "Notebook direction")
+    try require(receiver.manualOrders[book.id] == peer.manualOrders[book.id], "Override retains order")
+    rules.resetSort(for:"book:" + book.id)
+    try peer.setPreferences(rules)
+    try receiver.applySyncPage(peer.pendingSyncItems().map { .upsert($0.item) },cursor:"3",account:"test")
+    try require(receiver.preferences.listSorts == nil, "Reset follows catalog tombstone")
     // Simulate the preference write failing after the organization catalog's
     // manual-order tombstone has been written within the same transaction.
     let database = directory.appendingPathComponent("library.sqlite3")
@@ -90,7 +152,7 @@ private func rejects(_ work: () throws -> Void) throws {
     try Data("header content".utf8).write(to: file)
     let resource = try store.attachFile(file, to: first.id)
     let html =
-      "<div><strong>Rich</strong><a data-lon-attachment-mode='large' href=':/" + resource.id
+      "<div><strong>Rich</strong><a data-lon-attachment-mode='large' data-lon-attachment-style='preview' href=':/" + resource.id
       + "'>Sheet</a></div>"
       + "<script>bad()</script><img src='https://example.com/a.png' alt='Remote diagram'><p onclick='unsafe()'>ok</p>"
     let saved = try store.saveNote(
@@ -117,6 +179,7 @@ private func rejects(_ work: () throws -> Void) throws {
         && !merged.body.contains("<img src=\"https"), "Inert merged HTML")
     try require(
       merged.body.contains("data-lon-attachment-mode=\"large\"")
+        && merged.body.contains("data-lon-attachment-style=\"preview\"")
         && store.localResourceURL(id: resource.id, noteID: merged.id) != nil,
       "Native attachment and preview choice preserved")
     try require(
@@ -202,6 +265,7 @@ private func rejects(_ work: () throws -> Void) throws {
     store.setUnlocked(true)
     try require(
       store.note(id: merged.id)?.body == merged.body
+        && merged.body.contains("data-lon-attachment-style=\"preview\"")
         && store.localResourceURL(id: resource.id, noteID: merged.id) != nil,
       "Relaunch preserves merged note and attachment")
     let cold = try LibraryStore(directory: directory.appendingPathComponent("cold-shared-copy"))

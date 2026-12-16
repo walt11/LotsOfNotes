@@ -4,8 +4,10 @@ import PDFKit
 import UIKit
 
 enum AttachmentThumbnail {
-    static func kind(_ mime: String) -> String {
+    static func kind(_ mime: String, title: String = "") -> String {
         let type = mime.lowercased().components(separatedBy: ";")[0].trimmingCharacters(in: .whitespacesAndNewlines)
+        if ["application/vnd.ms-xpsdocument", "application/oxps", "application/xps", "application/vnd.openxps"].contains(type)
+            || ["xps", "oxps"].contains((title as NSString).pathExtension.lowercased()) { return "xps" }
         if type == "application/pdf" { return "pdf" }
         if type.hasPrefix("image/") && type != "image/svg+xml" { return "image" }
         if type.hasPrefix("text/") || type == "application/json" { return "text" }
@@ -14,6 +16,7 @@ enum AttachmentThumbnail {
 
     static func limit(_ kind: String) -> Int64 {
         switch kind {
+        case "xps": return 64 * 1024 * 1024
         case "pdf": return 24 * 1024 * 1024
         case "image": return 16 * 1024 * 1024
         case "text": return 256 * 1024
@@ -21,15 +24,38 @@ enum AttachmentThumbnail {
         }
     }
 
+    // Only a bounded range crosses the WebKit bridge, even on the largest page.
+    static func xpsRange(url: URL, offset: Int, length: Int, expectedSize: Int) throws -> Data {
+        guard expectedSize > 0, expectedSize <= limit("xps"), (1...262144).contains(length),
+              offset >= 0, offset <= expectedSize - length else { throw CocoaError(.fileReadCorruptFile) }
+        let file = try FileHandle(forReadingFrom: url)
+        defer { try? file.close() }
+        guard try file.seekToEnd() == UInt64(expectedSize) else { throw CocoaError(.fileReadCorruptFile) }
+        try file.seek(toOffset: UInt64(offset))
+        guard let data = try file.read(upToCount: length), data.count == length else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        return data
+    }
+
     struct Result: Sendable {
         var text: String?
         var png: Data?
+        var xpsSize: Int?
         var pageCount = 1
     }
 
     static func render(url: URL, kind: String, page: Int, side: Int) -> Result? {
-        guard (128...1600).contains(side), (1...100_000).contains(page),
-              let bytes = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+        guard (128...1600).contains(side), (1...100_000).contains(page) else { return nil }
+        if kind == "xps" {
+            // The URL's cached size may predate completion of the download.
+            guard let file = try? FileHandle(forReadingFrom:url) else { return nil }
+            defer { try? file.close() }
+            guard let header = try? file.read(upToCount:4), header == Data([0x50,0x4b,3,4]),
+                  let size = try? file.seekToEnd(), size <= UInt64(limit(kind)) else { return nil }
+            return Result(xpsSize: Int(size))
+        }
+        guard let bytes = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize,
               bytes > 0, bytes <= limit(kind) else { return nil }
         switch kind {
         case "text":

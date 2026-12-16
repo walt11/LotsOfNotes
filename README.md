@@ -1,5 +1,9 @@
 # Lots of Notes
 
+[Privacy Policy](https://walt11.github.io/LotsOfNotes/privacy/) · [Mac downloads](https://github.com/walt11/LotsOfNotes/releases)
+
+Read the policy offline in **Settings → Privacy → Privacy Policy** on iPhone, iPad, or Mac. The apps share `app/privacy-policy.txt`. Run `python3 scripts/privacy_page.py` after editing it to update the public page.
+
 Lots of Notes is an offline rich-text notebook for Apple Silicon Macs. Its desktop client uses the Joplin 3.7.24 note models and sync engine and can connect to your own Joplin Server. The app has its own profile and sync settings.
 
 For the native iPhone and iPad application, open `ios/LotsOfNotes.xcodeproj`. The mobile setup guide includes device signing, attachment downloads and sync instructions. [iPhone and iPad guide](ios/README.md)
@@ -8,11 +12,17 @@ For the native iPhone and iPad application, open `ios/LotsOfNotes.xcodeproj`. Th
 
 Open `dist/LotsOfNotes.app` in Finder. To build from source, extract the entire source kit and double-click **Build and Open.command**. The build requires Apple Silicon Joplin Desktop 3.7.24 in Applications, Python 3 and Apple's Command Line Tools with Swift. It verifies the upstream archive, builds the native macOS authentication helper and signs the bundle locally. Local builds reuse the previous app’s signing certificate and store its public fingerprint in the project’s local build cache so clean builds keep the same identity. For a first build with multiple Apple Development certificates, choose a fingerprint from `security find-identity -v -p codesigning` and set `LOTSOFNOTES_SIGN_IDENTITY` before building. Use `-` for an ad hoc build, which may prompt for Keychain access again after updates.
 
-## Write and navigate on Mac · Build 22
+## Write and navigate on Mac · Build 25
 
 Click **New Note** or press **⌘N**. Enter a title and press Return to write. Use **⇧⌘F** for Focus mode, which hides the library and note list.
 
 Open **Settings** with **⌘,**. Under **Writing**, adjust font, text size, spacing and line length. With **Use a comfortable line length in Focus mode** enabled, the column adapts to the window and narrows in Focus. Moving the line length slider sets a fixed preference for both views, including **Full width** at the right end. Existing widths are preserved. **Appearance** controls light or dark mode, accent color and visibility of the original Joplin tutorial notes.
+
+Choose **Settings → Appearance → Theme** to change the workspace on this device. **Journal** pairs ruled pages with serif type. **Studio** uses rounded cards and a separate writing sheet. **Terminal** uses a compact monospaced list. **Editorial** gives headlines more space and centers the note title. **Blueprint** uses a drafting grid and outlined controls. Choose **Classic** to restore the original interface. Each design supports light, dark and system brightness. Choose the system writing font to follow the theme’s typography. Changing themes leaves your notes and exported formatting intact.
+
+**Settings → Appearance → Notebook tree** changes the notebook rows independently of the workspace theme. **Minimalist** hides counts and uses fine branch lines. **Premium Library** enlarges your notebook covers. **Structured Explorer** highlights the selected branch and shows its path below the tree. **Native Apple** uses blue folders and a solid selection. **Color-coded** gives a top-level notebook and its descendants the same tint. Colors can repeat across branches. **Classic** keeps the original layout and is the default. This choice stays on the device. Icon styles leave your saved covers available on the notebook shelf.
+
+Notebook branches start folded. Click a disclosure arrow to show one level. Closing a branch folds all its descendants. Your Mac remembers open branches when you switch spaces or reopen the app. Creating a nested notebook opens the path to it. You can show or hide subnotebooks above the note list independently.
 
 Use **Edit → Undo** (⌘Z) and **Edit → Redo** (⇧⌘Z) or the curved arrows on the formatting bar. Title and body share up to 100 steps for the open note, fewer for large notes. This includes checkboxes, formatting, attachments, tables and replacements. Reversals autosave. A new edit clears Redo. Reopening the note, loading another revision or locking the editor clears this history. The Markdown source sheet has separate Undo and Redo controls.
 
@@ -25,6 +35,7 @@ Use **Edit → Undo** (⌘Z) and **Edit → Redo** (⇧⌘Z) or the curved arrow
 | Insert a note link or collapsible section | Formatting bar → **More** |
 | Insert a TeX formula | **⇧⌘M** or **More → TeX formula** |
 | Highlight code | Code blocks detect syntax offline. Click inside a block and choose a language beside **Leave code**, **Auto** for detection, or **Plain text** to turn colors off. Markdown fences keep their language. |
+| Remove grouping | Click inside a block and choose **Remove code block**, **Remove quote** or **Ungroup section**. The text stays in the note. Undo restores the group. |
 | Finish a code block | **Leave code**, **⌘Return**, or Return on the empty final line. Shift+Return keeps a blank line. |
 | Open outline, backlinks and counts | **Note information** or **⇧⌘I** |
 | Save a template or use one | **File → Save as Template** or **File → New from Template** |
@@ -35,6 +46,8 @@ In **Find and Replace**, enable **Match case** or **Whole words** to narrow matc
 
 ### Library and search
 
+On Mac, pinch the trackpad, hold Shift and scroll a mouse wheel, or press Shift with plus or minus to zoom the workspace. When typing, use Command with plus or minus or Shift with the numeric keypad so you can still enter `+` and `_`. Command–0 restores 100%. Zoom leaves note formatting unchanged.
+
 Toggle the sidebar with the toolbar button or **View → Toggle Sidebar**. It opens over the library in narrow windows. Use the chevrons to collapse sections and expand notebook trees. Drag pane dividers to resize, or choose **View → Reset Pane Widths**. The list’s **Sort and display notes** menu switches between previews and compact rows and sets sorting for the current notebook or tag. Pin a note to group it above others or click its star for **Quick Access**.
 
 Search begins in the location shown in the field. Use the scope button above the results to widen a search to the space, return to the original scope or search all accessible spaces. Add **Open tasks** (`is:task`), **Attachments** (`has:attachment`), **Pinned** (`is:pinned`), **Quick Access** (`is:starred`), **Pending sync** (`is:pending`) and **Conflicts** (`is:conflict`) from the filter menu or type the tokens. Click a filter to remove it. Saved searches appear under **All Notes**. If an edit removes a match, the active note stays open. Choose **Show in notebook** under **Outside these results** to reveal its location.
@@ -43,12 +56,18 @@ Search begins in the location shown in the field. Use the scope button above the
 
 Click the space name or press **⌘J** to switch, create or rename a space. New top-level notebooks belong to the selected space. Subnotebooks inherit their parent’s space unless explicitly reassigned.
 
+Subnotebooks appear together above the notes, with a note count for each child. Open a child to browse deeper. The arrow beside its name in the notes list returns directly to its parent, even after you open other notes. Use **Notebook actions → Hide subnotebooks** or **Show subnotebooks** to change this list independently of the sidebar. The list follows sidebar order and visibility and disappears during search.
+
+In the editor, paste a web address or email address, or type it and press Space or Return. Links beginning with **https://**, **http://** or **www.** are recognized outside code. Click a link to open it, change its text or destination, or remove the link while retaining its text. With the cursor in a link, **⌘K** opens the editor directly.
+
 Use **⋯** in the editor or notebook heading, or right-click the corresponding row. In a menu, Right Arrow opens a group. Left Arrow or Escape returns to the previous level.
 
 - **Copy App Link** copies a direct link to the note or notebook. Opening it requires access to that item in Lots of Notes.
 - **Note actions → Organize** offers moving, additional notebooks, tags, protection, templates and eligible merge or Markdown source actions. **Export and print** includes publishing.
 - **Notebook actions → Organize** includes rename, cover, notebook space, move and **Set as capture default** for eligible private notebooks. **Access and storage** contains offline files and local locks. **Share notebook** invites people to the notebook.
 - Choose **Notebook cover** to pick a folder, notebook or landscape, or upload an image. Folders and notebooks share [16 matching colors](assets/CoverColors.png) alongside their original designs. The preview keeps transparent areas. When the app detects a white background around the subject, turn off **Remove white background** to keep it. Click **Save** to apply the preview.
+
+To reorder notes, open a notebook and clear the search field. Choose **Note actions → Organize → Move up in notebook** or **Move down in notebook**. Pinned notes stay together at the top. The sort menu lets you switch to date or title, then return to **Use manual order**. Sorting a notebook overrides the library default. Tag sorts apply separately in each space.
 
 Drag a note onto a notebook to move it. Option-drag or choose **Organize → Add to notebooks** for additional memberships with compatible sharing permissions. Edits update one note everywhere. Stock Joplin shows the primary notebook and may display Lots of Notes metadata notebooks. Share through the primary notebook.
 
@@ -58,9 +77,17 @@ Drag a note onto a notebook to move it. Option-drag or choose **Organize → Add
 
 Attach a file with the paperclip. **Settings → Sync → Download attachments** defaults to **When I open a note**, including files below the visible area. You can choose **When a preview is visible** or **When I click a file**. List thumbnails use local copies.
 
-Click a filename to open the original. **Description** reveals long captions and screenshot text separately. If a preview fails, the file stays a text link with any needed download or retry action. Once a preview succeeds, choose **Text**, **Thumbnail**, **Small**, **Medium** or **Large**. Unscaled images can show **Original**. PDFs have page controls. Click below a final attachment or press Down Arrow from its controls to continue writing.
+Open **…** on a document to choose its display style. **File row** places a small thumbnail beside the name without page controls. **Preview** offers size choices in **…**. Thumbnail hides page controls. Choose **Preview** again to leave Thumbnail and restore the arrows at Medium size. Small, Medium and Large show the arrows for multipage documents. **Compact Link** fits the name on one line. **Full Filename** wraps the entire name. Drag from the dotted handle at the left of a card or preview caption. Long names shorten in the middle to keep the extension visible. The menu shows the full filename. Changing styles in a read-only note lasts only for the current view. Photos retain their image controls.
 
-Rich-text notes sync display choices for each occurrence. Read-only changes are temporary. Inline limits are 24 MiB for PDFs, 16 MiB for images and 256 KiB for text. Larger files remain available through the filename.
+Use **… → Save attachment as…** to save a copy of the original file, even if it has no preview. Click a photo first to show its menu. Choose a destination in the save dialog. Saving a copy leaves the note and its attachment unchanged.
+
+Click a filename to open the original, except for XPS and OXPS. **Description** reveals long captions and screenshot text separately. If a preview fails, the file stays a text link with any needed download or retry action. Once a preview succeeds, choose **Text**, **Thumbnail**, **Small**, **Medium** or **Large**. Unscaled images can show **Original**. PDFs, XPS and OXPS previews have page controls. Click below a final attachment or press Down Arrow from its controls to continue writing.
+
+Drag a preview or its dotted handle to the blue insertion mark. Hover over a collapsed section title to open it. Drop on the title to append the attachment or point inside the section to choose the position. Press Escape to cancel or ⌘Z to undo.
+
+XPS and OXPS previews render locally. Click the filename to enlarge the preview, show a text-only attachment inline or retry a failed preview. To open the original in another application, use **… → Open original externally…**. Joplin may warn before opening an unfamiliar extension.
+
+Rich-text notes sync display choices for each occurrence. Read-only changes are temporary. Inline limits are 24 MiB for PDFs, 16 MiB for images, 64 MiB for XPS or OXPS and 256 KiB for text. Larger files remain available through the filename.
 
 Use **Notebook actions → Access and storage → Keep notebook offline** to download files and keep them locally. **Attachment storage** adjusts the seven-day default retention. Cleanup checks expired downloads against the server first. Local additions, pending edits and files in use stay on the Mac.
 
@@ -88,6 +115,16 @@ Notes still in Markdown format export their stored source, including front matte
 
 Only import packages from trusted sources. Hashes detect unexpected changes to the files. They cannot prove who created the package. Keep an untouched copy for round trips and import edited Markdown separately. A failed Mac database write may leave a partial new notebook. Inspect that notebook before repeating the import.
 
+## Automatic backups on Mac
+
+Open **Settings → Backups → Set up backups**. Choose hourly, daily or weekly, and select a private local folder outside cloud storage. Daily, attachments and an immediate first backup are selected initially. Scheduling stays off until you save a destination. To pause it, choose **Off** in **Manage backups**. **Back up now** works independently of the schedule.
+
+The Mac app checks while open and unlocked and catches up on overdue runs at launch or when you return. Each dated folder includes eligible private and shared notebooks across spaces, including new notebooks and read-only shares, their notes, original source, tags and optionally attachments. Missing files may need to download. Locked, trashed, encrypted and conflicting notes are excluded. Notes with incomplete or inconsistent sharing information are skipped until the notebook and note agree. Restoring a shared notebook creates a private copy without collaborators or sharing permissions. Settings and credentials are excluded. Existing notebook schedules remain separate.
+
+**Copies are unencrypted.** The newest 3, 10, 30 or 90 snapshots stay in the chosen folder. Older copies move to **Archived snapshots** and still use disk space. Check the last success and excluded count under **Backups**. A failed scheduled run retries after at least five minutes while eligible. For collections exceeding 256 MiB of note text, use individual **Notebook actions → Local backups** schedules on smaller branches.
+
+Use **Restore from folder** and select the dated folder containing **LotsOfNotes.json**. Keep the package intact. Restore verifies checksums and creates a private copy with new IDs, which can sync as new notes. The original library stays in place.
+
 ## Import from UpNote
 
 Dated Markdown exports can include tags as a list and the original creation date. When those fields are present and valid, the importer keeps them for new notes. A missing notebook path still requires a separate source for recovery.
@@ -100,6 +137,10 @@ Dated Markdown exports can include tags as a list and the original creation date
 The importer creates a private **Imported from UpNote** tree. A stopped import waits for the current note. Reselect the same source and options to continue. For ordinary Markdown batches, retry with the same files and destination to recognize completed notes.
 
 ## Sync and recovery
+
+For the first sync after upgrading, start on the device with your preferred covers and sorting. Finish syncing there before opening the upgraded app on other devices. The app imports existing choices using a low priority so a later explicit edit or reset wins. If different devices already supplied competing local choices, reselect the desired cover or sort and sync again. Unlock protected notebooks before migrating their covers.
+
+Covers travel through your private organization catalog, including the prepared PNG or JPEG thumbnail when you choose a photo. The original full-size file stays on the device. Stock Joplin may display extra metadata folders. Leave those folders private and intact.
 
 1. Open **Settings → Sync**, enter your Joplin Server address, email and password, then choose **Connect to server**. After the encryption keys arrive, encrypted accounts can use **Unlock notes** with the encryption password.
 2. Sync starts automatically. The default interval is five minutes while the app runs. Use **File → Sync Now** to start manually.
@@ -129,7 +170,7 @@ To publish one note publicly, choose **Note actions → Export and print → Pub
 
 **File → Install Web Clipper** gives you a bookmark to add to your browser. Click the bookmark while viewing a page to send a selection, article text, or the page link to Lots of Notes. Review the text and destination notebook before saving. The clipper works locally through macOS and needs an openable installation of Lots of Notes on the same Mac. Retry a failed clip from **Library actions** beside the space name during the same unlocked session.
 
-Working data is under `~/Library/Application Support/LotsOfNotes/profile`. App preferences and the draft journal use the sibling `electron` directory. Spaces, memberships, templates, history, note text and attachment references synchronize through Joplin. Lots of Notes also syncs saved searches, Quick Access stars and pins via its private organization data. Attachments added on this Mac upload with the note. Sorting preferences, notebook covers and pane sizes are local to this Mac.
+Working data is under `~/Library/Application Support/LotsOfNotes/profile`. App preferences and the draft journal use the sibling `electron` directory. Spaces, memberships, templates, history, note text and attachment references synchronize through Joplin. Lots of Notes also syncs saved searches, Quick Access stars and pins via its private organization data. Attachments added on this Mac upload with the note. Notebook covers, custom thumbnails, manual note order, and sorting choices sync between Mac build 23 and iOS build 27 or later. Pane sizes, preview visibility, and window layout stay local.
 
 ## Current boundaries
 

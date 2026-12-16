@@ -1,5 +1,22 @@
 import Foundation
 
+struct IncomingAction: Identifiable {
+    let id = UUID()
+    let action, title, text, destination: String
+    init?(_ url:URL) {
+        guard url.absoluteString.utf8.count <= 20100,
+              let parts = URLComponents(url:url,resolvingAgainstBaseURL:false),
+              parts.scheme == "lotsofnotes", parts.host == "action", parts.port == nil,
+              parts.user == nil, parts.password == nil, parts.fragment == nil,
+              ["/new-note","/new-notebook","/tag","/filter"].contains(parts.path) else { return nil }
+        func query(_ key:String) -> String { parts.queryItems?.first { $0.name == key }?.value ?? "" }
+        action = parts.path
+        title = String(query("title").prefix(255))
+        text = query("text")
+        destination = query(action == "/filter" ? "id" : "notebook")
+    }
+}
+
 enum CaptureRoute: String, CaseIterable, Hashable, Identifiable {
     case newNote = "new", checklist, scan, drawing, camera, photos, search, quickAccess = "quick-access", allNotes = "all"
     case widgetSetup = "widgets"

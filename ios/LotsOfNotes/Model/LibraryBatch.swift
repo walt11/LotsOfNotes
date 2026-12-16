@@ -33,7 +33,8 @@ extension LibraryStore {
     while let id = ids.next() { ordered.append(id) }
     try transaction {
       try setOrganization("order." + notebookID, ordered.joined(separator: ","), in: &$0)
-      // Choosing a manual arrangement also activates it on this device.
+      // A reset reactivates the saved arrangement on every client.
+      try setOrganization("sort.book:" + notebookID, nil, in: &$0)
       $0.settings.preferences.resetSort(for:LibraryPreferences.notebookSortKey(notebookID))
     }
   }
@@ -47,9 +48,11 @@ extension LibraryStore {
   func setSort(_ sort: LibrarySort, replacingOrderIn notebookID: String?) throws {
     let ordered = notebookID.flatMap { manualOrders[$0] == nil ? nil : $0 }
     if let ordered { _ = try writableNotebook(ordered) }
-    try transaction(local: ordered != nil) { state in
+    try transaction { state in
       if let ordered { try setOrganization("order." + ordered, nil, in: &state) }
       state.settings.preferences.sort = sort
+      state.settings.preferences.descending = preferences.descending
+      try setOrganization("sort.default", state.settings.preferences.sortRule(for:nil).wire, in:&state)
     }
   }
 
@@ -313,7 +316,7 @@ private enum MergeHTML {
         if let id = src["id"], !id.isEmpty { keep["id"] = anchorPrefix + id }
         if let anchor = src["data-lon-anchor"] { keep["data-lon-anchor"] = anchorPrefix + anchor }
         for key in [
-          "data-lon-formula", "data-lon-display", "data-lon-attachment-mode", "data-is-checklist",
+          "data-lon-formula", "data-lon-display", "data-lon-attachment-mode", "data-lon-attachment-style", "data-is-checklist",
           "data-joplin-language", "title",
         ] {
           if let value = src[key] { keep[key] = value }

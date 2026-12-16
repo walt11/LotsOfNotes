@@ -37,6 +37,7 @@ import Foundation
   @Published private(set) var encryptionEnabled = false
   @Published private(set) var compatibilityNotice: String?
   @Published private(set) var pausedItems: [String: String] = [:]
+  private(set) var rejectedTokens: [String:String] = [:]
   private var personalKey: JoplinE2EE?
   let store: JoplinSyncStore
   let client: JoplinServer
@@ -208,6 +209,7 @@ import Foundation
     localWriteFailed = false
     lastError = nil
     lastSuccessfulSync = nil
+    rejectedTokens = [:]
     pausedItems = [:]
     invitations = []
     sharePermissionOptions = nil
@@ -284,7 +286,52 @@ import Foundation
       throw error
     }
   }
+  func resetUpload(_ change: LibrarySyncChange) async throws {
+    _ = try requireSession()
+    guard !isSyncing, !connecting, let library = store as? LibraryStore else { throw LibraryError.stale }
+    try library.rebuildUpload(change)
+    let id = change.item.id
+    rejectedTokens.removeValue(forKey:id)
+    pausedItems.removeValue(forKey:id)
+    try await sync()
+  }
+
+  func setUploadPaused(_ paused: Bool, change: LibrarySyncChange) throws {
+    guard !isSyncing, let library = store as? LibraryStore,
+          paused ? rejectedTokens[change.item.id] == change.token : change.retriesPaused == true
+    else { throw LibraryError.stale }
+    try library.setRetriesPaused(paused, for:change)
+    if paused {
+      pausedItems[change.item.id] = "Retries paused on this device. Resume or edit the note to try again."
+    } else {
+      pausedItems.removeValue(forKey:change.item.id)
+    }
+  }
+
+  @discardableResult func recoverRejectedEdit(_ change: LibrarySyncChange,
+      syncCopy: Bool = false) async throws -> String? {
+    let session = try requireSession()
+    guard !isSyncing, !connecting, let library = store as? LibraryStore,
+          rejectedTokens[change.item.id] == change.token, change.baseUpdatedAt > 0,
+          library.currentUpload(change.item.id) == change else { throw LibraryError.stale }
+    try await checkTarget(session)
+    guard let remote = try await remoteItem(change.item.id, session) else {
+      throw JoplinFault.message("No server copy was found. Your local edits are still saved.")
+    }
+    try Task.checkCancellation()
+    guard !isSyncing, !connecting, credentials?.sessionID == session.sessionID,
+          try requireSession().account == session.account,
+          rejectedTokens[change.item.id] == change.token else { throw LibraryError.stale }
+    let copyID = try library.recoverRejectedEdit(change,server:remote,syncCopy:syncCopy)
+    rejectedTokens.removeValue(forKey:change.item.id)
+    pausedItems.removeValue(forKey:change.item.id)
+    if pausedItems.isEmpty { lastError = nil; status = "Review the saved local draft" }
+    if copyID != nil { try await sync() }
+    return copyID
+  }
+
   private func runSync(_ session: JoplinCredentials) async throws {
+    rejectedTokens = [:]
     pausedItems = [:]
     waitingForWifi = false
     try await checkTarget(session)
@@ -323,13 +370,21 @@ import Foundation
         }
       }
     }
-    for change in queue where !change.deleted && change.item.title.contains(where: { $0.isNewline }) {
+    // Suppress retries for the chosen revision and its unsent dependents.
+    // Keep them visible, without failing unrelated sync passes.
+    for change in queue where change.retriesPaused == true {
+      pause(change.item.id, "Retries paused on this device. Resume or edit the note to try again.")
+    }
+    notices.merge(blocked) { _, held in held }
+    let held = Set(blocked.keys)
+    blocked.removeAll()
+    for change in queue where !held.contains(change.item.id) && !change.deleted && change.item.title.contains(where: { $0.isNewline }) {
       pause(change.item.id, "Rename items containing a line break and retry sync.")
     }
     for change in queue {
       // Input can change while an earlier upload is awaiting a response.
       guard store.isCurrent(change) else { continue }
-      if blocked[change.item.id] != nil { continue }
+      if held.contains(change.item.id) || blocked[change.item.id] != nil { continue }
       do {
         try await push(change, session)
         if change.item.type == 4 && store.isCurrent(change) {
@@ -851,7 +906,6 @@ import Foundation
         guard store.isCurrent(change) else { return }
         try await client.writeItem(
           "PUT", path: stem + "/content", session: session,
-          query: share.isEmpty ? [] : [URLQueryItem(name: "share_id", value: share)],
           data: payload, previous: versioned?.1)
         if verify || item.type == 4 {
           let confirmed = try await remoteItem(item.id, session)
@@ -876,9 +930,13 @@ import Foundation
         try store.applyRemoteDeletion(id: item.id, type: item.type)
       }
       return
-    } catch JoplinFault.http(let code, _) where [400, 403, 422].contains(code) {
+    } catch JoplinFault.uploadRejected(let code, let reason) {
       // The server can refuse one item and accept others, so keep going.
-      throw JoplinFault.item("Joplin Server rejected this item (HTTP \(code)). Check its notebook permissions.")
+      if item.type == 1 && !change.deleted && store.isCurrent(change) {
+        rejectedTokens[item.id] = change.token
+      }
+      let time = Date.now.formatted(date:.abbreviated,time:.standard)
+      throw JoplinFault.item("HTTP \(code) · \(time)\n\(reason) Your local changes are saved.")
     }
     try store.acknowledgeSync(token: change.token)
   }

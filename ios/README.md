@@ -2,6 +2,16 @@
 
 Lots of Notes saves notes on the device and can synchronize them with a Joplin Server. Tap a writable note to start editing. A visual edit to an imported Markdown note saves rich text under its existing Joplin ID. Recently opened attachments stay available offline.
 
+Choose **Settings → Appearance → Theme** to change the workspace on this device. **Journal** pairs ruled pages with serif type. **Studio** uses rounded cards and a separate writing sheet. **Terminal** uses a compact monospaced list. **Editorial** gives headlines more space and centers the note title. **Blueprint** uses a drafting grid and outlined controls. Choose **Classic** to restore the original interface. Each design supports light, dark and system brightness. Choose the system writing font to follow the theme’s typography. Changing themes leaves your notes and exported formatting intact.
+
+In the sidebar, tap a notebook’s arrow to show its immediate children. Closing a branch folds the levels below it. This device remembers open branches across launches and space changes. New branches start closed. Creating a subnotebook reveals the path to it.
+
+Subnotebooks appear together above the notes, with a note count for each child. Open a child to browse deeper, or use Back to return. Use **List options → Hide subnotebooks** or **Show subnotebooks** to change this list independently of the sidebar. The list follows sidebar order and visibility and disappears during search.
+
+In the editor, paste a web address or email address, or type it and press Space or Return. Links beginning with **https://**, **http://** or **www.** are recognized outside code. Tap a link to open it, change its text or destination, or remove the link while retaining its text. With the cursor in a link, **⌘K** opens the editor directly.
+
+**Settings → Appearance → Notebook tree** changes the notebook rows independently of the workspace theme. **Minimalist** hides counts and uses fine branch lines. **Premium Library** enlarges your notebook covers. **Structured Explorer** highlights the selected branch and shows its path below the tree. **Native Apple** uses blue folders and a solid selection. **Color-coded** gives a top-level notebook and its descendants the same tint. Colors can repeat across branches. **Classic** keeps the original layout and is the default. This choice stays on the device. Icon styles leave your saved covers available on the notebook shelf.
+
 **Undo and Redo** are the curved arrows beside the paperclip. They work on the title and body, including checkbox toggles and attachments. With a hardware keyboard use ⌘Z and ⇧⌘Z. Each reversal saves like any other edit. The Markdown source sheet keeps separate controls for the draft.
 
 Opening a note starts a new history. The rich editor retains up to 100 steps, fewer for large notes. Editing after Undo clears Redo. Use version history for earlier saved content.
@@ -24,15 +34,15 @@ Long-press a note or notebook and tap **Copy App Link**. You can also use **Note
 
 ## Lists and checklists
 
-From **List options → Sort notes**, choose a field and direction in a notebook or tag. Each notebook remembers its own choice. Tags remember their sort separately in each space. Use **Use default sort** to follow the library setting again. If the notebook has a synced arrangement, **Use manual order** restores it. Sorting by date or title on one device leaves that arrangement intact.
+From **List options → Sort notes**, choose a field and direction in a notebook or tag. Each notebook remembers its own choice. Tags remember their sort separately in each space. Use **Use default sort** to follow the library setting again. If the notebook has a synced arrangement, **Use manual order** restores it. Library, notebook and per-space tag sort choices sync across devices. Sorting by date or title preserves the manual arrangement. Choose **Arrange manually** to change the order on both iOS and Mac. Compact list and note preview preferences stay on this device.
 
 Note lists show the title and date together, with up to one line of preview underneath. The current notebook name is omitted from its own note list. For a single line at standard text sizes, choose **List options → Use compact list**. **Show note previews** restores previews. The library tree keeps its expandable hierarchy and notebook counts. Tap Notebooks for a grid of covers.
 
-Long-press a notebook and tap **Change cover**. Tap a folder, notebook or landscape to use it. Folders and notebooks share [16 matching colors](../assets/CoverColors.png) alongside their original designs. To use your own image, tap **Choose a photo**. The preview keeps transparency and offers **Remove white background** when it detects white around the subject. Tap **Use photo** to apply it. Covers are local to this device.
+Long-press a notebook and tap **Change cover**. Tap a folder, notebook or landscape to use it. Folders and notebooks share [16 matching colors](../assets/CoverColors.png) alongside their original designs. To use your own image, tap **Choose a photo**. The preview keeps transparency and offers **Remove white background** when it detects white around the subject. Tap **Use photo** to apply it. Built-in choices and prepared photo thumbnails sync through the private organization catalog with Mac build 23 and iOS build 27 or later. The original full-size file stays on your device. On upgrade, sync the device with your preferred settings first. Unlock protected notebooks to include their covers.
 
 Swipe horizontally across the formatting bar to reach text styles, colors, tables, links and **More**. The list and checklist buttons sit next to the paperclip. Tap the paperclip to choose a file, take a photo, open the photo library, scan a document or draw. Cancel returns to the previous insertion point. The top row contains Find, Note information and one Note actions menu (…). The lower status row appears for messages and code block controls. An inline save warning clears after the latest edit saves successfully. Other warnings stay visible.
 
-Code blocks highlight syntax offline as you type. Tap inside a block and use the menu beside **Leave code** to choose a language, switch back to **Auto**, or turn off colors with **Plain text**. Markdown fences keep their language.
+Code blocks highlight syntax offline as you type. Tap inside a block and use the menu beside **Leave code** to choose a language, switch back to **Auto**, or turn off colors with **Plain text**. Markdown fences keep their language. **Remove code block** converts the contents to body text and keeps indentation. Quotes and collapsible sections offer **Remove quote** and **Ungroup section**.
 
 In the visual editor, Return creates another task. Backspace on an empty task or deleting the last text in a simple task leaves a regular typing line. Deleting part of a label keeps the checkbox and its checked state.
 
@@ -52,6 +62,18 @@ In Files, extract the ZIP. Choose **Import portable folder** and select the fold
 
 ## Recovery, search and capture
 
+Touch and hold a Home Screen widget and choose **Edit Widget**. Each copy has its own **Text size**. On **Single note**, turn off **Show title** for more space. A title-only note still shows its title, and a repeated first line appears only once. On **Recent notes**, choose **Number of notes** from one to four. Choosing one or two gives long titles room to wrap in the medium widget.
+
+On the Home Screen, tap the circle beside a task in **Single Note** to complete or reopen it. Tap the text to open the full note. The app checks the note revision and widget access before each save. If the note changed, wait for the widget to refresh before tapping again. Only editable checklist rows have buttons. The app saves changes through its usual note and sync queue.
+
+For a checklist, turn on **Edit Widget → Hide completed tasks** to leave more space for open tasks. This filters checked rows in that widget’s preview only. Another widget can show the same note with all tasks visible.
+
+To display different notes, open **Settings → Widgets → Notes available to widgets** and select the notes you want to allow. Search by title or notebook, or tap **Allowed** to review existing choices. The widget picker shows edit dates for matching titles. Touch and hold each **Single Note** widget, choose **Edit Widget → Note**, and search for a title. Tapping the widget opens its chosen note. **App default** follows **Default note** in Settings, including on existing widgets with no individual selection.
+
+The default and each additional allowed note supply up to 720 characters of formatted text to the protected widget snapshot. Removing access, locking, deleting or sharing a chosen note makes it unavailable on the next widget refresh. The widget keeps its selection so it cannot unexpectedly show the default instead. Recent Notes shares one list filter and only displays titles.
+
+If iOS temporarily prevents the widget from reading its protected preview, it shows **Waiting for notes**. The app requests fresh timelines when protected data becomes available or the app becomes active. Tap the waiting widget to open the app and request a refresh. The widget also requests a retry after five minutes. iOS schedules the actual refresh. **Notes are hidden** indicates an explicit privacy lock.
+
 Tap an empty Recent notes or Single note widget to open widget setup. App lock hides note content in both widgets. The Share extension keeps the private destination separate from the item summary and warnings. To protect notebook names, a custom destination is identified by its setting. Confirm the actual notebook in **Settings → Capture**.
 
 - Open **Sync and recovery** to review changes, source drafts and local conflict copies. **Keep both** creates separate notes. Eligible private conflicts can also be combined in a third note. A local draft moves to recoverable Trash only after confirmation of the unchanged merged note and files. If versions change first, compare them again.
@@ -69,7 +91,15 @@ If a restored library does not match the saved Joplin account, the app pauses sy
 
 Open **Settings → Joplin Server** in the library sidebar. Enter the server’s HTTPS base address and the email and password for your Joplin account. Notes save locally as you type. While the app is open, it schedules sync after edits, checks when returning to the foreground, and checks every five minutes. When you leave the app, it uses the short time iOS allows to upload waiting edits. Anything left uploads the next time you open it. Sync brings in attachment metadata. Opening a note downloads all its attached files, including filename-only links. Turn off **Settings → Attachments → Download when opening a note** to fetch files by tapping them. Synced copies become eligible for background cleanup after the selected retention period (seven days by default) without use. iOS chooses when to run background refresh. The app also checks while open. Opening the note again can download an offloaded file. Pending uploads and files in an open note stay on the device.
 
-The attachment display menu appears only after the file renders successfully. A file without a working preview appears as a filename link. Download and retry actions remain available when needed.
+Open **…** on a document to choose its display style. **File row** places a small thumbnail beside the name without page controls. **Preview** offers size choices in **…**. Thumbnail hides page controls. Choose **Preview** again to leave Thumbnail and restore the arrows at Medium size. Small, Medium and Large show the arrows for multipage documents. **Compact Link** fits the name on one line. **Full Filename** wraps the entire name. Drag from the dotted handle at the left of a card or preview caption. Long names shorten in the middle to keep the extension visible. The menu shows the full filename. Changing styles in a read-only note lasts only for the current view. Photos retain their image controls.
+
+Use **… → Save to Files…** on an attachment to save a copy of the original. Tap a photo first to reveal its menu. If needed, the app downloads the original before displaying the Files picker. Choose **On My iPhone** or **On My iPad** for a device-local copy. This works even when the file has no inline preview.
+
+The attachment size menu appears only after the file renders successfully. A file without a working preview appears as a filename link. Download and retry actions remain available when needed.
+
+Tap an image to show its dotted drag handle. Drag the handle to the blue insertion mark. Hold it over a collapsed section title to open the section, then release on the title to append it or inside the body to place it. Other files have a handle beside the filename. Undo restores the original position.
+
+XPS and OXPS attachments up to 64 MiB can be paged through inline. The editor reads the archive index and the parts needed for each page in small chunks. Rendering is local and supports text, simple vector paths and embedded JPEG or PNG images. The renderer resolves packaged shape dictionaries and decodes layered images one at a time. If a page fails, the previous preview remains visible. Tap the same arrow to retry.
 
 Tap below the last image, PDF, or filename to continue a note. With a hardware keyboard, Down Arrow from the final attachment moves to the typing line. The line is excluded from the saved note until used.
 
@@ -78,6 +108,8 @@ For notebook sharing, open a notebook’s actions and choose **Share notebook**.
 Personal accounts already using Joplin’s native encryption support master-password unlock for notes and attachments. Older encryption methods and encrypted notebook invitations require the official Joplin client. When another client edits a note concurrently, the app checks versions before uploading and preserves detected conflicts. The app uses a strong ETag or Last-Modified value when available. Otherwise it compares the item immediately before writing and checks the result before clearing the pending edit. This leaves a short window for simultaneous edits on servers without conditional writes. If a change remains pending, use **Settings → Sync and recovery → Retry sync**.
 
 If one item cannot sync, the rest continue. **Settings → Sync and recovery** lists the item and the reason under **Needs attention**. This includes damaged items on the server, which the app checks again at each sync.
+
+For a rejected note upload, choose **Clear error and resync** under **Needs attention** or **Waiting to upload**. This rebuilds the pending edit with the same note ID and checks the server for competing changes. If the server still refuses the update and the last synced version is unchanged, choose **Sync edits as a new note** to upload a separate recovered copy in the same notebook. Existing links point to the original. Check that the recovered copy syncs before making further edits. You can pause retries for that edit. Editing the note again or choosing **Resume and sync** retries the upload on sync. If the note has an unchanged server baseline, **Keep local draft and restore server version** preserves your edits in **Conflicts and failed edits** and restores the original from the server. Review the draft before choosing to keep both copies. For rejected uploads, the entry includes the HTTP status, local time and an explanation when the server gives a recognized reason. Unknown response text is kept out of the UI because it can contain private data. Use the timestamp to locate the matching server log entry. Shared notes carry their sharing ID inside the serialized item. Only binary attachment uploads send a sharing ID in the URL.
 
 While your account uses encryption, shared notebooks are view-only in this app. Edit them in Joplin. The app never uploads unencrypted changes from an encrypted account. The encryption key stays in memory until you close the app or choose **Lock encryption keys**, so App Lock does not interrupt sync. Locking one note or notebook hides it without locking the rest of the app.
 

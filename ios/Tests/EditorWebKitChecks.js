@@ -23,10 +23,10 @@ function run() {
         return Promise.resolve(null);
     }}}};`);
     const files = ['ios/LotsOfNotes/Editor/Vendor/marked.min.js','ios/LotsOfNotes/Editor/Vendor/katex.min.js',
-        'app/markdown.js','tests/section-markdown-browser.js','app/popovers.js','app/inspector.js','app/formula.js','app/attachments.js','app/table-editor.js',
+        'app/markdown.js','tests/section-markdown-browser.js','app/popovers.js','app/inspector.js','app/formula.js','app/xps.js','app/attachments.js','app/table-editor.js',
         'app/vendor/highlight.min.js','app/code-syntax.js','app/editor.js',
         'ios/LotsOfNotes/Editor/PhoneWriter.js','tests/attachment-tail-browser.js','tests/code-block-browser.js','tests/text-color-browser.js','tests/editor-protection-browser.js',
-        'tests/editor-undo-browser.js','tests/visual-writer-browser.js'];
+        'tests/link-editing-browser.js','tests/editor-undo-browser.js','tests/visual-writer-browser.js'];
     for (const file of files) {
         const source = $.NSString.stringWithContentsOfFileEncodingError(file,$.NSUTF8StringEncoding,null);
         if (!source) throw Error('File unavailable: '+file);
@@ -42,6 +42,10 @@ function run() {
             rich.querySelector('strong') && rich.querySelector('math') && rich.querySelector('table') && rich.querySelector('input[type=checkbox]'),
             'Phone Markdown render or writable state');
         const tools = document.querySelector('.lon-tools');
+        const picker = tools.querySelector('.lon-style');
+        const compactStyle = getComputedStyle(picker.parentElement, '::before');
+        assert(compactStyle.textAlign==='center' && compactStyle.paddingLeft===compactStyle.paddingRight &&
+            compactStyle.alignItems==='center', 'Off-center phone paragraph style');
         const buttons = Array.from(tools.querySelectorAll('button'), b=>b.dataset.writerAction);
         assert(buttons.slice(0,4).join(',')==='bullets,numbers,checklist,attach','List and attachment grouping');
         assert(tools.querySelector('.lon-attach').getBoundingClientRect().right <= 320,'Paperclip must fit without scrolling');
@@ -127,6 +131,18 @@ function run() {
             phoneWriter.open({...cleanNote,body:'<p><a href="'+url+'?bad=1">bad</a></p>'});
             assert(!rich.querySelector('[data-lon-href]'),'Unexpected app URL arguments accepted');
         }
+        phoneWriter.open({id,title:'Web links',body:'<p><a href="https://example.org/">Visit</a></p>',markupLanguage:2,readOnly:false,generation:'web-link'});
+        const priorOpens=events.filter(e=>e.name==='external').length;
+        rich.querySelector('a').click();
+        const editLink = [...document.querySelectorAll('.lon-link-actions button')].find(b=>b.textContent==='Edit link');
+        assert(editLink && events.filter(e=>e.name==='external').length===priorOpens,'Phone tap skipped link actions');
+        editLink.click();
+        const linkForm=document.querySelector('.lon-link-dialog');
+        linkForm.querySelectorAll('input')[1].value='www.example.net';
+        linkForm.requestSubmit();
+        await phoneWriter.flush();
+        const edited=events.filter(e=>e.name==='change' && e.generation==='web-link').at(-1)?.payload.body;
+        assert(edited?.includes('href="https://www.example.net/"') && edited.includes('Visit'),'Edit missing on phone save bridge');
         const fenced = '~~~py\\n# Fenced example\\nprint(42)\\n~~~';
         phoneWriter.open({id,title:'Code',body:fenced,markupLanguage:1,readOnly:false,generation:'code'});
         await new Promise(done=>setTimeout(done,20));
@@ -244,12 +260,30 @@ function run() {
         newestError.fail(new Error('Newest rejection'));await Promise.resolve();olderSuccess.ok(null);
         try { await phoneWriter.flush() } catch {}
         assert(footer.querySelector('.lon-save-status').textContent==='Newest rejection','Out-of-order success cleared a newer warning');
+        assert(!footer.querySelector('.lon-retry-save').hidden,'Retry must be available after a failed save');
+        footer.querySelector('.lon-retry-save').click();
+        const retry=writes.at(-1);
+        assert(retry!==newestError && retry.msg.payload.title==='Fifth' && retry.msg.payload.revision>newestError.msg.payload.revision,
+            'Retry sent an older edit or did not issue a new revision');
+        retry.ok(null);
+        await phoneWriter.flush();
+        assert(!footer.offsetHeight,'Save warning remained after manual retry');
         const oldNote=editTitle('Sixth');
         phoneWriter.open({...sample,id:'c'.repeat(32),generation:'different'});
         oldNote.fail(new Error('Other note'));await Promise.resolve();
         await phoneWriter.flush();
         assert(!footer.offsetHeight,'Save warnings leaked across notes');
         native.postMessage=post;
+        const beforeTheme=rich.innerHTML;
+        const surfaces=new Set();
+        for(const skin of ['journal','studio','terminal','editorial','blueprint']){
+            for(const isDark of [true,false]){
+                phoneWriter.preferences({skin,isDark,size:16,leading:1.55,font:'System',accent:'#1462AE'});
+                surfaces.add(getComputedStyle(document.querySelector('.lon-editor')).backgroundColor);
+                assert(beforeTheme===rich.innerHTML,'Theme changed document contents');
+            }
+        }
+        assert(surfaces.size===10,'Missing light or dark theme surfaces '+Array.from(surfaces));
         phoneWriter.preferences({size:44,leading:1.3,font:'System',accent:'#864A92'});
         assert(getComputedStyle(rich).fontSize==='44px' && document.documentElement.style.getPropertyValue('--accent')==='#864A92',
             'Writer ignored Dynamic Type or accent');
@@ -257,6 +291,7 @@ function run() {
         phoneWriter.clear();
         // Detached fixture editors use their own public synthetic notes.
         window.LotsPrivacy={canAccessNote:()=>true};
+        await runLinkEditingRegression();
         await runVisualWriterRegression();
         await runTextColorRegression(true);
         await runTextColorRegression(false);
@@ -267,7 +302,7 @@ function run() {
         await runCodeBlockBrowserRegression(false);
         window.testResult='PASS: syntax highlighting, scrollable toolbar, contrast, narrow toolbars, title sizing, read-only state, table scrolling, undo and redo, iPad caret, clipboard and drop, media, source backup, locked conversions, nested headings, default color, list grouping, compact toolbar, paperclip action, warning visibility, app links, collapsible section layout, Markdown export, phone Markdown/rich editing, formulas, tables, checkbox deletion and reopen, title-only integrity, bridge save and flush, outline/export, file and code exits.';
     })().catch(error=>window.testResult='FAIL: '+String(error.message||error)+' '+String(error.stack||''));`);
-    const until = Date.now()+10000;
+    const until = Date.now()+60000;
     while (!execute('window.testResult||""') && Date.now()<until) tick();
     const result = execute('window.testResult||""');
     if (!result?.startsWith('PASS:')) throw Error(result || 'WebKit test timed out');

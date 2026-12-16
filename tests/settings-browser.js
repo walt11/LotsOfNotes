@@ -32,7 +32,7 @@ function run() {
     return run('output.join(", ")');
   }
   const styles = names=>names.map(n=>'<style>'+read(n+'.css').replace(/@import[^;]+;/g,'')+'</style>').join('');
-  const settings=check('<!doctype html>'+styles(['style','account','writing-settings'])+
+  const settings=check('<!doctype html>'+styles(['editor','style','account','writing-settings'])+
       '<main id="lots-app"><button id="invoker">Settings</button></main>',
       ['account.js','writing-settings.js'],async function(){
     const root=q('#lots-app'), trigger=q('#invoker');trigger.focus();
@@ -51,6 +51,21 @@ function run() {
     assert(root.style.getPropertyValue('--writing-max')==='600px','custom width');
     change('lineLength','17');change('font','serif');page('appearance');change('appearance','dark');change('theme','sage');
     assert(root.dataset.measure==='custom'&&root.dataset.appearance==='dark'&&root.dataset.theme==='sage','explicit full width and theme');
+    const surfaces=new Set();
+    for(const skin of ['journal','studio','terminal','editorial','blueprint']){
+      change('skin',skin);
+      const sample=q('.ln-skin-sample');
+      assert(prefs.skin===skin && root.dataset.skin===skin && sample.offsetHeight,'theme '+skin);
+      surfaces.add(getComputedStyle(sample).backgroundColor);
+    }
+    assert(surfaces.size===5,'distinct dark surfaces');
+    for (const tree of ['minimal','premium','explorer','native','color']) {
+      change('tree',tree);
+      assert(prefs.tree===tree && root.dataset.tree===tree && root.dataset.skin==='blueprint','tree '+tree);
+    }
+    page('backups');
+    assert(q('[data-open="library-backups"]').offsetHeight && q('[data-open="backup-now"]').hidden,
+      'automatic backups start off until configured');
     page('sync');await settle();
     const password=q('input[type=password]');
     assert(password && panel===q('.ln-settings-panel') && q('[data-section=sync]')===null,'inline sync form');
@@ -64,7 +79,7 @@ function run() {
     settings.open();
     assert(q('[aria-current=page]').dataset.page==='import','last category retained');
     page('writing');q('[data-reset]').click();
-    assert(prefs.autoWidth&&prefs.font==='system'&&prefs.theme==='sage','reset leaves appearance alone');
+    assert(prefs.autoWidth&&prefs.font==='system'&&prefs.theme==='sage'&&prefs.skin==='blueprint'&&prefs.tree==='color','reset leaves appearance alone');
     page('sync');await settle();
     window.dispatchEvent(new Event('lots-privacy-change'));
     assert(!q('.ln-settings-panel')&&!q('input[type=password]'),'privacy cleanup');

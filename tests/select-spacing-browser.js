@@ -26,11 +26,15 @@ async function runSelectSpacingBrowserRegression() {
       select.selectedOptions[0].textContent + '" and its arrow (' + select.clientWidth + 'px, need ' + Math.ceil(required) + 'px)');
   }
   function headerFits(widget, rich, context) {
-    const header = widget.querySelector('.lon-file-header'), open = header.querySelector('button'), select = header.querySelector('select');
-    const h = rect(header), b = rect(open), s = rect(select);
-    assert(inside(rect(widget),rect(rich)) && inside(b,h) && inside(s,h) && s.bottom <= h.bottom + 1,
+    const header = widget.querySelector('.lon-file-header'), open = header.querySelector('.lon-file-open');
+    const grip = rect(header.querySelector('.lon-file-grip')), more = rect(header.querySelector('.lon-file-more'));
+    const h = rect(header), b = rect(open), card = rect(widget);
+    assert(inside(card,rect(rich)) && inside(b,h) && inside(grip,card) && inside(more,card),
       context + ' placed a control outside the card or writing pane');
-    assert(b.right <= s.left - 2 || b.bottom <= s.top - 1, context + ' overlapped the filename and display selector');
+    assert(grip.width && grip.right <= b.left + 1 && b.right <= more.left + 1,
+      context + ' overlapped the filename or misplaced the drag handle');
+    const track = widget.dataset.layout==='preview' ? h : card;
+    assert(Math.abs(grip.top+grip.height/2-track.top-track.height/2)<2,context+' misplaced drag handle vertically');
     const text = document.createRange();
     text.selectNodeContents(open);
     const lines = Array.from(text.getClientRects());
@@ -38,9 +42,9 @@ async function runSelectSpacingBrowserRegression() {
       context + ' clipped the visible filename');
     const meta = widget.querySelector('.lon-file-meta');
     assert(meta.hidden || meta.scrollWidth <= meta.clientWidth + 1, context + ' clipped file metadata');
-    assert(open.getAttribute('aria-label') && !open.disabled && select.getAttribute('aria-label') && !select.disabled,
+    assert(open.getAttribute('aria-label') && !open.disabled && header.querySelector('.lon-file-more').getAttribute('aria-label'),
       context + ' controls lost their accessible names or keyboard interaction');
-    labelFits(select,context);
+    assert(header.querySelector('select').hidden,context+' exposed the old size dropdown');
   }
   function present(widget, mode) {
     const select = widget.querySelector('select');

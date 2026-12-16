@@ -107,7 +107,15 @@
 .lon-editor .lon-tools svg {width:18px;height:18px;pointer-events:none;display:block;}
 .lon-editor .lon-style-field {flex:none;position:relative;display:flex;align-items:center;}
 .lon-editor .lon-tools .lon-style {
-  appearance:auto; width:110px;padding-inline:6px;margin-inline-end:4px;font-size:13px;
+  appearance:none; width:110px;padding-inline:6px;margin:0;font-size:13px;
+  text-align:center;text-align-last:center;
+}
+.lon-editor .lon-style option {text-align:center;}
+.lon-desktop .lon-style-field {margin-inline-end:4px;}
+/* Keep the disclosure arrow outside the label's layout on both platforms. */
+.lon-editor .lon-style-field::after {
+  position:absolute;inset-inline-end:5px;content:'';pointer-events:none;color:var(--le-muted);width:5px;height:5px;
+  border:solid currentColor;border-width:0 1.5px 1.5px 0;transform:translateY(-2px) rotate(45deg);
 }
 .lon-editor .lon-tools :is(button:enabled,select:enabled):hover,.lon-editor .lon-tools button[aria-pressed=true] {background:var(--active,#eaf3fa);color:var(--le-accent);}
 .lon-editor .lon-tools :disabled {opacity:.4;cursor:default;}
@@ -120,6 +128,7 @@
   content:'';position:absolute;bottom:5px;left:calc(50% - 7px);width:14px;height:3px;
   border-radius:2px;background:var(--lon-sample,currentColor);box-shadow:inset 0 0 0 .5px #0003;
 }
+.lon-editor .lon-tools .lon-highlight::after {height:4px;width:17px;left:calc(50% - 8.5px);}
 .lon-editor .lon-tools .lon-more svg {stroke-width:2.9;}
 .lon-editor .lon-divider {width:1px;flex:none;height:17px;margin-inline:5px;background:var(--le-line);}
 /* Collapse complete commands by writing pane size. The More menu reads
@@ -166,17 +175,16 @@
   .lon-touch .lon-tools .lon-style {opacity:0;}
   .lon-touch .lon-style-field:focus-within {outline:2px solid var(--le-accent);border-radius:5px;}
   .lon-touch .lon-style-field::before {
-    position:absolute;inset-inline:0;content:attr(data-label);pointer-events:none;
-    color:var(--le-muted);font-size:14px;text-align:center;padding-inline-end:10px;
+    position:absolute;inset:0;display:grid;place-items:center;content:attr(data-label);pointer-events:none;
+    color:var(--le-muted);font-size:14px;text-align:center;
   }
-  .lon-touch .lon-style-field::after {
-    position:absolute;right:4px;content:'';pointer-events:none;color:var(--le-muted);width:5px;height:5px;
-    border:solid currentColor;border-width:0 1.5px 1.5px 0;transform:translateY(-2px) rotate(45deg);
-  }
+  .lon-touch .lon-style-field::after {inset-inline-end:2px;}
 }
 
 .lon-editor .lon-foot {display:flex;align-items:center;justify-content:space-between;line-height:1.5;color:var(--le-muted);padding:0 19px 6px;font-size:11.5px;}
 .lon-editor .lon-link-dialog {position:fixed;z-index:5;width:min(285px,var(--lots-popover-width,90vw));overflow:auto;overscroll-behavior:contain;display:flex;flex-wrap:wrap;justify-content:flex-end;align-items:center;gap:7px;background:var(--le-paper);border:1px solid var(--le-line);border-radius:10px;box-shadow:0 4px 20px #19262e22;padding:13px;}
+.lon-editor .lon-link-address {max-width:240px;overflow-wrap:anywhere;padding:7px 9px;color:var(--le-muted);border-bottom:1px solid var(--le-line);font-size:12px;}
+.lon-editor .lon-link-dialog .lon-unlink {margin-inline-end:auto;}
 .lon-editor .lon-link-dialog label {display:block;width:100%;color:var(--le-muted);font-size:12px;}
 .lon-editor .lon-link-dialog input {display:block;width:100%;margin-top:2px;border:1px solid var(--le-line);color:var(--le-ink);background:var(--le-paper);border-radius:5px;padding:5px 7px;font:13px -apple-system,sans-serif;}
 .lon-editor .lon-link-dialog button {font:550 12px/1.4 -apple-system,sans-serif;border:0;border-radius:5px;background:var(--hover,#f3f5f7);color:var(--le-ink);cursor:pointer;padding:4px 9px;}
@@ -189,14 +197,14 @@
   flex:none;padding:0 4px;border:0;border-radius:5px;color:var(--le-muted);background:transparent;cursor:pointer;
 }
 .lon-editor .lon-foot .lon-aa {font:550 15px/1 -apple-system,BlinkMacSystemFont,sans-serif;letter-spacing:-.05em;}
-.lon-editor .lon-foot .lon-leave-code {border:0;background:transparent;border-radius:4px;white-space:nowrap;color:var(--le-ink);font:inherit;padding:3px 6px;cursor:pointer;}
+.lon-editor .lon-foot :is(.lon-leave-code,.lon-ungroup) {border:0;background:transparent;border-radius:4px;white-space:nowrap;color:var(--le-ink);font:inherit;padding:3px 6px;cursor:pointer;}
 .lon-editor .lon-foot .lon-code-language {
   min-width:65px;max-width:122px;min-height:24px;padding:2px 4px;
   font:inherit;color:var(--le-ink);background:var(--hover,#f4f6f8);
   border:1px solid var(--le-line);border-radius:5px;cursor:pointer;
 }
 .lon-editor.lon-touch .lon-foot .lon-code-language {min-height:32px;font-size:13px;}
-.lon-editor .lon-foot:has(.lon-code-language:not([hidden])) {flex-wrap:wrap;}
+.lon-editor .lon-foot:has(.lon-ungroup:not([hidden])) {flex-wrap:wrap;}
 .lon-editor .lon-foot .lon-code-key {margin-left:5px;color:var(--le-muted);}
 .lon-editor .lon-foot .lon-aa[aria-expanded=true] {color:var(--le-ink);}
 .lon-editor .lon-foot button:hover {background:var(--active,#edf3fa);color:var(--le-accent);}
@@ -213,6 +221,7 @@
   width:100%;background:transparent;color:inherit;display:flex;align-items:center;gap:9px;border:0;border-radius:4px;
   padding:6px 9px;text-align:left;font:400 13px/1.3 -apple-system,BlinkMacSystemFont,sans-serif;cursor:pointer;
 }
+.lon-editor .lon-format-menu[data-kind=paragraph] button {justify-content:center;text-align:center;}
 .lon-editor .lon-format-menu button:disabled {opacity:.45;cursor:default;}
 .lon-editor .lon-format-menu button:enabled:hover,.lon-editor .lon-format-menu button:focus-visible {background:var(--active,#eaf3fa);color:var(--le-accent);}
 .lon-editor .lon-palette {display:grid;grid-template-columns:repeat(2,minmax(78px,1fr));}
@@ -289,3 +298,75 @@
   pointer-events:none; color:var(--le-muted); opacity:.65;
 }
 .lon-editor .lon-rich:focus-within > [data-lon-writing-tail="empty"]::before {visibility:hidden;}
+
+/* Shared workspace surfaces for the desktop and native WebKit editor.
+   The system font choice follows the theme. Explicit writing fonts always win. */
+#lots-app[data-skin=journal] {
+  --sheet:#fffaf0; --desk:#f3e9d3;
+  --type:Georgia,serif; --corner:3px; --mark:#aa4937;
+  --pattern:repeating-linear-gradient(transparent 0 calc(1lh - 1px),var(--guide) calc(1lh - 1px) 1lh);
+}
+#lots-app[data-skin=studio] {
+  --sheet:#fffdff; --desk:#eeebf8;
+  --type:ui-rounded,"Avenir Next",sans-serif; --corner:18px; --mark:#7147ac;
+}
+#lots-app[data-skin=terminal] {
+  --sheet:#f4fbf7; --desk:#e2efe9;
+  --type:ui-monospace,Menlo,monospace; --corner:0px; --mark:#116850;
+}
+#lots-app[data-skin=editorial] {
+  --sheet:#fffefa; --desk:#f5f4f0;
+  --type:"Iowan Old Style",Georgia,serif; --corner:0px; --mark:#ad2631;
+}
+#lots-app[data-skin=blueprint] {
+  --sheet:#f5fbff; --desk:#e1effb;
+  --type:"Avenir Next",-apple-system,sans-serif; --corner:4px; --mark:#005d98;
+  --pattern:linear-gradient(var(--guide) 1px,transparent 1px),linear-gradient(90deg,var(--guide) 1px,transparent 1px);
+}
+#lots-app[data-skin]:not([data-skin=classic]) {
+  --paper:var(--sheet); --list:var(--desk); --rail:var(--desk);
+  --header:color-mix(in srgb,var(--desk) 55%,var(--sheet));
+  --ink:#24262b;
+  --dim:color-mix(in srgb,var(--ink) 76%,var(--sheet)); --muted:var(--dim);
+  --guide:color-mix(in srgb,var(--mark) 10%,transparent);
+  --rule:color-mix(in srgb,var(--mark) 27%,var(--sheet));
+  --active:color-mix(in srgb,var(--accent) 17%,var(--sheet));
+  --hover:color-mix(in srgb,var(--accent) 9%,var(--sheet));
+  --rail-selected:var(--active); --rail-hover:var(--hover); --rail-text:var(--ink);
+  --rail-muted:var(--muted); --rail-label:var(--mark); --selected-secondary:var(--dim);
+}
+#lots-app[data-skin]:not([data-skin=classic])[data-typeface=system] .lon-editor {--writing-font:var(--type)}
+#lots-app[data-skin]:not([data-skin=classic]) .lon-format-bar {background:var(--header)}
+#lots-app[data-skin]:not([data-skin=classic]) .lon-tools :is(button,select) {border-radius:var(--corner)}
+#lots-app[data-skin]:not([data-skin=classic]) .lon-rich blockquote {border-color:var(--mark)}
+#lots-app[data-skin=journal] .lon-page {border-inline-start:2px solid var(--rule);padding-top:28px}
+#lots-app[data-skin=journal] .lon-heading {padding-bottom:10px;border-bottom:3px double var(--mark)}
+#lots-app[data-skin=journal] .lon-title {font-style:italic;font-weight:500}
+#lots-app[data-skin=journal] .lon-rich {background-image:var(--pattern)}
+#lots-app[data-skin=studio] .lon-page-scroll {background:var(--desk);padding:clamp(6px,1.6vw,20px)}
+#lots-app[data-skin=studio] .lon-page {min-height:100%;background:var(--sheet);border-radius:20px;box-shadow:0 3px 15px #25135012}
+#lots-app[data-skin=studio] .lon-heading {border-inline-start:5px solid var(--mark);padding-inline-start:12px}
+#lots-app[data-skin=studio] .lon-tools button:not(:hover):not([aria-pressed=true]) {background:var(--sheet);box-shadow:inset 0 0 0 2px var(--header)}
+#lots-app[data-skin=terminal] .lon-heading {align-items:baseline;border-bottom:1px dashed var(--mark);padding-bottom:8px}
+#lots-app[data-skin=terminal] .lon-heading::before {content:">";color:var(--mark);font:bold 1.35em var(--type)}
+#lots-app[data-skin=terminal] .lon-title {font-size:calc(var(--writing-size,16px)*1.24);letter-spacing:0}
+#lots-app[data-skin=terminal] .lon-page {padding-top:12px}
+#lots-app[data-skin=terminal] .lon-tools button {border-inline-end:1px solid var(--rule)}
+#lots-app[data-skin=editorial] .lon-heading {border-block:4px solid var(--ink);border-bottom-width:1px;padding-block:14px;margin-bottom:22px}
+#lots-app[data-skin=editorial] .lon-title {font-size:calc(var(--writing-size,16px)*2.1);letter-spacing:-.045em;text-align:center}
+#lots-app[data-skin=editorial] .lon-rich blockquote {border:0;border-block:1px solid var(--mark);padding:14px;font-style:italic;font-size:1.15em;text-align:center}
+#lots-app[data-skin=editorial] .lon-format-bar {border-block:1px solid var(--ink)}
+#lots-app[data-skin=blueprint] .lon-page-scroll {background-image:var(--pattern);background-size:22px 22px;background-attachment:local}
+#lots-app[data-skin=blueprint] .lon-heading {border:1px solid var(--mark);padding:10px;background:var(--sheet);box-shadow:4px 4px var(--rule)}
+#lots-app[data-skin=blueprint] .lon-tools button {box-shadow:inset 0 0 0 1px var(--rule)}
+
+#lots-app[data-skin=journal][data-night=true] {--sheet:#29231d;--desk:#201c18;--mark:#ffa398;}
+#lots-app[data-skin=studio][data-night=true] {--sheet:#292537;--desk:#181623;--mark:#d4b1ff;}
+#lots-app[data-skin=terminal][data-night=true] {--sheet:#0d1917;--desk:#081210;--mark:#73edbe;}
+#lots-app[data-skin=editorial][data-night=true] {--sheet:#201f20;--desk:#171619;--mark:#ff9698;}
+#lots-app[data-skin=blueprint][data-night=true] {--sheet:#102640;--desk:#091a30;--mark:#85dcff;}
+#lots-app[data-skin]:not([data-skin=classic])[data-night=true] {--ink:#f4f5f8}
+.lon-editor hr[data-page-break] { border:none; border-top:2px dashed currentColor; opacity:.48; margin:2em 0; }
+.lon-editor.lon-centered .lon-page { padding-block:42vh; }
+.lon-editor .lon-edit-gate { color:var(--le-accent); background:transparent; border:1px solid currentColor; padding:5px 12px; border-radius:12px; }
+.lon-editor .lon-format-menu[data-kind=completion] { max-height:32vh; overflow:auto; }

@@ -107,10 +107,13 @@ enum JoplinFault: LocalizedError {
   case item(String)
   case waitingForWifi
   case http(Int, String)
+  case uploadRejected(Int, String)
   var errorDescription: String? {
     switch self {
     case .message(let text), .item(let text): return text
     case .waitingForWifi: return "Waiting for Wi-Fi"
+    case .uploadRejected(let status, let reason):
+      return "Upload rejected (HTTP \(status)). " + reason
     case .http(let status, let code):
       switch status {
       case 401: return "Your server session expired. Connect again."

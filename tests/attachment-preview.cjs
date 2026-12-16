@@ -57,10 +57,24 @@ async function verifyAttachments(core,api) {
   const resource=await add('Rotated.pdf',pdf()), image=await add('pixel.png',Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jc7sAAAAASUVORK5CYII=','base64'));
   const text=await add('Readme.txt','UTF-8 attachment\n<literal>'),other=await add('Other.bin',Buffer.from([0,255]));
   const large=await add('large.txt',Buffer.alloc(260*1024,97));
+  const archive=Buffer.from([0x50,0x4b,3,4,0,1]), xps=await add('Plan.XPS',archive);
   const fake=await add('Not-a-preview.png','<svg><script>ignored</script></svg>');
   const body='<p><a data-lon-attachment-mode="large" href=":/'+resource.id+'">Rotated page</a></p><img src=":/'+image.id+'">'+
-    [text,other,large,fake].map(r=>'<a href=":/'+r.id+'">File</a>').join('');
+    [text,other,large,fake,xps].map(r=>'<a href=":/'+r.id+'">File</a>').join('');
   visibleNote=await api.createNote(folder,'Document previews',body);pdfId=resource.id;
+  assert.equal((await api.attachmentInfo(xps.id,visibleNote)).kind,'xps');
+  assert.equal((await api.previewAttachment(xps.id,visibleNote)).state,'unsupported');
+  const destination=path.join(tmp,'saved-original.xps');
+  core.testBridge.showSaveDialog=async options=>{assert.equal(options.defaultPath,'Plan.XPS');return destination;};
+  assert.equal(await api.saveAttachment(xps.id,visibleNote),true);
+  assert.deepEqual(await fs.readFile(destination),archive);
+  await fs.unlink(destination);
+  core.testBridge.showSaveDialog=async()=>null;
+  assert.equal(await api.saveAttachment(xps.id,visibleNote),false);
+  core.testBridge.showSaveDialog=async()=>{window.dispatchEvent(new Event('lots-privacy-change'));return destination;};
+  await assert.rejects(api.saveAttachment(xps.id,visibleNote),/unavailable/);
+  await assert.rejects(fs.stat(destination),{code:'ENOENT'});
+  delete core.testBridge.showSaveDialog;
   const info=await api.attachmentInfo(resource.id,visibleNote);
   assert.equal(info.title,'Rotated.pdf');assert.equal(info.state,'ready');assert.equal(info.kind,'pdf');assert.equal(info.size,pdf().length);
   function png(result){assert.match(result.dataUrl,/^data:image\/png;base64,/);return Buffer.from(result.dataUrl.split(',')[1],'base64');}

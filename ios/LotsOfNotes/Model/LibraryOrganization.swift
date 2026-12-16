@@ -6,7 +6,10 @@ struct LibraryOrganization {
   var spaces: [String: String] = [:]
   var placements: [String: String] = [:]
   var memberships: [String: [String: String]] = [:]
+  var sidebar = [String:String]()
   var orders: [String: [String]] = [:]
+  var covers = [String:String]()
+  var sorts = [String:LibrarySortRule]()
   var flags = [String:Bool]()
   var searches = [String:LibrarySearch]()
   var times: [String: Int64] = [:]
@@ -25,6 +28,25 @@ struct LibraryOrganization {
       && item.fields["is_shared"] != "1" && !item.hiddenByEncryption && item.libraryDeleted == 0
       && marker?["v"] as? Int == 1 && marker?["d"] as? Int != 1
   }
+  static func validScope(_ key: String) -> Bool {
+    let parts = key.components(separatedBy: ":")
+    if parts.count == 2 { return parts[0] == "book" && JoplinWire.validID(parts[1]) }
+    if parts.count == 3 {
+      return parts[0] == "tag" && (parts[1] == "personal" || JoplinWire.validID(parts[1])) && JoplinWire.validID(parts[2])
+    }
+    return key == "default"
+  }
+
+  func applyingSorts(to local: LibraryPreferences) -> LibraryPreferences {
+    var result = local
+    for key in times.keys where key.hasPrefix("sort.") {
+      let scope = String(key.dropFirst(5))
+      if let rule = sorts[scope] {
+        result.changeSort(for: scope == "default" ? nil : scope, field: rule.sort, descending: rule.descending)
+      } else if scope != "default" { result.resetSort(for: scope) }
+    }
+    return result
+  }
   init(_ state: LibraryState) {
     for item in state.items.values.sorted(by: { $0.id < $1.id }) where Self.isCatalog(item) {
       for (key, entry) in Self.entries(item) {
@@ -32,9 +54,18 @@ struct LibraryOrganization {
         times[key] = time
         let parts = key.split(separator: ".").map(String.init)
         let value = entry["d"] as? Int == 1 ? nil : entry["v"] as? String
+        if parts.count == 2 && ["tree","labels","muted","published"].contains(parts[0]) {
+          sidebar[key] = value
+        }
         if parts.count == 2 && ["pin","star"].contains(parts[0]) { flags[key] = value == "1" }
         if parts.count == 2 && parts[0] == "search" {
           searches[parts[1]] = value.flatMap { try? JSONDecoder().decode(LibrarySearch.self,from:Data($0.utf8)) }
+        }
+        if parts.count == 2, parts[0] == "cover", JoplinWire.validID(parts[1]) {
+          covers[parts[1]] = value.flatMap { $0.utf8.count <= 2_000_000 ? $0 : nil }
+        }
+        if parts.count == 2, parts[0] == "sort", Self.validScope(parts[1]) {
+          sorts[parts[1]] = value.flatMap(LibrarySortRule.init(wire:))
         }
         if parts.count == 2 && parts[0] == "space" { spaces[parts[1]] = value }
         if parts.count == 2 && parts[0] == "order", JoplinWire.validID(parts[1]) {
@@ -60,9 +91,11 @@ extension LibraryStore {
   func setOrganization(_ key: String, _ value: String?) throws {
     try transaction { try setOrganization(key, value, in: &$0) }
   }
-  func setOrganization(_ key: String, _ value: String?, in state: inout LibraryState) throws {
+  func setOrganization(_ key: String, _ value: String?, in state: inout LibraryState, migrating: Bool = false) throws {
     let org = LibraryOrganization(state)
-    let client = state.settings.clientID
+    if migrating && org.times[key] != nil { return }
+    // Isolate thumbnails so an edit never resends the entire cover collection.
+    let client = state.settings.clientID + (key.hasPrefix("cover.") ? "." + key : "")
     if let old = data.items.values.first(where: {
       LibraryOrganization.isCatalog($0)
         && LibraryOrganization.entries($0)["client"]?["v"] as? String == client
@@ -73,10 +106,10 @@ extension LibraryStore {
       state.items.values.first(where: {
         LibraryOrganization.isCatalog($0)
           && LibraryOrganization.entries($0)["client"]?["v"] as? String == client
-      }) ?? Self.newRow(2, title: "Lots of Notes Organization · " + client.prefix(8))
+      }) ?? Self.newRow(2, title: "Lots of Notes Organization · " + client.prefix(8) + (key.hasPrefix("cover.") ? " · " + key.suffix(12) : ""))
     let previous = org.times[key, default: 0]
     guard previous < Int64.max else { throw LibraryError.damaged }
-    let now = max(Self.now(), previous + 1)
+    let now: Int64 = migrating ? 1 : max(Self.now(), previous + 1)
     var metadata = LibraryOrganization.metadata(row)
     var entries = LibraryOrganization.entries(row)
     if entries.isEmpty {
@@ -169,5 +202,48 @@ extension LibraryStore {
     if searches.contains(where: { $0.id != item.id && $0.spaceId == item.spaceId &&
         $0.name.caseInsensitiveCompare(item.name) == .orderedSame }) { throw SavedSearchError.name }
     try setOrganization("search."+item.id,String(decoding:try JSONEncoder().encode(item),as:UTF8.self))
+  }
+}
+
+
+extension LibrarySortRule {
+  var wire: String { sort.rawValue + (descending ? ":desc" : ":asc") }
+  init?(wire: String) {
+    let parts = wire.components(separatedBy: ":")
+    guard parts.count == 2, let sort = LibrarySort(rawValue: parts[0]),
+          ["asc","desc"].contains(parts[1]) else { return nil }
+    self.init(sort: sort, descending: parts[1] == "desc")
+  }
+}
+
+extension LibraryStore {
+  func setNotebookCover(_ value: String, id: String) throws {
+    guard canRead(notebookID: id), notebooks.contains(where: { $0.id == id && $0.deletedAt == 0 }),
+          value.utf8.count <= 2_000_000 else { throw LibraryError.unavailable }
+    try setOrganization("cover." + id, value)
+  }
+
+  // Seed missing choices below the timestamp of any explicit edit or reset.
+  func migrateAppearance(covers: [String:String]) throws {
+    guard !applicationLocked else { return }
+    let org = LibraryOrganization(data)
+    let local = data.settings.preferences
+    var seeds = [String:String]()
+    if local.sort != .updated || !local.descending {
+      seeds["sort.default"] = local.sortRule(for:nil).wire
+    }
+    for (key,rule) in local.listSorts ?? [:] where LibraryOrganization.validScope(key) {
+      seeds["sort." + key] = rule.wire
+    }
+    for (id,value) in covers where canRead(notebookID:id) && value.utf8.count <= 2_000_000 {
+      seeds["cover." + id] = value
+    }
+    let missing = seeds.filter { org.times[$0.key] == nil }
+    guard !missing.isEmpty else { return }
+    try transaction { state in
+      for (key,value) in missing {
+        try setOrganization(key, value, in:&state, migrating:true)
+      }
+    }
   }
 }

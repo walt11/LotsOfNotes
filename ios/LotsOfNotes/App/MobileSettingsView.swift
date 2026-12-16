@@ -11,6 +11,8 @@ struct MobileSettingsView: View {
     @State private var upcoming = ""
     @AppStorage("downloadAttachmentsOnNoteOpen") private var autoDownloads = true
     @AppStorage("appAppearance") private var appearance = "System"
+    @AppStorage("notebookTree") var notebookTree = NotebookTreeStyle.classic
+    @AppStorage("workspaceTheme") var workspaceTheme = WorkspaceTheme.classic
     @AppStorage("appAccent") private var accent = "Ocean"
     @AppStorage("editorFontSize") private var size = 16.0
     @AppStorage("editorFontStyle") private var font = "System"
@@ -20,6 +22,35 @@ struct MobileSettingsView: View {
     var body: some View {
         NavigationStack {
             Form {
+                Section("Appearance") {
+                    Picker("Theme", selection: $workspaceTheme) {
+                        ForEach(WorkspaceTheme.allCases, id: \.self) { theme in
+                            Label(theme.rawValue.capitalized, systemImage:theme.symbol).tag(theme)
+                        }
+                    }.accessibilityIdentifier("settings.theme")
+                        .accessibilityValue(workspaceTheme.rawValue.capitalized)
+                    Picker("Notebook tree", selection: $notebookTree) {
+                        ForEach(NotebookTreeStyle.allCases,id: \.self) { style in
+                            Text(style.rawValue).tag(style)
+                        }
+                    }.accessibilityIdentifier("settings.tree")
+                        .accessibilityValue(notebookTree.rawValue)
+                    Picker("Brightness", selection: $appearance) { ForEach(["System","Light","Dark"], id: \.self) { Text($0) } }
+                    Picker("Accent", selection: $accent) {
+                        ForEach(["Ocean","Forest","Plum","Amber"], id: \.self) { name in
+                            Label { Text(name) } icon: { Image(systemName: "circle.fill").foregroundStyle(mobileAccent(name)) }.tag(name)
+                        }
+                    }
+                    HStack {
+                        Label("Trips",systemImage:workspaceTheme.symbol)
+                        Image(systemName:"chevron.right").font(.caption)
+                        Label("Hiking",systemImage:notebookTree == .minimal ? "folder" : "folder.fill")
+                            .foregroundStyle(notebookTree.tint(family:1,accent:.accentColor))
+                    }.fontDesign(workspaceTheme.design).frame(minHeight:notebookTree.height)
+                    Button("Restore appearance defaults") {
+                        appearance = "System"; accent = "Ocean"; workspaceTheme = .classic; notebookTree = .classic
+                    }
+                }
                 Section("Sync") {
                     NavigationLink { RecoveryPanel() } label: {
                         Label("Sync and recovery",systemImage:"arrow.clockwise.icloud")
@@ -36,7 +67,38 @@ struct MobileSettingsView: View {
                         NavigationLink { InvitationsView() } label: { Label("Notebook invitations", systemImage: "envelope") }
                     }
                 }
+                Section("Writing") {
+                    Picker("Font", selection: $font) { ForEach(["System","Serif","Monospaced"], id: \.self) { Text($0) } }
+                    Stepper("Text size · \(Int(size)) pt", value: $size, in: 12...30)
+                    Picker("Line spacing", selection: $spacing) {
+                        Text("Compact").tag(1.3); Text("Regular").tag(1.55); Text("Relaxed").tag(1.85)
+                    }
+                    Picker("Line width", selection: $lineWidth) { Text("Full").tag("Full"); Text("Comfortable").tag("Comfortable") }
+                    Text("Field notes\nObservations from the trail")
+                        .font(.system(size:size,design:font == "Serif" ? .serif : font == "Monospaced" ? .monospaced : .default))
+                        .lineSpacing(max(0,(spacing - 1.2) * size))
+                        .frame(maxWidth:lineWidth == "Full" ? .infinity : 300,alignment:.leading)
+                    Button("Restore writing defaults") {
+                        size = 16; font = "System"; spacing = 1.55; lineWidth = "Full"
+                    }
+                }
                 Section {
+                    Toggle("Require device authentication", isOn: Binding(get: {privacy.appLockEnabled}, set: { choice in
+                        Task { await privacy.setAppLock(choice) }
+                    })).disabled(privacy.authenticating)
+                    if privacy.appLockEnabled {
+                        Button("Lock now", systemImage: "lock.fill") { dismiss(); privacy.relock() }
+                    }
+                    NavigationLink("Privacy Policy") { PrivacyPolicyView() }
+                    if !privacy.message.isEmpty { Text(privacy.message).foregroundStyle(.secondary) }
+                } header: { Text("Privacy") } footer: {
+                    Text("Unlock with Face ID, Touch ID, or your device passcode when you return to the app.")
+                }
+                Section("Home Screen") {
+                    NavigationLink("Capture") { CapturePreferences() }
+                    NavigationLink("Widgets") { WidgetPrivacySettings() }
+                }
+                DisclosureGroup("Downloads and storage") {
                     Toggle("Download when opening a note", isOn: $autoDownloads)
                     Toggle("Wi-Fi only for attachments",isOn:$wifiOnly)
                     Stepper("Keep for \(retention) days",value:$retention,in:1...90)
@@ -57,45 +119,48 @@ struct MobileSettingsView: View {
                     }
                     if !storage.isEmpty { Text(storage) }
                     if let last = UserDefaults.standard.object(forKey:"lastAttachmentCacheSweep") as? Date { Text("Last automatic check " + last.formatted()).font(.caption) }
-                } header: { Text("Attachments") } footer: {
-                    Text(autoDownloads ? "Opening a note downloads its attachments for offline use. Synced files can be offloaded after the retention period." : "Tap a file to download it. Synced files can be offloaded after the retention period.")
-                }
-                Section("Appearance") {
-                    Picker("Theme", selection: $appearance) { ForEach(["System","Light","Dark"], id: \.self) { Text($0) } }
-                    Picker("Accent", selection: $accent) {
-                        ForEach(["Ocean","Forest","Plum","Amber"], id: \.self) { name in
-                            Label { Text(name) } icon: { Image(systemName: "circle.fill").foregroundStyle(mobileAccent(name)) }.tag(name)
-                        }
-                    }
-                }
-                Section("Home Screen") {
-                    NavigationLink("Capture") { CapturePreferences() }
-                    NavigationLink("Widgets") { WidgetPrivacySettings() }
-                }
-                Section("Writing") {
-                    Picker("Font", selection: $font) { ForEach(["System","Serif","Monospaced"], id: \.self) { Text($0) } }
-                    Stepper("Text size · \(Int(size)) pt", value: $size, in: 12...30)
-                    Picker("Line spacing", selection: $spacing) {
-                        Text("Compact").tag(1.3); Text("Regular").tag(1.55); Text("Relaxed").tag(1.85)
-                    }
-                    Picker("Line width", selection: $lineWidth) { Text("Full").tag("Full"); Text("Comfortable").tag("Comfortable") }
-                }
-                Section {
-                    Toggle("Require device authentication", isOn: Binding(get: {privacy.appLockEnabled}, set: { choice in
-                        Task { await privacy.setAppLock(choice) }
-                    })).disabled(privacy.authenticating)
-                    if privacy.appLockEnabled {
-                        Button("Lock now", systemImage: "lock.fill") { dismiss(); privacy.relock() }
-                    }
-                    if !privacy.message.isEmpty { Text(privacy.message).foregroundStyle(.secondary) }
-                } header: { Text("Privacy") } footer: {
-                    Text("Unlock with Face ID, Touch ID, or your device passcode when you return to the app.")
+                    Text("Cleanup removes local copies of verified downloads. The originals stay on the server.")
+                        .font(.footnote).foregroundStyle(.secondary)
                 }
             }
+            .workspaceSurface(workspaceTheme)
             .navigationTitle("Settings")
             .onChange(of: retention) { _,_ in upcoming = "" }
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
         }
+    }
+}
+
+private struct PrivacyPolicyView: View {
+    private static let sections: [[String]] = {
+        guard let file = Bundle.main.url(forResource:"privacy-policy",withExtension:"txt"),
+              let policy = try? String(contentsOf:file,encoding:.utf8) else { return [] }
+        return policy.trimmingCharacters(in:.whitespacesAndNewlines).components(separatedBy:"\n\n")
+            .map { $0.components(separatedBy:"\n") }
+    }()
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment:.leading,spacing:20) {
+                if Self.sections.isEmpty {
+                    Text("The offline policy is unavailable. Open the public version below.")
+                }
+                ForEach(Self.sections.indices,id:\.self) { index in
+                    let section = Self.sections[index]
+                    VStack(alignment:.leading,spacing:6) {
+                        if index > 0 {
+                            Text(section[0]).font(.headline).accessibilityAddTraits(.isHeader)
+                        }
+                        Text(section.dropFirst().joined(separator:"\n"))
+                            .foregroundStyle(index == 0 ? Color.secondary : Color.primary)
+                            .textSelection(.enabled)
+                    }
+                }
+                Divider()
+                Link("View public privacy policy",destination:URL(string:"https://walt11.github.io/LotsOfNotes/privacy/")!)
+                Link("Contact through GitHub",destination:URL(string:"https://github.com/walt11/LotsOfNotes/issues")!)
+            }.frame(maxWidth:.infinity,alignment:.leading).padding()
+        }.navigationTitle("Privacy Policy").navigationBarTitleDisplayMode(.inline)
     }
 }
 
@@ -548,6 +613,11 @@ struct RecoveryPanel: View {
     @State private var saved = ""
     @State private var retrying = false
     @EnvironmentObject private var routes: MobileRouteInbox
+    @State private var recoveryRequest: RecoveryRequest?
+    private struct RecoveryRequest {
+        let change: LibrarySyncChange
+        let syncCopy: Bool
+    }
     @State private var mergeRequest: ConflictMergeRequest?
     private struct ConflictMergeRequest {
         let draft: LibraryNote
@@ -558,6 +628,9 @@ struct RecoveryPanel: View {
 
     var body: some View {
         let pending = Set(store.data.pending.values.map(\.item.id))
+        let attention = Set(sync.pausedItems.keys).union(store.data.pending.values.compactMap {
+            $0.retriesPaused == true && store.isCurrent($0) ? $0.item.id : nil
+        })
         List {
             Section("Synchronization") {
                 Label(sync.recoverySummary, systemImage: sync.isSyncing ? "arrow.triangle.2.circlepath" :
@@ -589,20 +662,10 @@ struct RecoveryPanel: View {
                 if !errorText.isEmpty { Text(errorText).foregroundStyle(.red) }
                 if !saved.isEmpty { Text(saved).foregroundStyle(.secondary) }
             }
-            if !sync.pausedItems.isEmpty {
+            if !attention.isEmpty {
                 Section("Needs attention") {
-                    ForEach(sync.pausedItems.keys.sorted(),id:\.self) { id in
-                        if let title = store.note(id:id)?.title ?? store.visibleNotebooks.first(where:{ $0.id == id })?.title {
-                            VStack(alignment:.leading,spacing:4) {
-                                Text(title.isEmpty ? "Untitled" : title).font(.headline)
-                                Text(sync.pausedItems[id] ?? "Retry sync").font(.footnote).foregroundStyle(.secondary)
-                            }
-                        } else {
-                            VStack(alignment:.leading,spacing:4) {
-                                Text("Item " + id.prefix(8)).font(.headline)
-                                Text(sync.pausedItems[id] ?? "Check access and retry sync.").font(.footnote).foregroundStyle(.secondary)
-                            }
-                        }
+                    ForEach(attention.sorted(),id:\.self) { id in
+                        attentionRow(id)
                     }
                 }
             }
@@ -624,13 +687,48 @@ struct RecoveryPanel: View {
                     }
                 }
             }
-            let queued = store.visibleNotes.filter { pending.contains($0.id) }
+            let queued = store.visibleNotes.filter { pending.contains($0.id) && !attention.contains($0.id) }
             if !queued.isEmpty {
                 Section("Waiting to upload") {
-                    ForEach(queued) { note in Label(note.title.isEmpty ? "Untitled" : note.title,systemImage:"doc.text") }
+                    ForEach(queued) { note in
+                        VStack(alignment:.leading,spacing:8) {
+                            Button { open(note.id) } label: {
+                                Label(note.title.isEmpty ? "Untitled" : note.title,systemImage:"doc.text")
+                            }.buttonStyle(.borderless)
+                            if let change = store.currentUpload(note.id) { resetButton(change) }
+                        }
+                    }
                 }
             }
         }.navigationTitle("Sync and recovery").navigationBarTitleDisplayMode(.inline)
+        .alert(recoveryRequest?.syncCopy == true ? "Sync edits as a new note?" : "Keep edits as a local draft?",
+               isPresented:Binding(get:{ recoveryRequest != nil },set:{ if !$0 { recoveryRequest = nil } }),
+               presenting:recoveryRequest) { request in
+            Button(request.syncCopy ? "Sync new note" : "Keep draft and restore") {
+                retrying = true
+                saved = ""
+                errorText = ""
+                Task {
+                    defer { retrying = false }
+                    do {
+                        if let id = try await sync.recoverRejectedEdit(request.change,syncCopy:request.syncCopy) {
+                            showUploadResult(id)
+                        } else {
+                            saved = "The server version is restored. Review your edits in Conflicts and failed edits."
+                        }
+                    } catch LibraryError.stale {
+                        errorText = "The server copy or local edit no longer matches. Retry sync before restoring. Your edits are still saved."
+                    } catch { errorText = error.localizedDescription }
+                }
+            }
+            Button("Cancel",role:.cancel) {}
+        } message: { request in
+            if request.syncCopy {
+                Text("The original will show the last synced version. Your edits will sync as a separate note marked (recovered) in the same notebook, with the same sharing access. Existing links will still open the original.")
+            } else {
+                Text("Your edits will stay on this device under Conflicts and failed edits. The original note will show the last synced version. This will stop if either version has changed. Nothing will be written to the server.")
+            }
+        }
         .alert("Merge into a new note?",
                isPresented:Binding(get:{ mergeRequest != nil },set:{ if !$0 { mergeRequest = nil } }),
                presenting:mergeRequest) { request in
@@ -646,6 +744,80 @@ struct RecoveryPanel: View {
         } message: { _ in
             Text("The new note will include both versions and their attachments. The current version stays unchanged. The local draft moves to Trash only after the server confirms the merged copy and files.")
         }
+    }
+
+    private func showUploadResult(_ id: String) {
+        if store.syncIssues > 0 {
+            saved = "Review Conflicts and failed edits for any changes saved separately."
+        } else if store.data.baseline[id] != nil && !store.data.pending.values.contains(where:{ $0.item.id == id }) {
+            saved = "Note synced."
+        } else {
+            saved = "The note is still waiting to sync."
+        }
+    }
+
+    private func resetButton(_ change: LibrarySyncChange) -> some View {
+        Button("Clear error and resync") {
+            retrying = true
+            saved = ""
+            errorText = ""
+            Task {
+                defer { retrying = false }
+                do {
+                    try await sync.resetUpload(change)
+                    showUploadResult(change.item.id)
+                } catch LibraryError.stale {
+                    errorText = "This edit changed. Reopen the note and check your latest changes."
+                } catch {
+                    if sync.lastError != error.localizedDescription { errorText = error.localizedDescription }
+                }
+            }
+        }.buttonStyle(.borderedProminent).disabled(retrying || sync.isSyncing || !sync.isConnected)
+    }
+
+    private func attentionRow(_ id: String) -> some View {
+        let note = store.note(id:id)
+        let title = note?.title ?? store.visibleNotebooks.first(where:{ $0.id == id })?.title
+        let change = store.currentUpload(id)
+        let held = change?.retriesPaused == true
+        return VStack(alignment:.leading,spacing:8) {
+            Text(title.map { $0.isEmpty ? "Untitled" : $0 } ?? "Item " + id.prefix(8)).font(.headline)
+            if let note, let book = store.visibleNotebooks.first(where:{ $0.id == note.notebookID }) {
+                Label(book.title,systemImage:"book.closed").font(.caption).foregroundStyle(.secondary)
+            }
+            Text(held ? "Retries paused. Editing this note will queue a new upload." :
+                 sync.pausedItems[id] ?? "Retry sync").font(.callout).foregroundStyle(.secondary)
+                .fixedSize(horizontal:false, vertical:true).textSelection(.enabled)
+            if let note, note.deletedAt == 0 {
+                if let change { resetButton(change) }
+                Button("Open note") { open(id) }.buttonStyle(.bordered)
+            }
+            if let change, held || sync.rejectedTokens[id] == change.token {
+                Button(held ? "Resume and sync" : "Pause retries for this edit") {
+                    do {
+                        try sync.setUploadPaused(!held,change:change)
+                        errorText = ""
+                        saved = held ? "" : "Edit kept on this device. Other items can still sync."
+                        if held {
+                            retrying = true
+                            Task {
+                                defer { retrying = false }
+                                do { try await sync.sync() } catch { errorText = error.localizedDescription }
+                            }
+                        }
+                    } catch { errorText = error.localizedDescription }
+                }.buttonStyle(.bordered).disabled(retrying || sync.isSyncing)
+                if !held && change.baseUpdatedAt > 0 && change.baseDigest != nil {
+                    Button("Sync edits as a new note…") {
+                        recoveryRequest = RecoveryRequest(change:change,syncCopy:true)
+                    }.buttonStyle(.bordered).disabled(retrying || sync.isSyncing)
+                    Button("Keep local draft and restore server version…") {
+                        recoveryRequest = RecoveryRequest(change:change,syncCopy:false)
+                    }
+                        .buttonStyle(.bordered).disabled(retrying || sync.isSyncing)
+                }
+            }
+        }.padding(.vertical,4)
     }
 
     private func open(_ id: String) {
@@ -778,5 +950,93 @@ private struct ConflictReview: View {
             }
         }.padding(12).frame(maxWidth:.infinity,alignment:.leading)
             .background(Color.secondary.opacity(0.08),in:RoundedRectangle(cornerRadius:12))
+    }
+}
+
+// Workspace themes never alter stored notes or the user's brightness choice.
+enum WorkspaceTheme: String, CaseIterable {
+    case classic, journal, studio, terminal, editorial, blueprint
+
+    var design: Font.Design? {
+        switch self {
+        case .classic: nil
+        case .journal, .editorial: .serif
+        case .studio: .rounded
+        case .terminal: .monospaced
+        case .blueprint: .default
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .classic: "doc.text"
+        case .journal: "book.closed"
+        case .studio: "rectangle.stack"
+        case .terminal: "terminal"
+        case .editorial: "newspaper"
+        case .blueprint: "square.grid.3x3"
+        }
+    }
+
+    var radius: CGFloat {
+        switch self {
+        case .classic: 8
+        case .studio: 18
+        case .blueprint: 4
+        default: 0
+        }
+    }
+
+    private var palette: (day:Int, night:Int, paper:Int, darkPaper:Int, mark:Int, darkMark:Int) {
+        switch self {
+        case .journal: (0xf3e9d3,0x201c18,0xfffaf0,0x29231d,0xaa4937,0xffa398)
+        case .studio: (0xeeebf8,0x181623,0xfffdff,0x292537,0x7147ac,0xd4b1ff)
+        case .terminal: (0xe2efe9,0x081210,0xf4fbf7,0x0d1917,0x116850,0x73edbe)
+        case .editorial: (0xf5f4f0,0x171619,0xfffefa,0x201f20,0xad2631,0xff9698)
+        case .blueprint: (0xe1effb,0x091a30,0xf5fbff,0x102640,0x005d98,0x85dcff)
+        case .classic: (0xffffff,0,0xffffff,0,0x1462ae,0x8fc5ff)
+        }
+    }
+
+    private func dynamic(_ day:Int, _ night:Int) -> Color {
+        Color(uiColor: UIColor { traits in
+            let rgb = traits.userInterfaceStyle == .dark ? night : day
+            return UIColor(red:CGFloat(rgb >> 16)/255, green:CGFloat((rgb >> 8) & 255)/255,
+                           blue:CGFloat(rgb & 255)/255, alpha:1)
+        })
+    }
+    var desk: Color { self == .classic ? .clear : dynamic(palette.day,palette.night) }
+    var paper: Color { self == .classic ? .clear : dynamic(palette.paper,palette.darkPaper) }
+    var mark: Color { dynamic(palette.mark,palette.darkMark) }
+
+    @ViewBuilder var backdrop: some View {
+        desk.overlay {
+            if self == .blueprint || self == .journal {
+                Canvas { context, size in
+                    var grid = Path()
+                    let pitch: CGFloat = self == .journal ? 32 : 22
+                    for y in stride(from: CGFloat.zero, to: size.height, by: pitch) {
+                        grid.move(to: CGPoint(x:0,y:y))
+                        grid.addLine(to: CGPoint(x:size.width,y:y))
+                    }
+                    if self == .blueprint {
+                        for x in stride(from: CGFloat.zero, to: size.width, by: pitch) {
+                            grid.move(to: CGPoint(x:x,y:0))
+                            grid.addLine(to: CGPoint(x:x,y:size.height))
+                        }
+                    }
+                    context.stroke(grid,with:.color(mark.opacity(0.11)),lineWidth:1)
+                }
+            }
+        }.allowsHitTesting(false)
+    }
+}
+
+extension View {
+    func workspaceSurface(_ theme: WorkspaceTheme) -> some View {
+        scrollContentBackground(theme == .classic ? .automatic : .hidden)
+            .background(theme.backdrop)
+            .toolbarBackground(theme.desk, for: .navigationBar)
+            .toolbarBackground(theme == .classic ? .automatic : .visible, for: .navigationBar)
     }
 }

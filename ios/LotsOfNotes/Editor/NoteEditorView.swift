@@ -1,5 +1,20 @@
 import SwiftUI
 import QuickLook
+import SafariServices
+
+private struct AttachmentFilePicker: UIViewControllerRepresentable {
+    let url: URL
+    func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
+        UIDocumentPickerViewController(forExporting: [url], asCopy: true)
+    }
+    func updateUIViewController(_ controller: UIDocumentPickerViewController, context: Context) {}
+}
+
+private struct VideoPlayerSheet: UIViewControllerRepresentable {
+    let url: URL
+    func makeUIViewController(context:Context) -> SFSafariViewController { SFSafariViewController(url:url) }
+    func updateUIViewController(_ controller:SFSafariViewController,context:Context) {}
+}
 
 struct NoteEditorView<LibraryActions: View>: View {
     private let libraryActions: (LibraryNote) -> LibraryActions
@@ -16,6 +31,7 @@ struct NoteEditorView<LibraryActions: View>: View {
     @StateObject private var writer: MobileWriter
     @State private var focus = false
     @State private var finding = false
+    @State private var confirmPublication = false
     @AccessibilityFocusState private var editorMenuFocused: Bool
     @State private var search = ""
     @State private var pickerSearch = ""
@@ -25,6 +41,7 @@ struct NoteEditorView<LibraryActions: View>: View {
     @AppStorage("editorFontStyle") private var fontStyle = "System"
     @AppStorage("editorLineHeight") private var leading = 1.55
     @AppStorage("editorLineWidth") private var width = "Full"
+    @AppStorage("workspaceTheme") var workspaceTheme = WorkspaceTheme.classic
     @AppStorage("appAccent") private var accent = "Ocean"
 
     init(noteID: String, initialCapture: String? = nil, anchor:String = "",
@@ -46,7 +63,7 @@ struct NoteEditorView<LibraryActions: View>: View {
     }
     private var writingPreferences: [String: Any] {
         let color = MobileAccent.rgb(accent, dark:scheme == .dark, increasedContrast:contrast == .increased)
-        return ["auto":autoDownload, "size":fontSize * Double(textScale), "font":fontStyle, "leading":leading,
+        return ["skin":workspaceTheme.rawValue, "auto":autoDownload, "size":fontSize * Double(textScale), "font":fontStyle, "leading":leading,
                 "width":width, "accent":String(format:"#%06X", color), "isDark":scheme == .dark]
     }
 
@@ -79,6 +96,9 @@ struct NoteEditorView<LibraryActions: View>: View {
                 }
             }
         }
+        .background(workspaceTheme.paper)
+        .toolbarBackground(workspaceTheme.desk, for:.navigationBar)
+        .toolbarBackground(workspaceTheme == .classic ? .automatic : .visible, for:.navigationBar)
         .onKeyPress("f", phases: .down) { key in
             guard key.modifiers == .command else { return .ignored }
             focus = false; finding = true; return .handled
@@ -148,6 +168,8 @@ struct NoteEditorView<LibraryActions: View>: View {
                 }
             case .portableMarkdown:
                 if let note { CollectionExportView(notes:[note],title:note.title,portable:true) }
+            case .video:
+                if let url = writer.videoURL, note != nil { VideoPlayerSheet(url:url) }
             case .pickNote: pickNote
             case .details: details
             case .insert: insertMenu
@@ -161,6 +183,8 @@ struct NoteEditorView<LibraryActions: View>: View {
                 DeviceScanner { value in complete(value.map { $0.map { [$0] } ?? [] }) }
             case .drawing:
                 DrawingCapture { value in complete(value.map { $0.map { [$0] } ?? [] }) }
+            case .saveAttachment:
+                if let url = writer.exported, note != nil { AttachmentFilePicker(url:url) }
             case .share:
                 if let url = writer.exported, note != nil { IntegrationShareSheet(items:[url]) }
             }
@@ -183,6 +207,8 @@ struct NoteEditorView<LibraryActions: View>: View {
             .accessibilityHint("Searches within this note.")
         Button { writer.showDetails() } label: { Label("Note information",systemImage:"info.circle") }
         Menu {
+            libraryActions(note)
+            Divider()
             Button("Copy App Link", systemImage: "link") { routes.copy(.note, id: note.id, from: store) }
             if note.markupLanguage == 1 && !note.readOnly && !note.isConflict && note.deletedAt == 0 {
                 Button("Edit Markdown source") { writer.openAfterFlush(.markdown) }
@@ -190,15 +216,21 @@ struct NoteEditorView<LibraryActions: View>: View {
             Button("Focus mode",systemImage:"arrow.up.left.and.arrow.down.right") { focus = true; finding = false }
                 .keyboardShortcut("f", modifiers: [.command, .shift])
             Menu("Export",systemImage:"square.and.arrow.up") {
+                if note.editorReadOnlyInfo == nil && !note.locked {
+                    Button("Publish to web…",systemImage:"globe") { confirmPublication = true }
+                    Divider()
+                }
                 Button("Markdown only") { writer.export(.markdown) }
                 Button("Markdown with files and folders (ZIP)") { writer.openAfterFlush(.portableMarkdown) }
                 Button("HTML") { writer.export(.html) }
                 Button("Plain text") { writer.export(.text) }
                 Button("PDF") { writer.export(.pdf) }
             }
-            Divider()
-            libraryActions(note)
         } label: { Label("Note actions", systemImage: "ellipsis") }
+        .confirmationDialog("Anyone with the public link can read the note, its attachments and future changes.",isPresented:$confirmPublication,titleVisibility:.visible) {
+            Button("Publish and copy public link") { writer.publishCurrent(true,id:note.id) }
+            Button("Revoke public links",role:.destructive) { writer.publishCurrent(false,id:note.id) }
+        }
         .accessibilityIdentifier("library.noteActions")
         .accessibilityFocused($editorMenuFocused)
         .accessibilityHint("Opens link, focus, export and organization options.")

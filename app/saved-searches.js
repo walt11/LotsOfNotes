@@ -1,4 +1,4 @@
-// Search shortcuts sync with the private organization catalog. Sort settings stay device-local.
+// Search shortcuts sync with the private organization catalog. Sort overrides use stable notebook and tag IDs on the wire.
 (() => {
   'use strict';
   const clean = value => typeof value === 'string' ? value.trim() : '';
@@ -9,7 +9,7 @@
   const scan = value => fold(value).normalize('NFD').replace(/\p{M}+/gu, '');
   const filters = Object.freeze({
     'is:task': 'Open tasks', 'has:attachment': 'Attachments', 'is:pinned':'Pinned', 'is:starred':'Quick Access',
-    'is:pending': 'Pending sync', 'is:conflict': 'Conflicts'
+    'is:uncategorized':'Inbox only', 'is:today':'Today', 'is:untagged':'Untagged', 'is:published':'Published', 'is:pending': 'Pending sync', 'is:conflict': 'Conflicts'
   });
   function parse(query) {
     const words = [], keys = new Set();
@@ -52,6 +52,10 @@
         offset += c.length;
       }
     }
+    // Include the start of the word without losing hits in long, unbroken text.
+    const prefix = body.slice(0, offset);
+    const partial = prefix.match(/\S+$/u)?.[0];
+    if (partial && partial.length <= 18) offset -= partial.length;
     return (offset ? '…' : '') + body.slice(offset, offset + 260);
   }
   // iOS stores the same optional scope string. Older shortcuts search the whole space.
@@ -136,7 +140,7 @@
     return (a,b) => {
       const pin = Number(pinned.has(b.id)) - Number(pinned.has(a.id));
       if (pin) return pin;
-      const difference = value.field === 'title' ? (a.title || 'Untitled').localeCompare(b.title || 'Untitled')
+      const difference = value.field === 'title' ? (a.title || 'Untitled').localeCompare(b.title || 'Untitled', undefined, {numeric:true})
         : value.field === 'created' ? a.createdAt - b.createdAt : a.updatedAt - b.updatedAt;
       return sign * difference || a.id.localeCompare(b.id);
     };

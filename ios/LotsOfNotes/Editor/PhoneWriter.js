@@ -16,6 +16,7 @@
         pendingWrites.clear();
         lastObserved = lastSaved = saveFailure = null;
         saveStatus.textContent = '';
+        retrySave.hidden = true;
     }
     function changed(snapshot) {
         lastObserved = snapshot;
@@ -26,10 +27,12 @@
             lastSaved=snapshot;
             saveFailure=null;
             saveStatus.textContent='';
+            retrySave.hidden = true;
         }, error=>{
             if (!latest()) return;
             saveFailure=error;
             saveStatus.textContent=error.message||String(error);
+            retrySave.hidden = false;
         });
         pendingWrites.add(write);
         write.finally(()=>pendingWrites.delete(write));
@@ -48,8 +51,19 @@
     }
     window.notesAPI = {
         formulaMarkup:(tex,block)=>window.LotsFormula.markup(window.katex,tex,block),
+        saveAttachmentLabel:'Save to Files…',
+        saveAttachment:(id,note)=>send('saveAttachment',{id,note}),
         attachmentInfo:(id,note)=>send('metadata',{id,note}),
-        previewAttachment:(id,note,page,side)=>send('preview',{id,note,page,side}),
+        async previewAttachment(id,note,page,side) {
+            const source = generation;
+            const result = await send('preview',{id,note,page,side});
+            const size = result?.xpsSize;
+            if (!size) return result;
+            return {...result,xps:{size,async read(offset,length) {
+                if (source !== generation || note !== noteID) throw Error('Note changed');
+                return send('xpsRange',{id,note,size,offset,length});
+            }}};
+        },
         downloadAttachment:(id,note)=>send('download',{id,note})
     };
     function markdown(body) {return renderer.parse(body);}
@@ -60,6 +74,12 @@
         onChange:changed,
         onAttach:()=>tell('attach'),
         onProtectSource:()=>send('protectSource'),
+        playVideo:url=>tell('video',{url}),
+        suggest:prefix=>send('suggest',{prefix}),
+        preference:(key,value)=>tell('preference',{key,value}),
+        addTag:title=>send('addTag',{title}),
+        newLinkedNote:title=>send('newLinkedNote',{title}),
+        copyHeading:link=>tell('copyHeading',{link}),
         pickNote:()=>send('pickNote'),
         onOpenReference:(id,anchor='')=>tell('reference',{id,anchor}),
         onOpenResource:id=>tell('openResource',{id}),
@@ -70,12 +90,25 @@
     const saveStatus=document.createElement('span');
     saveStatus.className='lon-status lon-save-status';
     saveStatus.setAttribute('role','alert');
-    host.querySelector('.lon-foot').append(saveStatus);
+    const retrySave=document.createElement('button');
+    retrySave.className='lon-retry-save';
+    retrySave.textContent='Retry save';
+    retrySave.hidden=true;
+    retrySave.onclick=()=>{
+        if (pendingWrites.size || !saveFailure || !lastObserved) return;
+        retrySave.hidden=true;
+        changed(lastObserved);
+    };
+    host.querySelector('.lon-foot').append(saveStatus,retrySave);
     host.addEventListener('click',event=>{
         if (event.target.closest('[data-lon-attachment-ui]')) return;
         const target=event.target.closest('[data-lon-href]');
-        if (!target || !host.contains(target) || event.metaKey || event.ctrlKey) return;
+        if (!target || !article.contains(target) || event.metaKey || event.ctrlKey) return;
         const href=target.dataset.lonHref;
+        // The shared editor presents actions for editable web and email links.
+        if (target.isContentEditable && /^(?:https?:\/\/|mailto:)/i.test(href) && !target.querySelector('[data-lon-image]')) return;
+        // The shared editor validates the provider and sends a dedicated playback action.
+        if (target.textContent.startsWith('▶ ') && /^https:\/\/(?:www\.)?(?:youtube\.com|youtu\.be|vimeo\.com)\//i.test(href)) return;
         event.preventDefault();event.stopImmediatePropagation();
         if (/^:\/[a-f\d]{32}(?:#[\w.-]+)?$/i.test(href)) {
             const [id,anchor='']=href.slice(2).split('#');tell('reference',{id,anchor});
@@ -176,12 +209,20 @@
     }
     host.addEventListener('touchstart', event => {
         toolTouch = null;
-        if (event.touches.length !== 1 || !article.contains(document.activeElement)) return;
-        const button = touchedTool(event);
-        if (!button) return;
+        if (event.touches.length !== 1) return;
+        // A tap on any part of an attachment can focus its editable parent.
+        // Consume completed taps even on blank space. Only replay controls,
+        // leaving scrolling and the drag handle's pointer events alone.
+        const checkbox = event.target.closest('.lon-rich input[type=checkbox]:enabled');
+        const inline = checkbox || event.target.closest('[data-lon-attachment-ui]');
+        if (!inline && !article.contains(document.activeElement)) return;
+        const button = inline ? checkbox || event.target.closest(
+            'button:enabled:not(.lon-file-grip),[role="button"].lon-file-view'
+        ) : touchedTool(event);
+        if (!inline && !button) return;
         const {clientX:x,clientY:y} = event.touches[0];
         toolTouch = {button,x,y,generation};
-        if (button.closest('[data-lon-table-tools]')) event.preventDefault();
+        if (button?.closest('[data-lon-table-tools]')) event.preventDefault();
     }, {passive:false});
     host.addEventListener('touchmove', event => {
         if (!toolTouch) return;
@@ -195,7 +236,7 @@
         if (!tap || event.touches.length || !event.cancelable) return;
         event.preventDefault();
         const {clientX:x,clientY:y} = event.changedTouches[0];
-        if (tap.generation===generation && Math.hypot(x-tap.x,y-tap.y)<=10 &&
+        if (tap.button && tap.generation===generation && Math.hypot(x-tap.x,y-tap.y)<=10 &&
             tap.button.contains(document.elementFromPoint(x,y))) tap.button.click();
     }, {passive:false});
     // A change between iPad split view and a stack can remount the editor.
@@ -277,6 +318,10 @@
             if (lastSaved!==lastObserved) throw Error("Pending local edits");
         },
         preferences(values) {
+            const root=document.getElementById('lots-app');
+            root.dataset.night=String(!!values.isDark);
+            root.dataset.skin=values.skin || 'classic';
+            root.dataset.typeface=(values.font || 'System').toLowerCase();
             const style=document.documentElement.style;
             style.setProperty('--writing-size',Math.max(12,Math.min(72,Number(values.size)||16))+'px');
             if (/^#[0-9a-f]{6}$/i.test(values.accent)) {

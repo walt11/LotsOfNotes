@@ -97,8 +97,14 @@ async function runWorkspaceRegression(phase) {
     assert(innerWidth >= 1650, 'Workspace test requires a wide desktop viewport');
     await wait(() => $('#lots-app')?.dataset.ready === 'true', 'Workspace did not start');
     assert(!visible($('#react-root')), 'Stock screen was exposed');
+    const searchGap = $('.ln-titlebar .ln-search').getBoundingClientRect().left -
+        $('.ln-titlebar .ln-history').getBoundingClientRect().right;
+    assert(searchGap >= 0 && searchGap <= 12, 'Search moved away from navigation');
     if (phase === 2) {
+        assert($('#lots-app').dataset.tree==='premium','Tree preference lost on relaunch');
         await wait(() => $('.ln-bookrow .ln-cover-art'), 'Transparent photo was lost on relaunch');
+        const restoredBranch = $('.ln-bookrow .disclose[aria-label="Toggle subnotebooks in Hikes"]');
+        assert(restoredBranch?.getAttribute('aria-expanded')==='false','Mixed notebook expansion lost on relaunch');
         await openNote(source);
         assert(!visible($('.lon-tools')), 'Formatting toolbar preference was lost across relaunch');
         const restored = await width(600);
@@ -112,6 +118,23 @@ async function runWorkspaceRegression(phase) {
         assert(focus > reset + 100, 'Focus did not expand the writing space after reset');
         record('Relaunch restored ' + restored + 'px of writable content; reset restored full width (' + reset +
                'px, ' + focus + 'px in focus mode).');
+        await action('compose-options');
+        await action('new-checklist');
+        await wait(()=>$('.lon-rich input[type=checkbox]'),'Checklist did not open');
+        record('Created a checklist from the secondary compose menu.');
+        await action('focus');
+        const weekends = '.ln-bookrow .disclose[aria-label="Toggle subnotebooks in Weekends"]';
+        const parentId = $(weekends).dataset.section;
+        await click(weekends);
+        await action('new-book');
+        $('#ln-name').value = 'New trips';
+        $('#ln-parent').value = parentId;
+        $('#ln-name').form.requestSubmit();
+        await wait(() => all('.ln-bookrow [data-book-id]').some(row => row.textContent.includes('New trips')),
+                   'New notebook hidden under folded parent');
+        assert($('.ln-bookrow .disclose[aria-label="Toggle subnotebooks in Hikes"]')?.getAttribute('aria-expanded') === 'false',
+               'Creating a notebook expanded its sibling');
+        record('Creating a notebook reveals its path while siblings remain folded.');
         return results;
     }
 
@@ -125,6 +148,18 @@ async function runWorkspaceRegression(phase) {
     await api.createNote(book, linked, '<p>See <a href=":/' + base + '">North trail</a>.</p>', 2);
     window.dispatchEvent(new Event('focus'));
     await openNote(source);
+    await click('.ln-bookrow [data-book-id="' + book + '"]');
+    await action('sort'); await action('sort-title');
+    await wait(()=>all('.ln-row')[0]?.querySelector('strong')?.textContent===linked,'Notebook title sort');
+    await click('.ln-row[data-note-id="' + base + '"]');
+    await action('note-menu'); await action('organize-note'); await action('rank-up');
+    await wait(()=>all('.ln-row')[0]?.querySelector('strong')?.textContent===source,'Manual note move');
+    await action('sort'); await action('sort-title');
+    await wait(()=>all('.ln-row')[0]?.querySelector('strong')?.textContent===linked,'Override manual order');
+    await action('sort'); await action('sort-inherit');
+    await wait(()=>all('.ln-row')[0]?.querySelector('strong')?.textContent===source,'Restore manual order');
+    record('Moved a note, overrode the order with title sort and restored the arrangement.');
+    await action('all'); await openNote(source);
     const normal = Math.round($('.lon-rich').getBoundingClientRect().width);
     assert(normal > 900, 'Wide test viewport unexpectedly capped at ' + normal);
     await action('focus');
@@ -163,6 +198,9 @@ async function runWorkspaceRegression(phase) {
         getComputedStyle(el).backgroundColor === 'rgb(210, 237, 179)'), 'Highlight color was not applied');
     selectWords('Keep the map nearby.');
     const style = $('.lon-style');
+    const pickerCSS = getComputedStyle(style);
+    assert(pickerCSS.textAlignLast === 'center' && pickerCSS.appearance === 'none' &&
+      pickerCSS.paddingLeft === pickerCSS.paddingRight, 'Off-center paragraph style');
     assert([...style.options].some(o => o.value === 'h6'), 'Heading 6 missing from toolbar');
     style.dispatchEvent(new PointerEvent('pointerdown', {bubbles:true}));
     style.value = 'h6';
@@ -306,6 +344,15 @@ async function runWorkspaceRegression(phase) {
     to.dispatchEvent(new DragEvent('drop', {bubbles:true, cancelable:true, dataTransfer:transfer}));
     await wait(async () => (await api.snapshot()).notes.find(n => n.title === linked)?.notebookId === dest,
         'Dragging the note did not change its primary notebook');
+    await click('.ln-toast button');
+    const atHome = async () => (await api.snapshot()).notes.find(n=>n.title===linked)?.notebookId === book;
+    await wait(atHome,'Undo drag did not restore the home notebook');
+    await openNote(linked);
+    await action('note-menu'); await action('move');
+    $('#ln-to').value = dest;
+    $('#ln-to').closest('form').requestSubmit();
+    await wait(async () => (await api.snapshot()).notes.find(n => n.title === linked)?.notebookId === dest,
+        'Move from the note menu failed');
     await click('.ln-bookrow [data-book-id="' + dest + '"]');
     await action('book-actions'); await action('organize-book'); await action('book-color');
     const designs = all('.ln-cover-grid .ln-cover-design');
@@ -344,6 +391,132 @@ async function runWorkspaceRegression(phase) {
     await openNote(source);
     await tool('toolbar');
     assert(!visible(formatting), 'Toolbar did not remain collapsed for relaunch');
+    const child = await api.createNotebook('Hikes',dest);
+    const leaf = await api.createNotebook('Spring',child);
+    window.dispatchEvent(new Event('focus'));
+    const leafSelector = '.ln-bookrow [data-book-id="'+leaf+'"]';
+    const rootFold = '.ln-bookrow [data-section="'+dest+'"]';
+    const childFold = '.ln-bookrow [data-section="'+child+'"]';
+    await wait(()=>$(rootFold),'Missing refreshed notebook branch');
+    assert(!$(childFold) && !$(leafSelector),'Synced descendants expanded automatically');
+    await click(rootFold);
+    assert($(childFold) && !$(leafSelector),'Opening a notebook expanded grandchildren');
+    await click(childFold);
+    await wait(()=>$(leafSelector),'Missing nested sidebar entry');
+    await click(row.trim());
+    const nested = id => '.ln-results .ln-subbook[data-book-id="'+id+'"]';
+    assert($(nested(child)+' .ln-cover') && !$(nested(leaf)) && $('.ln-results .ln-row'), 'Expected direct children alongside notes');
+    assert($('.ln-subbooks') && $(nested(child)+' small') && !$('.ln-subhead') &&
+      !all('.ln-results h2').some(h=>['Subnotebooks','Notes'].includes(h.textContent)), 'Unexpected grouping headers');
+    await action('book-actions'); await action('toggle-subnotebooks');
+    assert(!$(nested(child)) && $('.ln-results .ln-row'), 'Collapse should leave notes visible');
+    await action('book-actions'); await action('toggle-subnotebooks');
+    globalSearch.value='No matches'; globalSearch.dispatchEvent(new Event('input',{bubbles:true}));
+    await wait(()=>!$('.ln-subbooks'),'Nested notebooks leaked into search');
+    globalSearch.value=''; globalSearch.dispatchEvent(new Event('input',{bubbles:true}));
+    assert($('.ln-parent-book').hidden,'Root notebook has a parent arrow');
+    await click(nested(child));
+    assert($('.ln-parent-book').title==='Back to Weekends','Missing parent name');
+    assert($(nested(leaf)) && !$('.ln-results .ln-row'), 'Missing child in notebook without notes');
+    await click(nested(leaf));
+    assert(!$('.ln-subbooks') && $('.ln-list-title').textContent.includes('Spring'),'Leaf notebook did not open');
+    await action('history-back');
+    assert($(nested(leaf)) && !$('.ln-empty').textContent.includes('This notebook is empty'), 'Back did not restore the parent');
+    await action('history-forward');
+    assert(!$('.ln-subbooks') && $('.ln-list-title').textContent.includes('Spring'), 'Forward did not restore the leaf');
+    assert($('.ln-parent-book').title==='Back to Hikes','Incorrect parent at depth two');
+    await action('parent-book');
+    assert($(nested(leaf)) && $('.ln-list-title').textContent==='Hikes','Parent arrow did not restore Hikes');
+    await action('parent-book');
+    assert($(nested(child)) && $('.ln-parent-book').hidden,'Parent arrow did not restore root');
+    await click(leafSelector);
+    await action('parent-book');
+    assert($(nested(leaf)), 'Parent arrow followed unrelated history');
+    await click(nested(leaf));
+    await action('book-path');
+    await action('ancestor-'+child);
+    assert($(nested(leaf)), 'Path menu did not restore ancestor');
+    globalSearch.value = 'Workspace regression'; globalSearch.dispatchEvent(new Event('input', {bubbles:true}));
+    await click('.ln-empty [data-action="search-all"]');
+    assert(globalSearch.value === 'Workspace regression' && $('.ln-row mark'), 'Wider search lost text or highlight');
+    await action('clear-search');
+    await click(nested(leaf));
+    const compactBefore = $('#lots-app').classList.contains('compact-list');
+    await action('toggle-density');
+    assert(compactBefore !== $('#lots-app').classList.contains('compact-list'),'List density unchanged');
+    await action('toggle-density');
+    record('Verified direct subnotebooks, parent arrows, collapse, search, back and forward through an empty parent.');
+    await action('settings');
+    await click('.ln-settings-panel [data-page="appearance"]');
+    const treePicker=$('#ln-tree');
+    for (const [style,marker] of [['minimal','.ln-guide'],['explorer','.ln-guide'],['native','.ln-tree-folder'],
+                                   ['color','.ln-tree-badge'],['classic','.ln-i-book'],['premium','.ln-cover']]) {
+        treePicker.value=style;
+        treePicker.dispatchEvent(new Event('input',{bubbles:true}));
+        const item=$(leafSelector).closest('.ln-bookrow');
+        assert(item.querySelector(marker) && item.querySelector('.selected'), 'Tree style or selection missing '+style);
+        if (style !== 'classic') {
+            const header = $('.ln-group .ln-nav[data-action=shelf]');
+            for (const action of ['all','quick','tasks']) {
+                const link = $('.ln-side-scroll .ln-nav[data-action="'+action+'"]');
+                assert(link && link.offsetHeight === item.offsetHeight, 'Sidebar row height mismatch '+style+' '+action);
+                const reference = action === 'tasks' ? item.querySelector('.ln-nav') : header;
+                assert(getComputedStyle(link).fontSize === getComputedStyle(reference).fontSize,
+                    'Sidebar text size mismatch '+style+' '+action);
+            }
+        }
+        for (const surface of [$('.ln-sidebar .ln-space'), $('.ln-side-scroll'), $(row).closest('.ln-bookrow')]) {
+            const css = getComputedStyle(surface);
+            assert(css.backgroundColor === 'rgba(0, 0, 0, 0)' && css.backgroundImage === 'none',
+                'Unexpected sidebar background on '+surface.className+' for '+style);
+        }
+        assert(getComputedStyle(item).backgroundColor !== 'rgba(0, 0, 0, 0)', 'Missing selection fill '+style);
+        if(style==='explorer') assert($('.ln-tree-path')?.textContent.includes('Hikes / Spring'),'Missing path');
+        if(style==='color') assert(item.dataset.family===$(row).closest('.ln-bookrow').dataset.family,'Family tint mismatch');
+    }
+    await click('.ln-settings-panel [data-page="writing"]');
+    await click('.ln-settings-panel [data-close]');
+    const fold='.ln-bookrow [data-section="'+child+'"]';
+    await click(fold);
+    assert(!$(leafSelector),'Collapse did not hide the child');
+    await click(fold);
+    assert($(leafSelector),'Expand did not restore the child');
+    for (const key of ['sidebar-organizer','batch-tags']) {
+        assert(!$('.ln-sidebar [data-action="'+key+'"]'), key+' should be in Library actions only');
+    }
+    await action('library-menu');
+    await action('sidebar-organizer');
+    const findBook=()=>all('.ln-arrange > div').find(line=>line.firstChild.textContent.endsWith('Spring'));
+    assert(findBook(), 'Organizer did not include the empty notebook');
+    const searchBox=$('.ln-dialog input[type=search]');
+    searchBox.value='Spring'; searchBox.dispatchEvent(new Event('input'));
+    assert(all('.ln-arrange > div').length===1,'Organizer search');
+    findBook().lastChild.click();
+    await wait(()=>!$(leafSelector) && findBook()?.lastChild.textContent==='Show','Hide notebook');
+    findBook().lastChild.click();
+    await wait(()=>$(leafSelector) && findBook()?.lastChild.textContent==='Hide','Show notebook');
+    searchBox.value='';searchBox.dispatchEvent(new Event('input'));
+    const rootBook=()=>all('.ln-arrange > div').find(line=>line.firstChild.textContent==='Weekends');
+    const before=all('.ln-bookrow [data-book-id]').map(node=>node.dataset.bookId).indexOf(dest);
+    const up=rootBook().children[1];
+    (up.disabled ? rootBook().children[2] : up).click();
+    await wait(()=>all('.ln-bookrow [data-book-id]').map(node=>node.dataset.bookId).indexOf(dest)!==before,'Reorder sibling notebook');
+    await click('.ln-dialog button[type=submit]');
+    await click(rootFold);
+    await click(rootFold);
+    assert($(childFold)?.getAttribute('aria-expanded')==='false' && !$(leafSelector),'Grandchildren reopened with their parent');
+    const secondSpace = await api.organization.createSpace('Tree test');
+    window.dispatchEvent(new Event('focus'));
+    await sleep(300);
+    await action('spaces');
+    await click('[data-space-id="'+secondSpace+'"]');
+    await wait(()=>!$(rootFold) && $('[data-space-label]').textContent==='Tree test','Space change failed');
+    await action('spaces');
+    await click('[data-space-id="personal"]');
+    await wait(()=>$(childFold)?.getAttribute('aria-expanded')==='false','Space change lost mixed expansion');
+    assert(!$(leafSelector),'Space change reopened a nested branch');
+    record('Verified organizer path search, empty notebooks, hide, restore and manual sorting.');
+    record('Verified five notebook trees, nested selection, shared family color, path and collapse.');
     record('Created and applied a tag, filtered the sidebar to the tagged note and opened both notes from their notebook.');
     return results;
 }

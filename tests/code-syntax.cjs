@@ -4,6 +4,9 @@ require('../app/code-syntax.js');
 const syntax = window.LotsCodeSyntax;
 
 for (const [snippet, expected] of [
+  ['git status', 'bash'],
+  ['docker compose up -d', 'bash'],
+  ['npm install express', 'bash'],
   ['let count = 2;\nreturn count;', 'javascript'],
   ['def hello(name):\n    print(name)', 'python'],
   ['import Foundation\nfunc hello() { print("Hello") }', 'swift'],

@@ -247,6 +247,12 @@ async function verifyEditor(api, core) {
     await api.saveNote(id, { title: 'Edited' }, note.updatedAt);
     await assert.rejects(() => api.saveNote(id, { body: 'stale' }, note.updatedAt - 1),
         error => error.code === 'NOTE_CHANGED');
+    const managed=await api.changeTag(id,{title:'Batch sample'},true);
+    await assert.rejects(api.manageTag(managed.id,managed.title,'new label',[]));
+    await api.manageTag(managed.id,managed.title,'new label',[id]);
+    assert.equal((await core.Tag.load(managed.id)).title,'new label');
+    await api.manageTag(managed.id,'new label',null,[id]);
+    assert.ok(!(await core.NoteTag.all()).some(j=>j.tag_id===managed.id));
     const article = await api.changeTag(id, {title: 'Reference'}, true);
     await api.changeTag(id, {id: article.id}, true);
     const textTag = await api.changeTag(id, {title: 'Garden'}, true);
@@ -497,6 +503,10 @@ async function verifyMarkdown(api,core) {
         bridge.showSaveDialog=async opts=>{assert.equal(opts.defaultPath,'Draft.md');return output;};
         assert.equal(await window.LotsExport.open(rows[0],'md'),true);
         assert.equal(fs.readFileSync(output,'utf8'),source);
+        bridge.showSaveDialog=async()=>path.join(directory,'combined.md');
+        assert.equal(await window.LotsExport.combined(rows),true);
+        assert.equal(fs.readFileSync(path.join(directory,'combined.md'),'utf8'),'# Draft\n\n'+source+'\n\n# Draft\n\nSecond note');
+        bridge.showSaveDialog=async()=>output;
         bridge.showOpenDialog=async()=>[directory];
         const dest=path.join(directory,await window.LotsExport.collection(rows,'Team/Inbox'));
         assert.equal(fs.readFileSync(path.join(dest,'Draft.md'),'utf8'),source);
@@ -613,7 +623,13 @@ async function main() {
     const db = await localClient(core);
     const {id:note, edited} = await verifyEditor(window.notesAPI, core);
     await verifyMarkdown(window.notesAPI,core);
-    await require('./portable.cjs')(core,window.notesAPI);
+    await require('./portable.cjs')(core,window.notesAPI,async (shareId,run)=>{
+        const previous=settings;
+        settings={...settings,'sync.target':9,'sync.userId':'d'.repeat(32)};
+        state.shareService.shareInvitations.push({share:{id:shareId,user:{id:'owner'}},status:1,can_write:0});
+        try { return await run(); }
+        finally { state.shareService.shareInvitations.pop(); settings=previous; }
+    });
     await require('./history.cjs').verifyHistory(core, window.notesAPI);
     await verifyMarkdownUndo(window.notesAPI, core);
     await require('./templates.cjs').verifyTemplates(core, window.notesAPI);

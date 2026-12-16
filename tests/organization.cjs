@@ -2,6 +2,7 @@
 'use strict';
 const assert = require('node:assert/strict');
 const fixture = {};
+const photo = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
 const view = async api => window.LotsOrganization.index(await api.snapshot());
 async function verifyOrganization(core, api) {
   const {organization: data} = api;
@@ -60,6 +61,7 @@ async function verifyOrganization(core, api) {
   try {
     await assert.rejects(() => data.setMembership(noteId, third, true), /unavailable/);
     await assert.rejects(() => data.assignNotebook(parent, off), /unavailable/);
+    await assert.rejects(() => data.cover(child,photo), /unavailable/);
     window.LotsPrivacy = {canAccessFolder: () => true, canAccessNote: id => id !== noteId};
     await assert.rejects(() => data.setMembership(noteId, third, true), /unavailable/);
     window.LotsPrivacy.status = () => ({appLocked: true});
@@ -73,7 +75,19 @@ async function verifyOrganization(core, api) {
   assert.equal((await view(api)).spaces.find(s => s.id === work).title, 'Work space');
   await data.renameSpace(work, 'Studio');
   await assert.rejects(() => data.renameSpace('personal', 'Changed'), /default/);
-  Object.assign(fixture, {parent, child, secondary, third, noteId, work, off});
+  const next = await api.createNote(child,'Order test','<p>Second</p>');
+  await data.cover(child,'book-grid',true);
+  await data.cover(child,photo);
+  await data.cover(child,'folder-sage',true);
+  await data.cover(secondary,'book-field');
+  assert.throws(()=>data.cover(parent,'data:text/html;base64,AAAA'), /Invalid/);
+  await data.sort('default','title:asc');
+  await data.sort('book:'+child,'created:asc');
+  await data.arrange(child,[next,noteId],undefined);
+  await assert.rejects(()=>data.arrange(child,[noteId,next],undefined), /changed/);
+  assert.equal((await view(api)).entries.get('sort.book:'+child).d,1);
+  await data.sort('book:'+child,'updated:desc');
+  Object.assign(fixture, {parent, child, secondary, third, noteId, next, work, off});
 }
 async function verifyOfflineOrganization(api) {
   await api.organization.assignNotebook(fixture.third, fixture.off);
@@ -82,6 +96,13 @@ async function verifySyncedOrganization(core, api) {
   const index = await view(api);
   assert.deepEqual(index.spaces.filter(s => s.id === fixture.work), [{id: fixture.work, title: 'Studio'}]);
   assert.equal(index.spaceId(fixture.child), fixture.work);
+  assert.equal(index.entries.get('cover.'+fixture.child).v,photo);
+  assert.equal(index.entries.get('cover.'+fixture.secondary).v,'book-field');
+  assert.equal(index.entries.get('sort.default').v,'title:asc');
+  assert.equal(index.entries.get('sort.book:'+fixture.child).v,'updated:desc');
+  assert.equal(index.entries.get('order.'+fixture.child).v,[fixture.next,fixture.noteId].join(','));
+  await api.organization.sort('book:'+fixture.child,undefined);
+  await api.organization.cover(fixture.child,'folder-ice');
   const original = await core.Note.load(fixture.noteId);
   assert.equal(original.parent_id, fixture.child);
   assert.deepEqual(
@@ -98,7 +119,11 @@ async function verifyReturnedOrganization(api) {
   assert.equal(index.spaceId(fixture.third), fixture.off);
   assert.equal(index.spaces.find(s => s.id === fixture.work).title, 'Design studio');
   assert.deepEqual(index.notebookIds(snapshot.notes.find(n => n.id === fixture.noteId)), [fixture.child]);
-  assert.equal(snapshot.notebooks.filter(b => b.organization?.catalog).length, 2);
+  assert.equal(index.entries.get('cover.'+fixture.child).v,'folder-ice');
+  assert.equal(index.entries.get('sort.book:'+fixture.child).d,1);
+  assert.equal(index.entries.get('order.'+fixture.child).v,[fixture.next,fixture.noteId].join(','));
+  assert.equal(snapshot.notebooks.filter(b => b.organization?.catalog).length, 5);
+  console.log('PASS: Two-profile cover, thumbnail, manual rank and sort reset round trip.');
   for (const catalog of snapshot.notebooks.filter(b => b.organization?.catalog)) {
     assert.ok(
         !index.notebooks.includes(catalog), 'Each private metadata notebook stays out of the listing.');

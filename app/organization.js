@@ -25,6 +25,7 @@
       title: f.title,
       parentId: f.parent_id || '',
       shareId: f.share_id || '',
+      shared: Boolean(f.share_id) || Number(f.is_shared) === 1,
       organization: fields(f)
     };
   }
@@ -162,7 +163,7 @@
   function backend({ready, getCore, readOnly, canEdit, canAccessFolder}) {
     let pending = Promise.resolve(), privacyVersion = 0;
     window.addEventListener('lots-privacy-change', () => { privacyVersion++; });
-    function write(operation) {
+    function write(operation, partition = '') {
       const version = privacyVersion;
       function checkAccess() {
         if (window.LotsPrivacy?.status?.().appLocked)
@@ -190,27 +191,31 @@
         // edit the same relation without ever replacing one another's item.
         const client = core.Setting.value('clientId');
         if (!itemId.test(client)) throw new Error('The local sync identity is unavailable.');
-        const owned = catalogs.filter(b => b.organization.client?.v === client);
+        const owner = client + partition;
+        const owned = catalogs.filter(b => b.organization.client?.v === owner);
         const writableCatalog = owned.filter(b => !readOnly(core.Folder, rawById.get(b.id)))
                                     .sort((a, b) => a.id.localeCompare(b.id))[0];
-        async function set(key, value) {
+        async function set(key, value, {seed = false, reset} = {}) {
           checkAccess();
           const previous = entries.get(key);
-          if (value === undefined ? !previous || previous.d :
-                                    previous && !previous.d && previous.v === value)
+          if (seed && previous) return;
+          if (!reset && (value === undefined ? !previous || previous.d :
+                                    previous && !previous.d && previous.v === value))
             return;
           if (records.some(b => isCatalog(b) && !access(b.id)) && !writableCatalog) {
             throw new Error('Unlock the organization notebook before making changes.');
           }
           if (owned.length && !writableCatalog) throw new Error('The organization notebook is read-only.');
           const now = Date.now();
-          const entry = {v: value === undefined ? 0 : value, t: Math.max(now, (previous?.t || 0) + 1)};
+          const entry = {v: value === undefined ? 0 : value, t: seed ? 1 : Math.max(now, (previous?.t || 0) + 1)};
           if (value === undefined) entry.d = 1;
+          const changes = {[key]: entry};
+          if (reset) changes[reset] = {v:0, d:1, t:Math.max(now,(entries.get(reset)?.t || 0)+1)};
           if (!writableCatalog) {
-            const marker = {catalog: {v: 1, t: now}, client: {v: client, t: now}, [key]: entry};
+            const marker = {catalog: {v: 1, t: now}, client: {v: owner, t: now}, ...changes};
             await core.Folder.save(
                 {
-                  title: 'Lots of Notes Organization · ' + client.slice(0, 8),
+                  title: 'Lots of Notes Organization · ' + client.slice(0, 8) + (partition ? ' · ' + partition.slice(-12) : ''),
                   parent_id: '',
                   user_data: JSON.stringify({[namespace]: marker})
                 },
@@ -227,10 +232,11 @@
           }
           const data = JSON.parse(current.user_data);
           const live = data[namespace][key];
-          if (live && (!previous || live.t > previous.t)) {
+          if ((live && (!previous || live.t > previous.t)) ||
+              (reset && data[namespace][reset]?.t > (entries.get(reset)?.t ?? -1))) {
             throw new Error('This setting changed on another device. Reopen it to use the latest version.');
           }
-          data[namespace][key] = entry;
+          Object.assign(data[namespace], changes);
           await core.Folder.save(
               {
                 id: current.id,
@@ -264,8 +270,39 @@
       if (!listing.spaces.some(s => s.id === id)) throw new Error('This space is unavailable.');
     }
     return Object.freeze({
+      cover(id, value, seed = false) {
+        if (!itemId.test(id) || typeof value !== 'string' || value.length > 2000000 ||
+            !/^(?:[a-z-]{1,40}|data:image\/(?:png|jpeg);base64,[A-Za-z0-9+/]+={0,2})$/.test(value))
+          throw Error('Invalid notebook cover.');
+        return write(({getBook,set}) => {
+          getBook(id);
+          return set('cover.'+id,value,{seed});
+        }, '.cover.'+id);
+      },
+      sort(scope, value, seed = false) {
+        if (!/^(default|book:[a-f0-9]{32}|tag:(personal|[a-f0-9]{32}):[a-f0-9]{32})$/.test(scope) ||
+            (value !== undefined && !/^(updated|created|title):(asc|desc)$/.test(value))) throw Error('Invalid sort.');
+        return write(({getBook,set}) => {
+          if (scope.startsWith('book:')) getBook(scope.slice(5));
+          return set('sort.'+scope,value,{seed});
+        });
+      },
+      arrange(id, ids, previous) {
+        return write(({listing,getBook,core,set}) => {
+          const folder = getBook(id);
+          if (readOnly(core.Folder,folder) || ids.some(key=>!itemId.test(key)) || new Set(ids).size !== ids.length ||
+              listing.entries.get('order.'+id)?.t !== previous)
+            throw Error('The notebook changed. Refresh and try again.');
+          const available = new Set(ids);
+          const old = listing.entries.get('order.'+id);
+          const raw = !old?.d && typeof old?.v === 'string' ? old.v.split(',') : [];
+          let next = 0;
+          const merged = [...new Set(raw.filter(x=>itemId.test(x)))].map(x=>available.has(x)?ids[next++]:x);
+          return set('order.'+id,merged.concat(ids.slice(next)).join(','),{reset:'sort.book:'+id});
+        });
+      },
       preference(key,value) {
-        if (!/^(?:pin|star|search|order)\.[a-z0-9-]{1,64}$/i.test(key)) throw Error('Invalid preference');
+        if (!/^(?:pin|star|search|order|tree|labels|muted|published)\.[a-z0-9-]{1,64}$/i.test(key)) throw Error('Invalid preference');
         return write(({set})=>set(key,value));
       },
       createSpace(text) {

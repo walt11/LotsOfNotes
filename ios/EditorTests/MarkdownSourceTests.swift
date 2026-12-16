@@ -6,6 +6,147 @@ import XCTest
 
 @MainActor
 final class MarkdownSourceTests: XCTestCase {
+    func testWidgetRecovery() throws {
+        let snapshot = WidgetNotes(list: [], selected: WidgetNote(id: "test", title: "Home", excerpt: "Sample"))
+        let data = try JSONEncoder().encode(snapshot)
+        let denied = WidgetNotes.read { throw CocoaError(.fileReadNoPermission) }
+        XCTAssertNil(denied)
+        XCTAssertEqual(WidgetNotes.refreshInterval(for: denied), 300)
+        let restored = WidgetNotes.read { data }
+        XCTAssertEqual(restored, snapshot)
+        XCTAssertEqual(WidgetNotes.refreshInterval(for: restored), 1800)
+
+        var reloads: [String] = []
+        WidgetTaskHandler.publish(recovering: false, write: { restored != snapshot }) { reloads.append($0) }
+        WidgetTaskHandler.publish(recovering: true, write: { throw CocoaError(.fileWriteNoPermission) }) { reloads.append($0) }
+        XCTAssertTrue(reloads.isEmpty)
+        WidgetTaskHandler.publish(recovering: true, write: { restored != snapshot }) { reloads.append($0) }
+        XCTAssertEqual(reloads, ["LotsRecentNotes", "LotsSelectedNote"])
+        let locked = WidgetNotes.read { try JSONEncoder().encode(WidgetNotes.locked) }
+        XCTAssertEqual(locked, .locked)
+        XCTAssertTrue(locked?.choices.isEmpty == true)
+    }
+
+    func testWidgetTaskActions() throws {
+        let suite = "widget-checks." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: directory)
+        }
+        let store = try LibraryStore(directory: directory)
+        let book = try store.createNotebook(title:"Checklist")
+        defaults.set(true, forKey:"widgets.showTitles")
+        for (format, body) in [
+            (1, "## Tasks\n\n- [ ] Same\n- [ ] Same\n- [X] Done"),
+            (2, "<h2>Tasks</h2><ul><li><input type='checkbox'>Same</li><li><input type='checkbox'>Same</li><li><input type='checkbox' checked>Done</li></ul>"),
+            (2, "<h2>Tasks</h2><ul><li data-checked='false'>Same</li><li data-checked='false'>Same</li><li data-checked='true'>Done</li></ul>")
+        ] {
+            let new = try store.createNote(notebookID: book.id, title: "Packing")
+            let note = try store.saveNote(id: new.id,title:new.title,body:body,expectedUpdatedAt:new.updatedAt,markupLanguage:format)
+            defaults.set(note.id, forKey:"widgets.additionalNotes")
+            func action(_ item: LibraryNote, _ line: Int, _ checked: Bool) -> SetWidgetTask {
+                SetWidgetTask(noteID:item.id,revision:WidgetTaskHandler.revision(item),line:line,checked:checked)
+            }
+            func apply(_ intent: SetWidgetTask) throws {
+                try WidgetTaskHandler.apply(intent,store:store,defaults:defaults)
+            }
+            let tap = action(note,2,true)
+            XCTAssertThrowsError(try apply(action(note,0,true)))
+            try apply(tap)
+            let saved = try XCTUnwrap(store.note(id:note.id))
+            XCTAssertEqual(String(MobileNoteText.widgetPreview(saved).characters),"Tasks\n☐ Same\n☑ Same\n☑ Done")
+            XCTAssertThrowsError(try apply(tap))
+            try apply(action(saved,2,false))
+            let restored = try XCTUnwrap(store.note(id:note.id))
+            XCTAssertEqual(restored.body, body)
+            try apply(action(restored,3,false))
+            let open = try XCTUnwrap(store.note(id:note.id))
+            XCTAssertEqual(String(MobileNoteText.widgetPreview(open).characters),"Tasks\n☐ Same\n☐ Same\n☐ Done")
+            let next = action(open,1,true)
+            defaults.set(true, forKey:"mobile.appLockEnabled")
+            XCTAssertThrowsError(try apply(next))
+            defaults.set(false, forKey:"mobile.appLockEnabled")
+            defaults.removeObject(forKey:"widgets.additionalNotes")
+            XCTAssertThrowsError(try apply(next))
+            defaults.set(note.id, forKey:"widgets.selectedNote")
+            try store.setLocked(noteID:note.id, locked:true)
+            XCTAssertThrowsError(try apply(next))
+            store.setUnlocked(true)
+            XCTAssertThrowsError(try apply(next))
+            try store.setLocked(noteID:note.id, locked:false)
+            store.setUnlocked(false)
+            try store.trashNote(id:note.id)
+            XCTAssertThrowsError(try apply(next))
+        }
+    }
+
+    func testWidgetPreviewTaskFilter() throws {
+        var sample = LibraryNote(id:"sample",title:"Packing",body:"",notebookID:"test",
+            shareID:"",createdAt:1,updatedAt:1,deletedAt:0,markupLanguage:2,tagIDs:[],notebookIDs:[],
+            pinned:false,shortcut:false,locked:false,readOnly:false,isConflict:false)
+        for markup in [2,1] {
+            sample.markupLanguage = markup
+            sample.body = markup == 2
+                ? "<ul><li><input type='checkbox' checked>Done</li><li><input type='checkbox'><strong>Water</strong></li><li data-checked='true'>Done</li></ul><p>☑ Literal</p>"
+                : "- [x] Done\n- [ ] **Water**\n- [x] Done\n\n☑ Literal"
+            var completed = [99]
+            let body = MobileNoteText.widgetPreview(sample, completed: &completed)
+            XCTAssertEqual(completed, [0,2])
+            let note = WidgetNote(id:sample.id,title:sample.title,excerpt:"",formatted:body,completedLines:completed)
+            let copy = try JSONDecoder().decode(WidgetNote.self, from:JSONEncoder().encode(note))
+            let open = copy.displayPreview(hideCompleted:true)
+            XCTAssertEqual(String(open.characters), "☐ Water\n☑ Literal")
+            XCTAssertTrue(open.runs.contains { $0.inlinePresentationIntent == .stronglyEmphasized })
+            XCTAssertEqual(copy.displayPreview(hideCompleted:false), body)
+        }
+        let done = WidgetNote(id:"done",title:"Done",excerpt:"☑ Only task",completedLines:[0])
+        XCTAssertTrue(done.displayPreview(hideCompleted:true).characters.isEmpty)
+    }
+
+    func testWidgetPreview() throws {
+        var sample = LibraryNote(id:"sample",title:"Trip",body:"",notebookID:"test",
+            shareID:"",createdAt:1,updatedAt:1,deletedAt:0,markupLanguage:2,tagIDs:[],notebookIDs:[],
+            pinned:false,shortcut:false,locked:false,readOnly:false,isConflict:false)
+        sample.body = """
+        <head><style>hidden</style></head><h2>Pack &amp; go</h2>
+        <ul><li><input type="checkbox" checked> Tent</li><li><input type="checkbox"> <b>Water</b></li></ul>
+        <p>Meet <em>early</em>.<br>Bring <a href="https://example.org">tickets</a></p><script>hidden</script>
+        """
+        let rich = MobileNoteText.widgetPreview(sample)
+        XCTAssertEqual(String(rich.characters), "Pack & go\n☑ Tent\n☐ Water\nMeet early.\nBring tickets")
+        XCTAssertTrue(rich.runs.contains { $0.inlinePresentationIntent == .emphasized })
+        let note = WidgetNote(id:sample.id, title:sample.title, excerpt:String(rich.characters), formatted:rich)
+        let encoded = try JSONEncoder().encode(WidgetNotes(list:[],selected:note))
+        XCTAssertEqual(try JSONDecoder().decode(WidgetNotes.self, from:encoded).selected, note)
+        XCTAssertFalse(String(decoding:encoded, as:UTF8.self).contains("example.org"))
+        sample.body = "<ol start='2'><li>One</li><li>Two</li></ol><ul><li>Three</li></ul>"
+        XCTAssertEqual(String(MobileNoteText.widgetPreview(sample).characters), "2. One\n3. Two\n• Three")
+        sample.body = "<img src=':/1234' alt='private.jpg'>"
+        XCTAssertEqual(String(MobileNoteText.widgetPreview(sample).characters), "Image attachment")
+        sample.body = "<img src='data:image/png;base64," + String(repeating:"a", count:10000) + "'>"
+        XCTAssertEqual(String(MobileNoteText.widgetPreview(sample).characters), "Image attachment")
+        sample.markupLanguage = 1
+        sample.body = "## Gear\n\n- [x] Tent\n- [ ] **Water**\n\nLeave\nsoon"
+        let markdown = MobileNoteText.widgetPreview(sample)
+        XCTAssertEqual(String(markdown.characters), "Gear\n☑ Tent\n☐ Water\nLeave\nsoon")
+        XCTAssertTrue(markdown.runs.contains { $0.inlinePresentationIntent == .stronglyEmphasized })
+        sample.body = String(repeating:"🌻", count:800)
+        XCTAssertEqual(MobileNoteText.widgetPreview(sample).characters.count, 720)
+        var selected = note
+        XCTAssertTrue(selected.showsTitle)
+        selected.title = "Pack & go"
+        XCTAssertFalse(selected.showsTitle)
+        selected.title = "Trip"
+        selected.formatted = nil
+        selected.excerpt = ""
+        XCTAssertTrue(selected.showsTitle)
+        let legacy = try JSONDecoder().decode(WidgetNote.self, from:Data(#"{"id":"old","title":"Trip","excerpt":"Pack"}"#.utf8))
+        XCTAssertTrue(legacy.showsTitle)
+        XCTAssertEqual(String(legacy.preview.characters), "Pack")
+    }
+
     func testSourceTypingHistoryAndDraftIsolation() async throws {
         let scene = try await foregroundScene()
         let previous = scene.windows.first(where: \.isKeyWindow)

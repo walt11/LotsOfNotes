@@ -8,7 +8,7 @@
     mono: 'ui-monospace,Menlo,monospace'
   };
   const defaults = Object.freeze({lineLength:17, font:'system', size:16, leading:1.5, paragraph:0.55,
-    appearance:'light', theme:'blue', showTutorials:false});
+    appearance:'light', skin:'classic', tree:'classic', theme:'blue', showTutorials:false});
   const number = (value, min, max, fallback) =>
     Number.isFinite(value) && value >= min && value <= max ? value : fallback;
   function normalize(stored = {}) {
@@ -21,6 +21,8 @@
       size:Math.round(number(stored.size, 12, 26, defaults.size)),
       leading:number(stored.leading, 1, 2, defaults.leading),
       paragraph:number(stored.paragraph, 0, 1.2, defaults.paragraph),
+      tree:['minimal','premium','explorer','native','color'].includes(stored.tree) ? stored.tree : defaults.tree,
+      skin:['journal','studio','terminal','editorial','blueprint'].includes(stored.skin) ? stored.skin : defaults.skin,
       appearance:['system','light','dark'].includes(stored.appearance) ? stored.appearance : defaults.appearance,
       theme:['blue','sage','plum','graphite'].includes(stored.theme) ? stored.theme : defaults.theme
     };
@@ -31,6 +33,11 @@
     const values = normalize(stored);
     root.dataset.appearance = values.appearance;
     root.dataset.theme = values.theme;
+    root.dataset.skin = values.skin;
+    root.dataset.tree = values.tree;
+    root.dataset.night = String(values.appearance === 'dark' ||
+      (values.appearance === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches));
+    root.dataset.typeface = values.font;
     root.dataset.measure = values.autoWidth ? 'automatic' : 'custom';
     const style = root.style;
     style.setProperty('--writing-max', values.autoWidth || values.lineLength === 17 ? 'none' : (480 + 40 * values.lineLength) + 'px');
@@ -45,7 +52,7 @@
     for (const name of ['ink','dim','paper','accent','action-ink'])
       document.documentElement.style.setProperty('--lots-lock-' + name, active.getPropertyValue('--' + name));
   }
-  function mount(root, {get, save, onAction, hasDraft, onAccountChange}) {
+  function mount(root, {get, save, onAction, hasDraft, onAccountChange, showBackupStatus}) {
     let openPanel, category = 'writing';
     const apply = () => applyAppearance(root, get());
     window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change',apply);
@@ -64,6 +71,7 @@
           <button type="button" data-page="sharing">Sharing</button>
           <button type="button" data-page="privacy">Privacy</button>
           <button type="button" data-page="import">Import</button>
+          <button type="button" data-page="backups">Backups</button>
           <button type="button" data-page="recovery">Recovery</button>
         </nav>
         <div class="ln-settings-content">
@@ -80,22 +88,66 @@
         </div>
         <div data-section="appearance" class="ln-settings-fields" hidden>
         <h3>Appearance</h3>
+        <label for="ln-skin">Theme</label><select id="ln-skin" data-pref="skin">
+          <option value="classic">Classic</option><option value="journal">Journal</option>
+          <option value="studio">Studio</option><option value="terminal">Terminal</option>
+          <option value="editorial">Editorial</option><option value="blueprint">Blueprint</option>
+        </select>
+        <div class="ln-skin-sample" aria-hidden="true"><strong>Field notes</strong><span>Observations from the trail</span></div>
+        <label for="ln-tree">Notebook tree</label><select id="ln-tree" data-pref="tree">
+          <option value="classic">Classic</option><option value="minimal">Minimalist</option>
+          <option value="premium">Premium Library</option><option value="explorer">Structured Explorer</option>
+          <option value="native">Native Apple</option><option value="color">Color-coded</option>
+        </select>
+        <div class="ln-tree-preview" aria-label="Notebook style preview">
+          <strong>▾ Trips</strong><span>↳ Hiking</span>
+        </div>
         <label for="ln-appearance">Window</label><select id="ln-appearance" data-pref="appearance"><option value="system">Follow system</option><option value="light">Light</option><option value="dark">Dark</option></select>
         <label for="ln-theme">Accent</label><select id="ln-theme" data-pref="theme"><option value="blue">Blue</option><option value="sage">Sage</option><option value="plum">Plum</option><option value="graphite">Graphite</option></select>
+        <button class="ln-button" type="button" data-reset-appearance>Restore appearance defaults</button>
         <label for="ln-tutorial">Joplin tutorial notes</label><select id="ln-tutorial" data-pref="showTutorials"><option value="false">Hide</option><option value="true">Show</option></select>
         </div>
         <div data-section="account" class="la-sheet" hidden></div>
         <div data-section="privacy" hidden><h3>Privacy</h3>
         <p>Protect notes, notebooks or this app on this Mac with Touch ID or your login password. Manage Joplin encryption in Sync.</p>
-        <button class="ln-button" type="button" data-open="privacy-settings">Manage access locks…</button></div>
+        <button class="ln-button" type="button" data-open="privacy-settings">Manage access locks…</button>
+        <details class="ln-policy"><summary>Privacy Policy</summary>
+          <article aria-label="Privacy Policy"></article>
+          <button type="button" class="ln-button" data-open="public-policy">View public privacy policy ↗</button>
+          <button type="button" class="ln-button" data-open="privacy-contact">Contact through GitHub ↗</button>
+        </details></div>
         <div data-section="import" hidden><h3>Import</h3><p>Select the original UpNote export to review notebook placement and missing files before importing.</p>
         <button class="ln-button" type="button" data-open="import-upnote">Import from UpNote…</button>
         <h4>Markdown</h4><p>Choose individual notes or restore a folder exported by Lots of Notes.</p>
         <button class="ln-button" type="button" data-open="import-md">Markdown files…</button>
         <button class="ln-button" type="button" data-open="import-portable">Markdown with files and folders…</button></div>
+        <div data-section="backups" hidden>
+          <h3>Automatic backups</h3>
+          <p>Back up private and shared notebooks across all spaces, including read-only shares. Restoring creates private copies. Locked, deleted, encrypted and conflicting notes are excluded.</p>
+          <p data-backup-status role="status" style="white-space:pre-line;overflow-wrap:anywhere">Off</p>
+          <button class="ln-button emphasis" type="button" data-open="library-backups">Set up backups…</button>
+          <button class="ln-button" type="button" data-open="backup-now" hidden>Back up now</button>
+          <p>Copies are unencrypted. Choose a private local folder outside cloud storage. Keep Lots of Notes open and unlocked. Missed backups run when you return.</p>
+          <h3>Restore a backup</h3>
+          <p>Choose a dated folder to import a separate copy. Existing notes stay in place.</p>
+          <button class="ln-button" type="button" data-open="import-portable">Restore from folder…</button>
+        </div>
         <div data-section="recovery" hidden><h3>Recovery</h3><p data-saved-drafts></p>
         <button class="ln-button" type="button" data-open="recover">Recover a draft…</button></div>
         </div></div></section>`;
+      const policy = document.getElementById('lots-privacy-policy')?.content.textContent.trim();
+      const article = overlay.querySelector('.ln-policy article');
+      for (const block of (policy || '').split('\n\n')) {
+        const [title, ...lines] = block.split('\n');
+        if (title && title !== 'Privacy Policy') {
+          const heading = document.createElement('h4');
+          heading.textContent = title;
+          article.append(heading);
+        }
+        const paragraph = document.createElement('p');
+        paragraph.textContent = policy ? lines.join('\n') : 'Open the public version below to read the policy.';
+        article.append(paragraph);
+      }
       openPanel = overlay;
       const peers = [...root.children].filter(child => child instanceof HTMLElement && !child.inert);
       peers.forEach(child => { child.inert = true; });
@@ -182,6 +234,7 @@
           section.hidden = section.dataset.section !== (isAccount ? 'account' : name);
         content.scrollTop = 0;
         if (isAccount) renderAccount(name);
+        if (name === 'backups') showBackupStatus?.();
         if (name === 'recovery') {
           const available = hasDraft();
           overlay.querySelector('[data-open="recover"]').hidden = !available;
@@ -206,9 +259,13 @@
         event.stopPropagation();
         const button = event.target.closest('button');
         if (event.target === overlay || button === done) close();
+        else if (button?.hasAttribute('data-reset-appearance')) {
+          const {appearance,theme,skin,tree} = defaults;
+          save({...normalize(get()),appearance,theme,skin,tree}); apply(); paint();
+        }
         else if (button?.hasAttribute('data-reset')) {
-          const {appearance,theme,showTutorials} = normalize(get());
-          save({...defaults,autoWidth:true,appearance,theme,showTutorials}); apply(); paint();
+          const {appearance,theme,skin,tree,showTutorials} = normalize(get());
+          save({...defaults,autoWidth:true,appearance,theme,skin,tree,showTutorials}); apply(); paint();
         } else if (button?.dataset.page) select(button.dataset.page);
         else if (button?.dataset.open) onAction(button.dataset.open);
       });

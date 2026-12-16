@@ -2,6 +2,12 @@
 // changes without sending writes to a note store or to the native bridge.
 async function runVisualWriterRegression() {
   const assert = (test, reason) => { if (!test) throw Error('Writer layout: ' + reason); };
+  const migrate=window.LotsMarkdown.migration;
+  assert(migrate('Test.enex','<en-export><note><title>Sample</title><content><![CDATA[<en-note><b>Body</b></en-note>]]></content></note></en-export>')[0].body.includes('Body'),'ENEX text');
+  assert(migrate('Keep.json',JSON.stringify({title:'Food',listContent:[{text:'Bread',isChecked:true}]}))[0].body==='- [x] Bread','Keep list');
+  assert(migrate('Simplenote.json',JSON.stringify({activeNotes:[{content:'Text'}]}))[0].body==='Text','Simplenote export');
+  assert(migrate('Apple.html','<p>Apple</p>')[0].body.trim()==='Apple','Apple HTML');
+  assert(migrate('Bear.md','# Hello')[0].body==='# Hello','Bear Markdown');
   const tick = () => new Promise(resolve => setTimeout(resolve, 15));
   const luminance = color => {
     const [r,g,b] = color.match(/\d+/g).slice(0,3).map(n => +n <= 10 ? +n / 3294.6 : ((+n/255+.055)/1.055)**2.4);
@@ -18,7 +24,11 @@ async function runVisualWriterRegression() {
   try {
     for (const compactToolbar of [true,false]) {
       const changes = [];
-      editor = window.LotsEditor.mount(host,{compactToolbar,onChange:note=>changes.push(note)});
+      let added, copied, video;
+      editor = window.LotsEditor.mount(host,{compactToolbar,onChange:note=>changes.push(note),
+        playVideo:url=>{ video=url; }, newLinkedNote:async()=> '4'.repeat(32),
+        preference:()=>{}, copyHeading:link=>{copied=link;}, addTag:async tag=>{added=tag;},
+        suggest:async prefix=>[{title:prefix==='#'?'project':'Project notes',id:'2'.repeat(32)}]});
       const q = selector => host.querySelector(selector);
       const tools=q('.lon-tools'), rich=q('.lon-rich'), title=q('.lon-title');
       const control = action => tools.querySelector('[data-writer-action="'+action+'"]');
@@ -95,6 +105,60 @@ async function runVisualWriterRegression() {
         open('<p>Plan 🎯 • Budget</p>');
         assert(q('.lon-words').textContent==='2 words','footer and inspector disagree');
       }
+      editor.open({id:'8'.repeat(32),body:'<p>Draft</p>',markupLanguage:2,readFirst:true});
+      assert(!rich.isContentEditable && !q('.lon-edit-gate').hidden,'read first');
+      q('.lon-edit-gate').click();
+      assert(rich.isContentEditable,'edit gate');
+      function inParagraph() {
+        rich.focus();
+        const node=rich.querySelector('p').firstChild;
+        getSelection().setBaseAndExtent(node,node.length,node,node.length);
+        rich.dispatchEvent(new Event('mouseup'));
+      }
+      function moreAction(action) {
+        tools.scrollLeft=tools.scrollWidth;
+        control('more').click();
+        const item=q('.lon-format-menu [data-writer-action="'+action+'"]');
+        assert(item,'missing action '+action);
+        item.click();
+      }
+      inParagraph();moreAction('rtl');
+      assert(editor.snapshot().body.includes('dir="rtl"'),'RTL not stored');
+      inParagraph();moreAction('ltr');
+      assert(editor.snapshot().body.includes('dir="ltr"'),'LTR not stored');
+      inParagraph();moreAction('page-break');
+      assert(editor.snapshot().body.includes('data-page-break'),'page break lost');
+      const saved=editor.snapshot().body;
+      open(saved);
+      assert(q('hr[data-page-break]'),'page break reopen');
+      open('<p>Draft /date</p>');
+      inParagraph();rich.dispatchEvent(new Event('input'));await tick();
+      assert(q('[data-kind="completion"] button')?.textContent==='Date and time','slash suggestion');
+      q('[data-kind="completion"] button').click();
+      assert(!rich.textContent.includes('/date') && rich.textContent.startsWith('Draft '),'date replacement');
+      open('<p>Draft #pro</p>');
+      inParagraph(); rich.dispatchEvent(new Event('input')); await tick();
+      q('[data-kind="completion"] button').click(); await tick();
+      assert(added==='project' && rich.textContent.includes('#project'),'tag completion');
+      open('<p>Draft [[Pro</p>');
+      inParagraph();rich.dispatchEvent(new Event('input'));await tick();
+      q('[data-kind="completion"] button').click();await tick();
+      assert(editor.snapshot().body.includes(':/'+ '2'.repeat(32)) && !rich.textContent.includes('[['),'inline note link');
+      open('<p>Draft [[New title</p>');
+      inParagraph(); rich.dispatchEvent(new Event('input')); await tick();
+      q('[data-kind="completion"] button').click(); await tick();
+      assert(editor.snapshot().body.includes(':/'+ '4'.repeat(32)),'new note target');
+      open('<p><a href="https://youtu.be/12345678901">▶ Play video</a></p>');
+      q('.lon-rich a').click();
+      assert(video==='https://www.youtube-nocookie.com/embed/12345678901','video provider '+String(video)+' '+q('.lon-rich a').outerHTML);
+      open('<h2>Section</h2><p>Text</p>');
+      rich.focus();const head=rich.querySelector('h2').firstChild;
+      getSelection().setBaseAndExtent(head,2,head,2);
+      rich.dispatchEvent(new Event('mouseup')); moreAction('heading-link');
+      assert(copied?.startsWith(':/'+ '8'.repeat(32)+'#') && editor.snapshot().body.includes(copied.split('#')[1]),'heading link');
+      inParagraph();moreAction('typewriter');
+      assert(q('.lon-centered'),'typewriter');
+      moreAction('typewriter');
       if (wasHidden) editor.toggleToolbar();
       editor.clear();
     }

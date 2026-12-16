@@ -29,9 +29,18 @@
     const name = style.split('-').pop();
     return name[0].toUpperCase() + name.slice(1);
   }
+  function chosenCover(id) {
+    const entry = organization?.entries.get('cover.' + id);
+    const style = entry ? entry.v : prefs.colors?.[id];
+    return coverStyles.has(style) ? style : undefined;
+  }
   function coverStyle(id) {
-    const chosen = prefs.colors?.[id];
-    return coverStyles.has(chosen) ? chosen : colors[(parseInt(id.slice(0, 3), 16) || 0) % colors.length];
+    return chosenCover(id) || colors[(parseInt(id.slice(0, 3), 16) || 0) % colors.length];
+  }
+  function coverPhoto(id) {
+    const entry = organization?.entries.get('cover.'+id);
+    if (!entry) return covers?.image(id) || '';
+    return !entry.d && typeof entry.v === 'string' && entry.v.length <= 2000000 ? window.LotsCovers.markup(entry.v) : '';
   }
   function coverMarkup(style, photo = '') {
     if (!coverStyles.has(style)) style = 'blue';
@@ -45,7 +54,7 @@
     await store.ready;
     const canEdit = () => store === covers && !root.hidden && book(id) && !book(id).privacyLocked;
     if (!canEdit() || id !== state.book) return;
-    const current = store.image(id);
+    const current = coverPhoto(id);
     const initial = current ? 'custom' : coverStyle(id);
     const choices = coverGroups.map(([label, options]) =>
         '<section aria-label="' + label + '"><h3>' + label + '</h3><div class="ln-cover-grid">' +
@@ -68,16 +77,10 @@
       'Save', async data => {
         if (!canEdit()) throw new Error('Unlock this notebook to change its cover.');
         const style = data.get('color');
-        if (style === 'custom') {
-          if (pending) await store.save(id, pending);
-        } else if (coverStyles.has(style)) {
-          if (current) await store.save(id, null);
-          prefs.colors ??= {};
-          prefs.colors[id] = style;
-          stored();
-        }
-        renderSidebar();
-        renderShelf();
+        const value = style === 'custom' ? pending : coverStyles.has(style) && style;
+        if (!value) return;
+        await api.organization.cover(id, value);
+        await refresh();
       }, {onClose: () => { request++; }});
     const form = $('.ln-cover-picker').closest('form');
     const file = form.querySelector('#ln-cover-file');
@@ -119,7 +122,7 @@
     // Automatic landscape defaults sit at the end of the list. Show the new
     // choices first on pointer opens, but keep keyboard focus visible.
     const checked = form.querySelector('input:checked');
-    if (!current && !coverStyles.has(prefs.colors?.[id]) && !checked?.matches(':focus-visible')) {
+    if (!current && !chosenCover(id) && !checked?.matches(':focus-visible')) {
       form.querySelector('.ln-cover-picker').scrollTop = 0;
     }
     return close;
@@ -198,7 +201,8 @@
     book: '',
     tag: '',
     query: '',
-    closed: new Set(prefs.closed || []),
+    closed: new Set(),
+    expandedBooks: new Set(),
     focus: false,
     sidebar: true,
     drawer: false,
@@ -219,13 +223,14 @@
   root.innerHTML = '<header class="ln-titlebar" aria-label="Workspace toolbar">' +
       button('sidebar', 'sidebar', 'Hide sidebar') +
       '<div class="ln-history" aria-label="Note navigation">' + button('history-back', 'back', 'Go back') +
-      button('history-forward', 'chevron', 'Go forward') + '</div>' + '<div class="ln-title-spacer"></div>' +
+      button('history-forward', 'chevron', 'Go forward') + '</div>' +
       '<label class="ln-search">' + icon('search') +
       '<input type="search" placeholder="Search" aria-label="Search current space" data-action="search" autocomplete="off" spellcheck="false"></label>' +
       button('filters', 'list', 'Choose search location and filters') +
       '<div class="ln-title-spacer"></div>' + button('sync', 'sync', 'Set up synchronization') +
       '<button class="ln-sync-status" type="button" data-action="sync-status" aria-live="polite"></button>' +
       '<button class="ln-compose" data-action="new-note" title="New note (⌘N)">' + icon('compose') + 'New Note</button>' +
+      button('compose-options','down','More ways to create a note') +
       button('settings', 'settings', 'Settings (⌘,)') + '</header>' +
       '<aside class="ln-sidebar" aria-label="Library"><div class="ln-space">' +
       '<button class="ln-space-switch" data-action="spaces" aria-label="Switch space (⌘J)" title="Switch space (⌘J)">' +
@@ -233,9 +238,10 @@
       button('library-menu', 'more', 'Library actions') + '</div>' +
       '<nav class="ln-side-scroll" aria-label="Notebooks and shortcuts"></nav>' +
       '<div class="ln-resizer" data-resize="sidebar" tabindex="0" role="separator" aria-orientation="vertical" aria-label="Resize notebook pane"></div></aside>' +
-      '<section class="ln-list" aria-label="Note list"><div class="ln-listbar"><span class="ln-list-title clip">All Notes</span>' +
+      '<section class="ln-list" aria-label="Note list"><div class="ln-listbar">' +
+      button('parent-book','back','Parent notebook','ln-parent-book') + '<span class="ln-list-title clip">All Notes</span>' + button('book-path','down','Notebook path','ln-path-picker') +
       '<button type="button" class="ln-empty-trash" data-action="empty-trash" hidden>Empty Trash…</button>' +
-      '<span class="ln-search-shortcut" style="margin-left:auto" hidden></span>' + button('sort', 'sort', 'Sort and display notes') +
+      '<span class="ln-search-shortcut" style="margin-left:auto" hidden></span>' + button('toggle-density', 'list', 'List appearance') + button('sort', 'sort', 'Sort notes') +
       '<span class="ln-book-shortcut" hidden>' + button('book-actions','more','Notebook actions') + '</span></div>' +
       '<div class="ln-chips" role="group" aria-label="Search filters" hidden></div>' +
       '<div class="ln-outside" hidden><span role="status">Outside these results</span>' +
@@ -285,15 +291,54 @@
   });
   window.addEventListener("lots-privacy-change",dismissPane);
   document.title = 'Lots of Notes';
-  function notify(message) {
+  function offerFilingUndo(previous, location, space, trashed) {
+    const home = previous.notebookId;
+    const row = state.notes.find(item=>item.id===previous.id);
+    if (!row || row.trashed!==trashed || space!==state.spaceId || row.shareId || row.conflict ||
+        row.privacyLocked || row.protected || !privateNotebook(book(home)) ||
+        !privateNotebook(book(row.notebookId)) || (!trashed && home===row.notebookId)) return;
+    const {id,updatedAt,deletedAt,notebookId} = row;
+    notify(trashed ? 'Moved to Trash' : 'Moved to '+pretty(book(notebookId).title),async () => {
+      if (!trashed) await drafts.flush(id);
+      const live = state.notes.find(item=>item.id===id);
+      if (space!==state.spaceId || !live || live.privacyLocked || live.protected || live.shareId ||
+          live.updatedAt!==updatedAt || live.deletedAt!==deletedAt || live.notebookId!==notebookId ||
+          !privateNotebook(book(home)) || !privateNotebook(book(notebookId)))
+        throw Error('The note changed. Review its current location before moving it again.');
+      if (trashed) await api.restoreNote(id,{deletedAt,updatedAt,notebookId});
+      else await api.saveNote(id,{notebookId:home},updatedAt);
+      await refresh(id,true);
+      if (state.spaceId===space && permittedScope(location)) restoreLocation(location);
+    });
+  }
+  function notify(message, undo) {
     const toast = $('.ln-toast');
     toast.textContent = String(message);
+    if (typeof undo === 'function') {
+      const action = document.createElement('button');
+      action.textContent = 'Undo';
+      action.title = 'Undo filing (⌥⌘Z)';
+      action.setAttribute('aria-keyshortcuts','Alt+Meta+Z');
+      action.onclick = () => {
+        if (toast.hidden || action.disabled) return;
+        action.disabled = true;
+        toast.hidden = true;
+        undo().catch(report);
+      };
+      toast.append(action);
+    }
     toast.hidden = false;
     clearTimeout(toastTimer);
     toastTimer = setTimeout(() => {
       toast.hidden = true;
-    }, 4700);
+      toast.replaceChildren();
+    }, undo ? 12000 : 4700);
   }
+  window.addEventListener('keydown',event=>{
+    if (!event.metaKey || !event.altKey || event.code!=='KeyZ' || menu || root.querySelector('[aria-modal="true"]')) return;
+    const action = $('.ln-toast:not([hidden]) button');
+    if (action) { event.preventDefault(); event.stopImmediatePropagation(); action.click(); }
+  },true);
   function report(error) {
     console.warn('[Lots of Notes]', error?.message || 'Action failed');
     notify(error?.message || 'The action could not be completed.');
@@ -337,6 +382,18 @@
   }
   function matchesQuery(n, {keys,words}, path) {
     if (n.privacyLocked || n.protected) return false;
+    if (keys.has('is:uncategorized')) {
+      const home=pathIndex.get(n.notebookId);
+      if (!home || home.shared || home.parentId || home.title!=='Inbox' || notebookIds(n).length!==1) return false;
+    }
+    if (keys.has('is:today') && new Date(n.updatedAt).toDateString()!==new Date().toDateString()) return false;
+    if (keys.has('is:untagged') && n.tags?.length) return false;
+    if (keys.has('is:published') && sidebarValue('published.'+n.id)!=='1') return false;
+    if (words.some(w=>w.startsWith('tag:'))) {
+      const tags=(n.tags||[]).map(t=>t.toLocaleLowerCase().normalize('NFD').replace(/\p{M}+/gu,''));
+      if (!words.filter(w=>w.startsWith('tag:')).every(w=>tags.includes(w.slice(4).replaceAll('%20',' ')))) return false;
+      words=words.filter(w=>!w.startsWith('tag:'));
+    }
     if (keys.has('is:pinned') && !pinned.has(n.id)) return false;
     if (keys.has('is:starred') && !starred.has(n.id)) return false;
     if (keys.has('is:conflict') && !n.conflict) return false;
@@ -350,7 +407,7 @@
   function visibleNotes(query = searches.parse(state.query)) {
     if (isShelf() || state.view === 'unavailable')
       return [];
-    const manual = state.view==='book' && organization?.entries.get('order.'+state.book);
+    const manual = state.view==='book' && !searches.hasSort(prefs,state) && organization?.entries.get('order.'+state.book);
     const ranks = new Map((typeof manual?.v==='string' ? manual.v.split(',') : []).map((id,i)=>[id,i]));
     const compare=window.LotsSearches.comparator(window.LotsSearches.sort(prefs,state),pinned);
     return state.notes.filter(n => state.view === 'trash' ? n.trashed : !n.trashed)
@@ -397,6 +454,108 @@
       (replacement || host.querySelector('.selected,button') || host).focus({preventScroll:true});
     };
   }
+  function sidebarValue(key) {
+    const entry = organization?.entries.get(key);
+    return !entry?.d && typeof entry?.v === 'string' ? entry.v : '';
+  }
+  function sidebarOrder(items, key, id) {
+    const rank = new Map(sidebarValue(key).split(',').map((v,i)=>[v,i]));
+    return items.slice().sort((a,b)=>(rank.get(id(a))??Infinity)-(rank.get(id(b))??Infinity));
+  }
+  function orderedChildren(books, parent) {
+    return sidebarOrder(books.filter(b=>sidebarValue('muted.'+b.id)!=='1')
+      .sort((a,b)=>a.title.localeCompare(b.title)), 'tree.'+(parent||state.spaceId), b=>b.id);
+  }
+  function sidebarOrganizer() {
+    const space = state.spaceId;
+    const groups = new Map();
+    const ids = new Set(state.notebooks.map(b=>b.id));
+    for (const b of state.notebooks.filter(b=>!b.privacyLocked)) {
+      const key = 'tree.'+(ids.has(b.parentId)?b.parentId:space);
+      if (!groups.has(key)) groups.set(key,[]);
+      groups.get(key).push({id:b.id,label:notebookPath(b.id),view:'book',target:b.id});
+    }
+    const used = new Set(state.notes.filter(n=>!n.trashed && !n.privacyLocked).flatMap(n=>n.tags||[]));
+    groups.set('labels.'+space,[...used].filter(t=>tagIds.has(t)).map(t=>({id:tagIds.get(t),label:'#'+t,view:'tag',target:t})));
+    const close = modal('Organize sidebar','<input type="search" placeholder="Find notebook or tag" aria-label="Find notebook or tag"><div class="ln-arrange"></div>','Done');
+    const panel = root.querySelector('.ln-arrange'), search = panel.previousElementSibling;
+    let moving, busy = false;
+    async function save(key,value) {
+      if (busy || space !== state.spaceId) return;
+      busy = true;
+      try { await api.organization.preference(key,value); await refresh(); draw(); }
+      catch (err) { report(err); } finally { busy = false; }
+    }
+    function draw() {
+      panel.replaceChildren();
+      for (const [key,items] of groups) {
+        const rows = sidebarOrder(items.sort((a,b)=>a.label.localeCompare(b.label)),key,b=>b.id);
+        function move(from,to) {
+          if (from===to || to<0 || to>=rows.length) return;
+          const order = rows.map(b=>b.id);
+          order.splice(to,0,order.splice(from,1)[0]);
+          const visible = new Set(order);
+          let i = 0;
+          const prior = sidebarValue(key).split(',').filter(x=>/^[a-f0-9]{32}$/.test(x));
+          const merged = [...new Set(prior)].map(x=>visible.has(x)?order[i++]:x);
+          save(key,merged.concat(order.slice(i)).join(','));
+        }
+        rows.forEach((b,index)=>{
+          if (!b.label.toLowerCase().includes(search.value.toLowerCase())) return;
+          const row = document.createElement('div');
+          row.draggable = true;
+          row.ondragstart = e=>{ moving={key,index}; e.dataTransfer.setData('text/plain','Move sidebar entry'); };
+          row.ondragend = ()=>{ moving=null; };
+          row.ondragover = e=>{ if(moving?.key===key) e.preventDefault(); };
+          row.ondrop = e=>{ e.preventDefault(); if(moving?.key===key) move(moving.index,index); moving=null; };
+          function add(text,fn,disabled=false) {
+            const btn = document.createElement('button');
+            btn.type='button'; btn.textContent=text; btn.onclick=fn; btn.disabled=disabled; row.append(btn);
+          }
+          add(b.label,()=>{close(); selectView(b.view,b.target);});
+          add('↑',()=>move(index,index-1),!index);
+          add('↓',()=>move(index,index+1),index===rows.length-1);
+          const hidden=sidebarValue('muted.'+b.id)==='1';
+          add(hidden?'Show':'Hide',()=>save('muted.'+b.id,hidden?undefined:'1'));
+          panel.append(row);
+        });
+      }
+    }
+    search.oninput=draw; draw();
+  }
+  function batchTags() {
+    const notes = state.notes.filter(n=>!n.trashed && !n.privacyLocked && !n.readOnly && !n.conflict && !state.templateFolders.has(n.notebookId));
+    const names = [...new Set(notes.flatMap(n=>n.tags||[]))].sort();
+    modal('Manage tags','<label>Action<select name="mode"><option value="add">Add to selected</option><option value="remove">Remove from selected</option><option value="rename">Rename across library</option><option value="delete">Delete across library</option></select></label>'+
+      '<label>Existing tag<select name="old">'+names.map(t=>'<option>'+escape(t)+'</option>').join('')+'</select></label>'+
+      '<label>New tag (add or rename)<input name="name"></label><p>Add and remove use the selection. Rename and delete affect every use across spaces.</p><div style="max-height:32vh;overflow:auto">'+notes.map(n=>'<label><input type="checkbox" name="ids" value="'+escape(n.id)+'">'+escape(pretty(n.title))+'</label>').join('')+'</div>',
+      'Apply',async data=>{
+        const mode=data.get('mode'), title=data.get('name').trim(), old=data.get('old');
+        const add=mode==='add'||mode==='rename', selected=new Set(data.getAll('ids'));
+        if(add && (!title || (mode==='rename' && title.toLowerCase()===old?.toLowerCase()))) throw Error('Choose a new tag name.');
+        if (mode==='rename' || mode==='delete') {
+          const affected=(state.linkSources||state.notes).filter(n=>n.tags?.includes(old));
+          const id=tagIds.get(old);
+          if (!id || !affected.length) throw Error('Refresh tags and try again.');
+          if (!window.confirm((mode==='rename'?'Rename':'Delete')+' “'+old+'” on '+affected.length+' notes across all spaces?')) return;
+          await api.manageTag(id,old,mode==='rename'?title:null,affected.map(n=>n.id));
+          if (state.view==='tag' && state.tag===old) selectView('all');
+          await refresh();
+          return;
+        }
+        const targets=notes.filter(n=>selected.has(n.id) && (mode==='add'||n.tags?.includes(old)));
+        if (!targets.length) throw Error('No matching notes selected.');
+        if (mode!=='add' && !tagIds.has(old)) throw Error('Refresh tags and try again.');
+        const id=tagIds.get(old);
+        try {
+          for (const n of targets) {
+            if (add) await api.changeTag(n.id,{title},true);
+            if (mode!=='add') await api.changeTag(n.id,{id},false);
+          }
+        } finally { await refresh(); }
+        notify('Updated tags on '+targets.length+' notes.');
+      });
+  }
   function renderSidebar() {
     const restore = preserveRowFocus($('.ln-side-scroll'));
     const search = $('[data-action="search"]');
@@ -420,21 +579,43 @@
       groups.get(parent).push(item);
     }
     const visited = new Set();
-    function tree(parent, depth) {
-      return (groups.get(parent) || [])
-          .slice()
-          .sort((a, b) => a.title.localeCompare(b.title))
-          .map(b => {
+    const style = prefs.writing?.tree || 'classic';
+    const path = new Set();
+    if (style === 'explorer' && state.view === 'book') {
+      for (let item = pathIndex.get(state.book); item && !item.privacyLocked && !path.has(item.id);
+           item = pathIndex.get(item.parentId)) path.add(item.id);
+    }
+    const folder = '<svg class="ln-tree-folder" aria-hidden="true" viewBox="0 0 24 24">' +
+      '<path d="M2 7V5q0-1 2-1h5l2 3h9q2 0 2 2v9q0 2-2 2H4q-2 0-2-2V7h20"/></svg>';
+    function tree(parent, depth, family = 0, lines = []) {
+      return orderedChildren(groups.get(parent) || [], parent)
+          .map((b, index, siblings) => {
             if (visited.has(b.id))
               return '';
             visited.add(b.id);
-            const child = groups.has(b.id), closed = state.closed.has(b.id);
-            const color = prefs.colors?.[b.id];
-            const photo = b.privacyLocked ? '' : covers?.image(b.id);
+            const child = groups.has(b.id), closed = !state.expandedBooks.has(b.id);
             const selected = state.view === 'book' && b.id === state.book;
-            const cover = b.privacyLocked ? icon('lock') : !color && !photo ? icon('book') :
-                coverMarkup(color, photo);
-            return '<div class="ln-bookrow" style="--depth:' + Math.min(depth, 9) + '">' +
+            const tone = depth ? family : (parseInt(b.id.slice(0,3),16) || 0) % 6;
+            let cover;
+            if (b.privacyLocked) cover = icon('lock');
+            else if (style === 'classic' || style === 'premium') {
+              const photo = coverPhoto(b.id), color = chosenCover(b.id);
+              cover = style === 'premium' ? coverMarkup(color || coverStyle(b.id),photo) :
+                color || photo ? coverMarkup(color,photo) : icon('book');
+            } else if (style === 'native' || (child && style !== 'color')) cover = folder;
+            else cover = icon(child ? 'books' : style === 'explorer' ? 'notes' : 'book');
+            if (style === 'color') cover = '<span class="ln-tree-badge">' + cover + '</span>';
+            // Each bit records whether a branch continues below this sibling.
+            const guides = depth && ['minimal','explorer','color'].includes(style)
+              ? [...lines, index < siblings.length-1].slice(-4) : [];
+            const strokes = guides.map((continues, level) => {
+              const tip = level === guides.length-1;
+              if (!tip && !continues) return '';
+              return '<span aria-hidden="true" class="ln-guide' + (tip ? ' tip' : '') +
+                (!continues ? ' end' : '') + '" style="--level:' + level + '"></span>';
+            }).join('');
+            return '<div class="ln-bookrow' + (child ? ' branch' : '') + (path.has(b.id) ? ' on-path' : '') +
+                '" data-family="' + tone + '" style="--depth:' + Math.min(depth,9) + '">' + strokes +
                 (child ? '<button class="disclose" data-section="' + escape(b.id) +
                          '" aria-label="Toggle subnotebooks in ' + escape(pretty(b.title)) + '" aria-expanded="' + !closed + '">' +
                          icon(closed ? 'chevron' : 'down') + '</button>' :
@@ -447,7 +628,7 @@
                 (selected || !counts.get(b.id) ? '' : '<span class="count">' + counts.get(b.id) + '</span>') + '</button>' +
                 (selected && !b.privacyLocked ?
                   button('book-actions','more','Notebook actions','ln-book-options') : '') +
-                '</div>' + (!closed ? tree(b.id, depth + 1) : '');
+                '</div>' + (!closed ? tree(b.id, depth + 1, tone, guides) : '');
           })
           .join('');
     }
@@ -460,7 +641,7 @@
                 n => '<button class="ln-nav ln-subnav" data-quick-note="' + escape(n.id) + '" title="' + escape(pretty(n.title)) + '">' +
                     icon('notes') + '<span class="clip">' + escape(pretty(n.title)) + '</span></button>')
             .join('');
-    const tagLinks = tags.map(t => '<button class="ln-nav ln-subnav ' +
+    const tagLinks = sidebarOrder(tags.filter(t=>sidebarValue('muted.'+tagIds.get(t))!=='1'),'labels.'+state.spaceId,t=>tagIds.get(t)).map(t => '<button class="ln-nav ln-subnav ' +
         (state.view === 'tag' && state.tag === t ? 'selected' : '') + '" data-tag="' + escape(t) + '">' +
         icon('tags') + '<span class="clip">' + escape(t) + '</span></button>').join('');
     const current = activeSearch();
@@ -476,7 +657,8 @@
         group('shortcuts','Quick Access',quick) + (state.closed.has('shortcuts') ? '' : shortcuts) +
         group('notebooks','Notebooks',nav('shelf','books','Notebooks'),
           button('new-book','new-book','New notebook (⇧⌘N)','ln-group-add')) +
-        (state.closed.has('notebooks') ? '' : tree('',0)) +
+        (state.closed.has('notebooks') ? '' : tree('',0) +
+          (path.size ? '<div class="ln-tree-path">' + escape(notebookPath(state.book)) + '</div>' : '')) +
         (tags.length ? '<div class="ln-group">' + disclosure('tags','Tags') + '<button class="ln-nav" data-section="tags" aria-expanded="' +
         !state.closed.has('tags')+'">'+icon('tags')+'<span>Tags</span></button></div>' + (state.closed.has('tags') ? '' : tagLinks) : '') +
         nav('shared','shared','Shared Notebooks') +
@@ -510,7 +692,8 @@
       count ? 'Review '+count+(count === 1 ? ' conflict' : ' conflicts') :
       waiting ? waiting+(waiting === 1 ? ' draft waiting' : ' drafts waiting') :
       pending ? pending+(pending===1?' note waiting':' notes waiting') :
-      state.busy ? 'Opening…' : !state.sync.configured ? 'On this Mac' :
+      state.busy ? 'Opening…' : !state.sync.configured ? 'Sync off' :
+      !state.pendingKnown ? 'Check sync' :
       state.lastSync ? 'Synced '+new Date(state.lastSync).toLocaleTimeString([], {hour:'numeric',minute:'2-digit'}) :
       'Sync status';
     const summary = localError ? 'Local save paused' :
@@ -518,7 +701,7 @@
       paused && pending && !waiting ? 'Saved on this Mac · Upload paused' :
       paused ? 'Sync paused' : waiting ? 'Saving drafts on this Mac' :
       pending ? 'Saved on this Mac · Waiting to upload' :
-      !state.sync.configured ? 'On this Mac only' :
+      !state.sync.configured ? 'Saved on this Mac · Sync off' :
       count ? 'Review conflicting copies' :
       !state.pendingKnown ? 'Upload queue unavailable' :
       state.lastSync ? 'No notes waiting to upload in this space' : 'Ready to sync';
@@ -643,11 +826,54 @@
     return !!note && !note.trashed && !note.privacyLocked && !note.readOnly && !note.protected &&
       !note.conflict && window.LotsPrivacy.canAccessNote(note.id,note.notebookId);
   }
-  function renderList() {
+  function parentNotebook() {
+    if (state.view !== 'book') return null;
+    const child = book(state.book);
+    if (!child?.parentId || child.privacyLocked || child.parentId === child.id) return null;
+    const parent = book(child.parentId);
+    return parent && !parent.privacyLocked ? parent : null;
+  }
+  function subnotebookList() {
+    if (state.view !== 'book' || state.query.trim() || !book(state.book) || book(state.book).privacyLocked) return '';
+    const children = orderedChildren(state.notebooks.filter(b=>b.parentId===state.book && b.id!==state.book),state.book);
+    if (!children.length) return '';
+    if (state.closed.has('subnotebooks.' + state.book)) return '';
+    const counts = noteCounts();
+    return '<div class="ln-subbooks" role="group" aria-label="Subnotebooks">' + children.map(b=>{
+      const count = counts.get(b.id) || 0;
+      const cover = b.privacyLocked ? icon('lock') : coverMarkup(coverStyle(b.id),coverPhoto(b.id));
+      return '<button class="ln-subbook" data-book-id="'+escape(b.id)+'">'+cover+
+        '<span>'+escape(pretty(b.title))+'</span>'+(b.shared ? icon('people') : '')+
+        (b.privacyLocked ? '' : '<small aria-label="'+count+(count===1?' note':' notes')+'">'+count+'</small>')+
+        icon('chevron')+'</button>';
+    }).join('') + '</div>';
+  }
+  function rowTitle(title,words) {
+    if (!prefs.compactList || words.length || title.length < 28) return highlightMatch(title,words);
+    // Split on whitespace so a long project prefix cannot hide a distinguishing suffix.
+    const tail = title.match(/\s+\S.{0,13}$/u);
+    if (!tail || tail.index < 12) return escape(title);
+    return '<span class="ln-title-start">'+escape(title.slice(0,tail.index))+'</span><span class="ln-title-end">'+escape(tail[0])+'</span>';
+  }
+  function highlightMatch(text,words) {
+    const hits = words.slice(0,32).filter(w=>!w.startsWith('tag:')).map(w=>w.replace(/[.*+?^${}()|[\]\\]/g,'\\$&'));
+    if (!hits.length) return escape(text);
+    return text.split(new RegExp('('+hits.join('|')+')','iu')).map((s,i)=>
+      i%2 ? '<mark>'+escape(s)+'</mark>' : escape(s)).join('');
+  }
+  function renderList(matches) {
     const query = searches.parse(state.query);
-    const visible = visibleNotes(query);
+    const visible = matches ?? visibleNotes(query);
     if (editedSelection !== state.selected) editedSelection = '';
     $('.ln-outside').hidden = !keepEditing() || visible.some(n=>n.id===state.selected);
+    const parent = parentNotebook();
+    const back = $('.ln-parent-book');
+    back.hidden = !parent;
+    const pathButton = $('.ln-path-picker');
+    pathButton.hidden = !parent;
+    pathButton.title = parent ? 'Notebook path · '+notebookPath(state.book,true) : 'Notebook path';
+    back.title = parent ? 'Back to ' + pretty(parent.title) : 'Parent notebook';
+    back.setAttribute('aria-label', back.title);
     const title = $('.ln-list-title');
     const saved = activeSearch();
     title.textContent = saved?.name || viewName();
@@ -661,6 +887,9 @@
       : button('save-search', 'star', 'Save this search');
     $('.ln-results').setAttribute('aria-label', viewName());
     root.classList.toggle('compact-list', !!prefs.compactList);
+    const layout = $('.ln-listbar [data-action="toggle-density"]');
+    layout.title = prefs.compactList ? 'Switch to comfortable list' : 'Switch to compact list';
+    layout.setAttribute('aria-label',layout.title);
     const results = $('.ln-results');
     const restore = preserveRowFocus(results);
     const scroll = results.scrollTop;
@@ -673,16 +902,20 @@
     const trash = visibleTrashBooks();
     const empty = $('.ln-empty-trash');
     empty.hidden = state.view !== 'trash' || !!state.query.trim() || !(trash.length || visible.length);
-    results.innerHTML = (trash.length ? '<h2 class="ln-list-group">Notebooks</h2>' +
+    const subnotebooks = subnotebookList();
+    results.innerHTML = subnotebooks +
+        (trash.length ? '<h2 class="ln-list-group">Notebooks</h2>' +
         trash.map(trashBookRow).join('') + (batch.length && !hasPinned ? '<h2 class="ln-list-group">Notes</h2>' : '') : '') +
         (state.listOffset ? '<button class="ln-button" data-action="earlier-notes">Show earlier notes</button>' : '') +
         batch
             .map((n, index) => {
               let heading = '';
               if (hasPinned && index === 0) heading = 'Pinned';
-              else if (index && pinned.has(batch[index - 1].id) && !pinned.has(n.id)) heading = 'Notes';
-              const {text, imageId} = preview(n);
-              const summary = searching ? searches.excerpt(query.words,text,n.tags || []) : text.slice(0,260);
+              else if (state.view !== 'book' && index && pinned.has(batch[index - 1].id) && !pinned.has(n.id)) heading = 'Notes';
+              const {text, imageId, labels} = preview(n);
+              const file = searching && labels.find(label=>query.words.some(w=>label.toLocaleLowerCase().normalize('NFD').replace(/\p{M}/gu,'').includes(w)));
+              const summary = searching ? (file ? 'File · '+file : searches.excerpt(query.words,text,n.tags || [])) :
+                (imageId ? 'Image · ' : '')+text.slice(0,260);
               const sameBook = state.view === 'book' && n.notebookId === state.book;
               const path = (searching && !sameBook) || state.view === 'conflicts' ? notebookPath(n.notebookId,true) : '';
               const status = n.privacyLocked || n.protected ? 'Locked' : n.conflict ? 'Conflict copy' :
@@ -701,9 +934,9 @@
               return (heading ? '<h2 class="ln-list-group">' + heading + '</h2>' : '') +
                   '<button class="ln-row ' + (n.id === state.selected ? 'selected' : '') +
                   '" draggable="' + (!n.readOnly && !n.trashed && !n.privacyLocked) + '" data-note-id="' + escape(n.id) + '" aria-pressed="' + (n.id === state.selected) + '">' +
-                  thumbnail + '<strong title="' + escape(label) + '">' + escape(pretty(n.title)) + '</strong>' +
+                  thumbnail + '<strong title="' + escape(label) + '">' + rowTitle(pretty(n.title),query.words) + '</strong>' +
                   (path ? '<span class="ln-path" title="' + escape(path) + '">' + escape(path) + '</span>' : '') +
-                  (summary ? '<div class="excerpt' + (searching ? ' match' : '') + '">' + escape(summary) + '</div>' : '') +
+                  (summary ? '<div class="excerpt' + (searching ? ' match' : '') + '">' + highlightMatch(summary,query.words) + '</div>' : '') +
                   '<div class="ln-meta">' +
                   (pinned.has(n.id) ? '<span role="img" aria-label="Pinned" title="Pinned">' + icon('pinned') + '</span>' : '') +
                   (starred.has(n.id) ? '<span role="img" aria-label="Quick Access" title="Quick Access">' + icon('starred') + '</span>' : '') +
@@ -772,7 +1005,7 @@
         all: firstRun ? 'Write your first note' : 'No notes in this space',
         unavailable:'This search location is unavailable or locked.',
         quick:'Star a note to add it to Quick Access', tasks:'No open tasks', tag:'No notes with this tag',
-        book:'This notebook is empty', trash:'Trash is empty', templates:'No templates yet',
+        book:$('.ln-results .ln-subbooks') ? 'Choose a subnotebook from the list' : 'No notes in this notebook', trash:'Trash is empty', templates:'No templates yet',
         conflicts:'No conflict copies in this space', attachments:'No notes with attachments',
         pending:caughtUp ? 'All changes synced' : 'No pending changes'
       };
@@ -782,11 +1015,15 @@
       const actions = [];
       if (!state.busy && !inTrash) {
         if (state.view === 'unavailable') actions.push(['all','All Notes']);
-        else if (state.query) actions.push(['clear-search','Clear filters']);
+        else if (state.query) {
+          if (['book','tag','tasks','quick'].includes(state.view))
+            actions.push(['search-all','Search all notes in '+state.spaceTitle]);
+          actions.push(['clear-search', searches.parse(state.query).words.length ? 'Clear search' : 'Clear filters']);
+        }
         else if (state.view === 'all' || state.view === 'book' && !book(state.book)?.readOnly) {
           actions.push(['new-note','New Note']);
           if (state.view === 'all') {
-            actions.push(['import-upnote','Import from UpNote…']);
+            actions.push(['import-choices','Import notes…']);
             if (!state.sync.configured) actions.push(['sync-settings','Connect to Joplin…']);
           }
         } else if (state.view === 'pending' && !state.sync.configured) actions.push(['sync-settings','Connect to Joplin…']);
@@ -848,7 +1085,7 @@
     const cards = books
                       .map(item => {
                         const count = counts.get(item.id) || 0;
-                        const cover = coverMarkup(coverStyle(item.id), item.privacyLocked ? '' : covers?.image(item.id));
+                        const cover = coverMarkup(coverStyle(item.id), item.privacyLocked ? '' : coverPhoto(item.id));
                         const parent = book(item.parentId);
                         return '<button class="ln-book-card" data-book-id="' + escape(item.id) + '">' +
                             cover +
@@ -925,9 +1162,9 @@
       if (selected) notify('This note is unavailable, locked or outside the current results.');
       state.selected=visible[0]?.id || '';
     }
-    render();
+    render(false,visible);
     $('.ln-results').scrollTop=scroll;
-    revealSelection();
+    if (!$('.ln-results .ln-subbooks')) revealSelection();
   }
   function visitHistory(direction) {
     rememberPosition();
@@ -942,11 +1179,11 @@
     visitingHistory=true;
     try { restoreLocation(navigation[index]); } finally { visitingHistory=false; }
   }
-  function render(force = false) {
+  function render(force = false, matches, keepSidebar = false) {
     rememberPosition();
     if (!state.query) searchStart=null;
-    renderSidebar();
-    renderList();
+    if (!keepSidebar) renderSidebar();
+    renderList(matches);
     renderEditor(force);
     renderShelf();
     inspector?.refresh();
@@ -959,6 +1196,69 @@
       if (prefs.location !== location) {
         prefs.location = location;
         stored();
+      }
+    }
+  }
+  let tagIds = new Map();
+  function sortScope(view) {
+    if (view.view === 'book') return 'book:'+view.book;
+    if (view.view === 'tag') {
+      const id = tagIds.get(view.tag);
+      if (!id) return null;
+      return 'tag:'+view.spaceId+':'+id;
+    }
+    return 'default';
+  }
+  async function changeSorting(field, direction) {
+    const scope = sortScope(state);
+    if (!scope) throw Error('Refresh this tag before sorting.');
+    const next = {...prefs,sortByView:{...prefs.sortByView}};
+    if (field) searches.setSort(next,state,field,direction);
+    const rule = searches.sort(next,state);
+    await api.organization.sort(scope,field ? rule.field+':'+rule.direction : undefined);
+    await refresh();
+  }
+  const migrating = new Set();
+  function syncAppearance(snapshot) {
+    const tags = new Map(snapshot.tagTitles || []);
+    tagIds = new Map([...tags].map(([id,title])=>[title,id]));
+    const entries = organization.entries;
+    function seed(key, save) {
+      if (entries.has(key) || migrating.has(key)) return;
+      migrating.add(key);
+      save().catch(report).finally(()=>migrating.delete(key));
+    }
+    for (const b of organization.notebooks) {
+      if (b.privacyLocked) continue;
+      const value = covers?.original(b.id) || prefs.colors?.[b.id];
+      if (value) seed('cover.'+b.id,()=>api.organization.cover(b.id,value,true));
+    }
+    function migrateSort(view) {
+      const key = sortScope(view);
+      if (!key) return;
+      const rule = searches.sort(prefs,view);
+      seed('sort.'+key,()=>api.organization.sort(key,rule.field+':'+rule.direction,true));
+    }
+    if (prefs.sort || prefs.sortDirection) migrateSort({view:'all'});
+    for (const local of Object.keys(prefs.sortByView || {})) {
+      let parts;
+      try { parts=JSON.parse(local); } catch { continue; }
+      if (!Array.isArray(parts)) continue;
+      const [type,id,title]=parts;
+      if (type==='book' && pathIndex.has(id) && !pathIndex.get(id).privacyLocked) migrateSort({view:type,book:id});
+      if (type==='tag' && title) migrateSort({view:type,spaceId:id,tag:title});
+    }
+    for (const [key,entry] of entries) {
+      if (!key.startsWith('sort.')) continue;
+      const [kind,id,tag]=key.slice(5).split(':');
+      const view = kind==='default' ? {view:'all'} :
+        kind==='book' && pathIndex.has(id) ? {view:'book',book:id} :
+        kind==='tag' && tags.has(tag) ? {view:'tag',spaceId:id,tag:tags.get(tag)} : null;
+      if (!view) continue;
+      if (entry.d) searches.resetSort(prefs,view);
+      else if (typeof entry.v==='string' && /^(updated|created|title):(asc|desc)$/.test(entry.v)) {
+        const [field,direction]=entry.v.split(':');
+        searches.setSort(prefs,view,field,direction);
       }
     }
   }
@@ -990,6 +1290,7 @@
     }
     organization = window.LotsOrganization.index(accessible);
     pathIndex = new Map(organization.notebooks.map(b => [b.id,b]));
+    if (!window.LotsPrivacy.status().appLocked) syncAppearance(snapshot);
     for (const [key,entry] of organization.entries) {
       const [kind,id] = key.split('.');
       if (!id) continue;
@@ -1097,11 +1398,30 @@
       state.tag = id;
     const visible = visibleNotes();
     state.selected = visible.find(n => n.id === state.selected)?.id || visible[0]?.id || '';
-    render();
+    render(false,visible);
     $('.ln-results').scrollTop = 0;
-    revealSelection();
+    if ($('.ln-results .ln-subbooks')) rememberPosition();
+    else revealSelection();
   }
   async function openAppLink(kind,id) {
+    if (kind==='action') {
+      const url = new URL(id), params = url.searchParams;
+      const title = (params.get('title')||'').slice(0,255);
+      if (url.pathname==='/tag') {
+        if (title && tagIds.has(title)) selectView('tag',title);
+        return;
+      }
+      if (url.pathname==='/filter') return openSavedSearch(params.get('id'));
+      if (url.pathname==='/new-notebook') return bookDialog(false,title);
+      if (url.pathname!=='/new-note') return;
+      const bookID=params.get('notebook'), target=book(bookID);
+      if (!target || !privateNotebook(target) || target.readOnly) return notify('Choose a writable private notebook.');
+      return modal('Review incoming note','<p>'+escape(notebookPath(bookID))+'</p><label>Title<input name="title" value="'+escape(title)+'"></label><textarea name="body">'+escape(params.get('text')||'')+'</textarea>','Create',async data=>{
+        if (!privateNotebook(book(bookID))) throw Error('Notebook access changed.');
+        const created=await api.createNote(bookID,data.get('title'),'<p>'+escape(data.get('body')).replace(/\n/g,'<br>')+'</p>',2,'');
+        await refresh(created,true);
+      });
+    }
     const target = kind === 'note' ? state.linkSources?.find(n => n.id === id && !n.trashed &&
         window.LotsPrivacy.canAccessNote(id,n.notebookId)) : organization.notebooks.find(b =>
         b.id === id && !b.privacyLocked && !state.templateFolders.has(b.id));
@@ -1367,7 +1687,7 @@
   window.lotsCanUseNotebook = id => state.notebooks.some(b => b.id === id && !b.readOnly && !b.privacyLocked);
   window.lotsCanPickNote = id => state.linkSources?.some(n => n.id === id && !n.protected && !n.privacyLocked && !n.trashed) || false;
   window.lotsLinkPath = id => notebookPath(id,true);
-  async function newNote() {
+  async function newNote(checklist = false) {
     let target = state.view === 'book' ? book(state.book) : null;
     if (target?.readOnly) {
       notify('Choose a writable notebook to add a note.');
@@ -1376,7 +1696,8 @@
     const space = state.spaceId;
     const id = target?.id || await defaultNotebook();
     if (space !== state.spaceId) return;
-    const created = await api.createNote(id, '', '', 2, target?.shareId || '');
+    const body = checklist ? '<ul class="joplin-checklist"><li><input type="checkbox"> </li></ul>' : '';
+    const created = await api.createNote(id, '', body, 2, target?.shareId || '');
     if (space !== state.spaceId) return;
     state.view = 'book';
     state.book = id;
@@ -1385,12 +1706,12 @@
     await refresh(created);
     editor.focusTitle();
   }
-  function bookDialog(rename) {
+  function bookDialog(rename, initial = '') {
     const current = book(state.book);
     modal(
         rename ? 'Rename notebook' : 'New notebook',
         '<label for="ln-name">Name</label><input id="ln-name" name="title" required maxlength="255" autocomplete="off" placeholder="Notebook name" value="' +
-            escape(rename ? current?.title : '') + '">' +
+            escape(rename ? current?.title : initial) + '">' +
             (rename ? '' :
                       '<label for="ln-parent">Location</label><select id="ln-parent" name="parent">' +
                      notebookOptions(state.view === 'book' ? state.book : '', true) + '</select>'),
@@ -1409,9 +1730,10 @@
             const seen = new Set();
             while (parent && !seen.has(parent.id)) {
               seen.add(parent.id);
-              state.closed.delete(parent.id);
+              state.expandedBooks.add(parent.id);
               parent = book(parent.parentId);
             }
+            saveTreeState();
           }
           state.query = '';
           $('[data-action="search"]').value = '';
@@ -1432,6 +1754,110 @@
     updatePaneLimits();
     renderEditor();
   }
+  let backupRunning = false;
+  function nextBackup(config) {
+    return (config.last || config.scheduledAt || 0) + config.hours * 3600000;
+  }
+  function showBackupStatus() {
+    const status = root.querySelector('[data-backup-status]');
+    if (!status) return;
+    const config = prefs.backups?.library;
+    const now = root.querySelector('[data-open="backup-now"]');
+    now.hidden = !config?.folder;
+    now.disabled = backupRunning;
+    const edit = root.querySelector('[data-open="library-backups"]');
+    edit.disabled = backupRunning;
+    edit.textContent = config?.folder ? 'Manage backups…' : 'Set up backups…';
+    const lines = [({1:'Hourly',24:'Daily',168:'Weekly'})[config?.hours] || 'Off'];
+    if (config?.folder) {
+      lines.push(config.folder);
+      if (config.last) {
+        lines.push('Last backup · '+new Date(config.last).toLocaleString());
+        if (config.summary) lines.push(config.summary);
+      }
+      if (config.hours && !config.failed) {
+        const next = nextBackup(config);
+        lines.push(next <= Date.now() ? 'Due now' : 'Next backup · '+new Date(next).toLocaleString());
+      }
+      if (config.failed) lines.push('Last attempt failed. Check the folder and available storage.'+
+        (config.hours ? ' Retrying automatically.' : ''));
+    }
+    if (backupRunning) lines.push('Backup in progress…');
+    status.textContent = lines.join('\n');
+  }
+  async function runBackup(id,config) {
+    if (backupRunning) throw Error('A backup is already in progress.');
+    backupRunning = true;
+    showBackupStatus();
+    try {
+      const library = id === 'library';
+      await flushDrafts(library ? undefined : id);
+      const result = await window.LotsExport.backup(id,config);
+      const name = library ? result.name : result;
+      if (library) config.summary = result.notes+' notes · '+result.files+' attachments · '+result.sharedBooks+' shared notebooks · '+result.skipped+' notes excluded';
+      config.last = Date.now();
+      config.name = name;
+      config.failed = false;
+      config.history = [name,...(config.history||[])].slice(0,config.keep);
+    } catch (error) {
+      config.failed = true;
+      throw error;
+    } finally {
+      backupRunning = false;
+      config.attempt = Date.now();
+      stored();
+      showBackupStatus();
+    }
+  }
+  async function scheduledBackups() {
+    if (backupRunning || !root.dataset.ready || window.LotsPrivacy.status().appLocked) return;
+    for (const [id,config] of Object.entries(prefs.backups||{})) {
+      if (!config.hours || !config.folder || (id !== 'library' && !backupNotebook(pathIndex.get(id)))) continue;
+      if (Date.now()<nextBackup(config) || Date.now()-(config.attempt||0)<300000) continue;
+      const retrying = config.failed;
+      try { await runBackup(id,config); } catch {
+        if (!retrying) notify(id === 'library' ? 'Backup failed. Check Settings → Backups.' : 'Backup paused. Check Local backups in notebook settings.');
+      }
+    }
+  }
+  function backupSettings(id) {
+    if (backupRunning) throw Error('A backup is already in progress.');
+    const library = id === 'library';
+    if (!library && !backupNotebook(book(id))) throw Error('Choose an accessible, unprotected notebook.');
+    const existing = prefs.backups?.[id] || {};
+    const status = existing.last ? new Date(existing.last).toLocaleString() : 'No completed backup';
+    const scope = library ? 'Private and shared notebooks across all spaces' : escape(notebookPath(id))+' and nested notebooks';
+    const close = modal(library ? 'Automatic backups' : 'Local backups','<p>'+scope+'. Copies are unencrypted. Choose a private local folder.</p>'+
+      '<p>Last success · '+escape(status)+(existing.failed?' · Latest attempt failed':'')+'</p>'+
+      '<p style="overflow-wrap:anywhere">'+escape(existing.folder||'No destination selected')+'</p>'+
+      '<label>While open and unlocked<select name="hours">'+[[0,'Off'],[1,'Hourly'],[24,'Daily'],[168,'Weekly']].map(([v,t])=>'<option value="'+v+'" '+(v===(existing.hours ?? (library ? 24 : 0))?'selected':'')+'>'+t+'</option>').join('')+'</select></label>'+
+      '<label>Recent copies before archiving<select name="keep">'+[3,10,30,90].map(v=>'<option '+(v===(existing.keep||10)?'selected':'')+'>'+v+'</option>').join('')+'</select></label>'+
+      '<label><input type="checkbox" name="attachments" '+(existing.attachments===false?'':'checked')+'> Include attachments (otherwise restored file links will be disconnected)</label>'+
+      '<label><input type="checkbox" name="change"> Choose a new folder</label>'+
+      '<label><input type="checkbox" name="now" '+(library&&!existing.folder?'checked':'')+'> Back up now</label>'+
+      '<details><summary>Recent copies</summary>'+ (existing.history||[]).map(name=>'<p>'+escape(name)+'</p>').join('')+
+      '<p>Older copies move to Archived snapshots and stay on disk.</p></details>'+
+      '<button type="button" class="ln-button" id="ln-restore-local">Restore a dated folder…</button>',
+      'Save', async values=>{
+        const hours=Number(values.get('hours'));
+        const keep=Number(values.get('keep')), attachments=values.has('attachments');
+        let config={...existing,hours,keep,attachments};
+        if (values.get('change') || (!existing.folder && (hours || values.get('now')))) {
+          const dest=await window.LotsExport.chooseBackupFolder();
+          if (!dest) return;
+          config={...dest,hours,keep,attachments};
+        }
+        if (backupRunning) throw Error('Wait for the current backup to finish.');
+        // Respect an unchecked “Back up now” on first setup.
+        if (hours && !config.last && !values.has('now') && (!existing.hours || !config.scheduledAt))
+          config.scheduledAt = Date.now();
+        prefs.backups ||= {};
+        prefs.backups[id]=config; stored(); showBackupStatus();
+        if (values.get('now')) { await runBackup(id,config); notify(library ? 'Library backup saved.' : 'Notebook backup saved.'); }
+      });
+    root.querySelector('.ln-dialog').classList.add('ln-backup-settings');
+    root.querySelector('#ln-restore-local').onclick=()=>{close();act('import-portable').catch(report);};
+  }
   function menuForBook(anchor, point) {
     const target = book(state.book);
     if (!target || target.privacyLocked) return;
@@ -1440,6 +1866,8 @@
     return openMenu(anchor,[
       writable && ['new-note', 'new-note', 'New note'],
       writable && ['new-book', 'new-book', 'New subnotebook…'],
+      state.notebooks.some(b=>b.parentId===target.id && sidebarValue('muted.'+b.id)!=='1') &&
+        ['toggle-subnotebooks','books',state.closed.has('subnotebooks.'+target.id) ? 'Show subnotebooks' : 'Hide subnotebooks'],
       ['copy-book-link','link','Copy App Link'],
       ['organize-book','move','Organize',[
         writable && ['rename-book','text','Rename notebook…'],
@@ -1455,6 +1883,7 @@
       ]],
       ['manage-book','lock','Access and storage',[
         ['offline-book','pin',(prefs.offlineBooks||[]).includes(target.id)?'Remove offline pin':'Keep notebook offline'],
+        backupNotebook(target) && ['backup','settings','Local backups…'],
         ['storage','settings','Attachment storage…'],
         ['book-lock','lock',local ? 'Lock notebook now' : 'Protect notebook…'],
         local && ['book-unprotect','lock','Remove notebook lock…']
@@ -1479,10 +1908,12 @@
     const star = ['star',starred.has(n.id)?'starred':'star',starred.has(n.id)?'Remove from Quick Access':'Add to Quick Access'];
     return openMenu(anchor,[
       n.conflict && ['keep-both','copy','Compare conflict copies…'],
+      writable && ['move','move','Move to notebook…'],
       ['copy-note-link','link','Copy App Link'],
       ['organize-note','move','Organize',[
         context && pin, context && star,
-        writable && ['move','move','Move to notebook…'],
+        state.view==='book' && !state.query && !book(state.book)?.readOnly && ['rank-up','sort','Move up in notebook'],
+        state.view==='book' && !state.query && !book(state.book)?.readOnly && ['rank-down','sort','Move down in notebook'],
         writable && ['memberships','books','Add to notebooks…'],
         writable && ['edit-tags','tags','Edit tags…'],
         ['note-lock','lock',locked ? 'Lock note now' : 'Protect note…'],
@@ -1839,6 +2270,11 @@
     search();
     input.select();
   }
+  function saveTreeState() {
+    prefs.closed = [...state.closed];
+    prefs.expandedBooks = [...state.expandedBooks];
+    stored();
+  }
   function notebookTree(id) {
     const ids = new Set([id]);
     const children = new Map();
@@ -1854,7 +2290,10 @@
     return '<p>'+escape(state.spaceTitle)+' · '+tree.size+' notebooks · '+count+' visible notes in the tree.</p>';
   }
   function privateNotebook(folder) {
-    if (!folder || folder.readOnly || folder.privacyLocked || organization.scope(folder.id) !== '') return false;
+    return backupNotebook(folder) && !folder.readOnly && organization.scope(folder.id) === '';
+  }
+  function backupNotebook(folder) {
+    if (!folder || folder.privacyLocked || organization.scope(folder.id) === null) return false;
     const visited = new Set();
     for (let id=folder.id;id;id=pathIndex.get(id).parentId) {
       if (!pathIndex.has(id) || visited.has(id) || window.LotsPrivacy.isProtected(id)) return false;
@@ -2210,6 +2649,11 @@
     });
   }
   async function act(action, anchor) {
+    if (action.startsWith('ancestor-')) {
+      const id = action.slice(9);
+      if (id!==state.book && book(id)) await openBook(id);
+      return;
+    }
     const n = shownNote();
     if (action.startsWith('filter-') && Object.hasOwn(searches.filters,action.slice(7))) {
       const input = $('[data-action="search"]');
@@ -2331,7 +2775,16 @@
       }
       case 'disable-app-lock': return window.LotsPrivacy.disableApp();
       case 'privacy-settings': return lockSettings();
+      case 'public-policy': return api.openExternal('https://walt11.github.io/LotsOfNotes/privacy/');
+      case 'privacy-contact': return api.openExternal('https://github.com/walt11/LotsOfNotes/issues');
       case 'templates': return selectView('templates');
+      case 'library-backups': return backupSettings('library');
+      case 'backup-now':
+        if (!prefs.backups?.library?.folder) return backupSettings('library');
+        await runBackup('library',prefs.backups.library);
+        notify('Library backup saved.');
+        return;
+      case 'backup': return backupSettings(state.book);
       case 'export-portable':
       case 'export-portable-note': {
         const folder = book(state.book);
@@ -2411,9 +2864,12 @@
             if (folder) notify('Exported '+rows.length+' notes to '+folder+'.');
           });
       }
+      case 'import-other':
+        return modal('Import notes from another app','<p>Evernote · ENEX<br>Apple Notes or Bear · Markdown or HTML<br>Simplenote · JSON or text<br>Google Keep · JSON</p><p>Choose extracted files. This imports note text and basic formatting. Attachments, tags, dates, trash and folder structure are not transferred. Keep your original export.</p>','Choose files…',()=>{setTimeout(()=>act('import-text-export').catch(report),0);});
+      case 'import-text-export':
       case 'import-md': {
         const selected = state.view === 'book' ? book(state.book) : null;
-        const documents = await api.chooseMarkdownFiles();
+        const documents = await api.chooseMarkdownFiles(action==='import-text-export');
         if (!documents.length) return;
         const choices = state.notebooks.filter(b => !b.readOnly && !b.privacyLocked && !state.templateFolders.has(b.id));
         const target = choices.find(b=>b.id===selected?.id);
@@ -2421,7 +2877,7 @@
           escape(notebookPath(b.id,true) || b.title)+(b.shared?' (shared)':'')+'</option>').join('');
         let destination='', share='', stop=false;
         modal('Import Markdown',
-          '<p>Create one new note per file. To resume a stopped or interrupted batch, choose the same files and notebook again.</p>'+
+          '<p>Create a new note for each entry. To resume a stopped or interrupted batch, choose the same files and notebook again.</p>'+
           '<label for="ln-md-book">Destination notebook</label><select id="ln-md-book" name="book">'+
           '<option value="">Private Inbox</option>'+options+'</select><p role="status"></p>',
           'Import '+documents.length+(documents.length===1?' note':' notes'), async values => {
@@ -2462,6 +2918,9 @@
         return;
       }
 
+      case 'import-choices':
+        return openMenu(anchor?.isConnected ? anchor : $('[data-action="compose-options"]'),[['import-upnote','books','Import from UpNote…'],['import-md','text','Markdown files…'],
+          ['import-portable','books','Markdown with files and folders…'],['import-other','books','Other apps…']]);
       case 'import-upnote': {
         const plan = await window.LotsUpNote.chooseExport();
         if (plan) showUpNotePreview(plan);
@@ -2475,12 +2934,33 @@
         return;
       case 'library-menu':
         return openMenu(anchor,[['all','notes','All Notes'],['shelf','books','Notebooks'],
+          ['sidebar-organizer','books','Organize sidebar'],['batch-tags','tags','Manage tags'],
           window.LotsClipper.failedCount?.() && ['retry-clip','new-note','Retry failed clip ('+window.LotsClipper.failedCount()+')'],
           ['attachments','attach','With attachments'],['pending','sync','Pending sync'],['conflicts','copy','Conflict copies'],
           ['shared','shared','Shared Notebooks'],['templates','copy','Templates'],['from-template','new-note','New from template…'],
-          ['import-md','text','Import Markdown files…'], ['import-portable','books','Import Markdown with files and folders…'], ['import-upnote','books','Import from UpNote…'],['app-lock','lock',window.LotsPrivacy.status().appEnabled ? 'Lock app now' : 'Set up app lock…'],
+          ['import-other','books','Import from another app…'], ['import-md','text','Import Markdown files…'], ['import-portable','books','Import Markdown with files and folders…'], ['import-upnote','books','Import from UpNote…'],['app-lock','lock',window.LotsPrivacy.status().appEnabled ? 'Lock app now' : 'Set up app lock…'],
           window.LotsPrivacy.status().appEnabled && ['disable-app-lock','lock','Remove app lock…'],
           ['reset-layout','sidebar','Reset pane widths'], ['sync-settings','cloud','Sync settings…']]);
+      case 'book-path': {
+        const rows = [], seen = new Set();
+        for (let p = book(state.book); p && !p.privacyLocked && !seen.has(p.id); p = book(p.parentId)) {
+          seen.add(p.id);
+          rows.unshift(['ancestor-'+p.id, p.id===state.book?'check':'book', pretty(p.title)]);
+        }
+        return openMenu(anchor,rows);
+      }
+      case 'parent-book': {
+        const parent = parentNotebook();
+        if (!parent || state.busy) return;
+        const child = state.book;
+        const prior = navigation[historyIndex-1];
+        if (prior?.view === 'book' && prior.book === parent.id && !prior.query) visitHistory(-1);
+        else await openBook(parent.id);
+        const row = $('.ln-subbook[data-book-id="'+CSS.escape(child)+'"]');
+        row?.focus({preventScroll:true});
+        row?.scrollIntoView({block:'nearest'});
+        return;
+      }
       case 'history-back': return visitHistory(-1);
       case 'history-forward': return visitHistory(1);
       case 'show-notebook': if (n && book(n.notebookId)) selectView('book',n.notebookId); return;
@@ -2494,8 +2974,21 @@
       case 'conflicts':
       case 'shared':
         return selectView(action);
+      case 'compose-options': {
+        const destination = state.view==='book' ? book(state.book) : null;
+        const label = destination ? pretty(destination.title) : 'Inbox';
+        return openMenu(anchor,[
+          state.view!=='templates' && !destination?.readOnly && !destination?.privacyLocked &&
+            ['new-checklist','tasks','Checklist in '+label],
+          ['from-template','copy','New from template…'],
+          ['import-choices','books','Import notes…']
+        ]);
+      }
+      case 'new-checklist': return newNote(true);
       case 'new-note':
         return state.view === 'templates' ? act('from-template') : newNote();
+      case 'sidebar-organizer': return sidebarOrganizer();
+      case 'batch-tags': return batchTags();
       case 'new-book':
         return bookDialog(false);
       case 'trash-book':
@@ -2570,25 +3063,43 @@
           stored(); render();
         });
       }
+      case 'rank-up':
+      case 'rank-down': {
+        if (!n || n.privacyLocked || state.view!=='book' || state.query || book(state.book)?.readOnly) return;
+        const ids = visibleNotes().filter(x=>!x.privacyLocked && !x.protected).map(x=>x.id);
+        const here = ids.indexOf(n.id), there = here + (action==='rank-up' ? -1 : 1);
+        if (here<0 || !ids[there] || pinned.has(n.id)!==pinned.has(ids[there])) {
+          notify('Already at the edge of this group.');
+          return;
+        }
+        [ids[here],ids[there]]=[ids[there],ids[here]];
+        const id = state.book;
+        await api.organization.arrange(id,ids,organization.entries.get('order.'+id)?.t);
+        await refresh(n.id);
+        return;
+      }
       case 'sort': {
+        const savedOrder = state.view==='book' && organization.entries.get('order.'+state.book);
+        const manual = savedOrder && !savedOrder.d && !searches.hasSort(prefs,state);
         const sort = window.LotsSearches.sort(prefs, state);
-        const field = (id, symbol, label) => ['sort-' + id, sort.field === id ? 'check' : symbol, label, sort.field === id];
+        const field = (id, symbol, label) => ['sort-' + id, !manual && sort.field === id ? 'check' : symbol, label, !manual && sort.field === id];
         const order = (id, label) => ['order-' + id, sort.direction === id ? 'check' : 'sort', label, sort.direction === id];
         return openMenu(anchor, [
           field('updated','clock','Last updated'), field('created','new-note','Date created'), field('title','text','Title'),
-          order('asc', sort.field === 'title' ? 'A to Z' : 'Oldest first'),
-          order('desc', sort.field === 'title' ? 'Z to A' : 'Newest first'),
-          window.LotsSearches.hasSort(prefs,state) && ['sort-inherit', 'restore', 'Use default sort'],
+          !manual && order('asc', sort.field === 'title' ? 'A to Z' : 'Oldest first'),
+          !manual && order('desc', sort.field === 'title' ? 'Z to A' : 'Newest first'),
+          savedOrder && !savedOrder.d ? ['sort-inherit',manual?'check':'restore',manual?'Manual order':'Use manual order',!!manual] :
+            searches.hasSort(prefs,state) && ['sort-inherit', 'restore', 'Use default sort'],
           ['list-density', 'list', prefs.compactList ? 'Show note previews' : 'Show compact list']
         ]);
       }
+      case 'toggle-density':
       case 'list-density':
         prefs.compactList = !prefs.compactList;
         stored();
         return renderList();
       case 'sort-inherit':
-        window.LotsSearches.resetSort(prefs, state);
-        stored(); return renderList();
+        return changeSorting();
       case 'order-asc':
       case 'order-desc':
       case 'sort-updated':
@@ -2598,8 +3109,17 @@
         const field = action.startsWith('order-') ? current.field : action.slice(5);
         const direction = action.startsWith('order-') ? action.slice(6) :
           field === current.field ? current.direction : undefined;
-        window.LotsSearches.setSort(prefs, state, field, direction);
-        stored(); return renderList();
+        return changeSorting(field,direction);
+      }
+      case 'toggle-subnotebooks': {
+        const key = 'subnotebooks.'+state.book;
+        if (!state.closed.delete(key)) state.closed.add(key);
+        prefs.closed = [...state.closed];
+        stored();
+        renderList();
+        $('.ln-results').scrollTop = 0;
+        renderEditor();
+        return;
       }
       case 'book-actions':
         return menuForBook(anchor);
@@ -2657,10 +3177,11 @@
         };
         if(!safe(n))throw Error('Choose an unprotected private note.');
         const items=visibleNotes().filter(safe);
-        return modal('Merge into a new note','<p>Originals will be kept. Select private notes in list order.</p><input name="title" required value="Merged note"><div style="max-height:40vh;overflow:auto">'+items.map(row=>'<label><input type="checkbox" name="notes" value="'+escape(row.id)+'" '+(row.id===n.id?'checked':'')+'>'+escape(pretty(row.title))+'</label>').join('')+'</div>','Merge',async values=>{
+        const close=modal('Combine notes','<p>Choose notes in reading order. Originals will be kept.</p><input name="title" required value="Merged note"><select name="output"><option value="note">Create merged note</option><option value="file">Export one Markdown document</option></select><div class="ln-merge-rows" style="max-height:30vh;overflow:auto"></div><details><summary>Combined text preview</summary><pre style="white-space:pre-wrap;max-height:25vh;overflow:auto"></pre></details>','Continue',async values=>{
           const ids=values.getAll('notes');
           if(ids.length<2)throw Error('Select at least two notes.');
           await Promise.all(ids.map(id=>drafts.flush(id)));
+          if (values.get('output')==='file') return window.LotsExport.combined(ids.map(id=>items.find(row=>row.id===id)));
           const snapshot=window.LotsPrivacy.filterSnapshot(await api.snapshot());
           const parts=[];
           for(const id of ids){
@@ -2672,6 +3193,21 @@
           const id=await api.createNote(n.notebookId,values.get('title'),parts.join('<hr>'),2);
           await refresh(id,true);
         });
+        const rows = root.querySelector('.ln-merge-rows');
+        function previewMerge() {
+          rows.nextElementSibling.querySelector('pre').textContent = [...rows.querySelectorAll('input:checked')].map(box=>{
+            const row=items.find(item=>item.id===box.value);
+            return pretty(row.title)+'\n'+(row.markupLanguage===1?row.body:window.LotsMarkdown.fromHTML(row.body));
+          }).join('\n\n');
+        }
+        for (const item of items) {
+          const row=document.createElement('div');
+          row.innerHTML='<button type="button" aria-label="Move earlier">↑</button><button type="button" aria-label="Move later">↓</button><label><input type="checkbox" name="notes" value="'+escape(item.id)+'" '+(item.id===n.id?'checked':'')+'>'+escape(pretty(item.title))+'</label>';
+          row.firstChild.onclick=()=>{ row.previousElementSibling?.before(row); previewMerge(); };
+          row.children[1].onclick=()=>{ row.nextElementSibling?.after(row); previewMerge(); };
+          rows.append(row);
+        }
+        rows.onchange=previewMerge;previewMerge();return close;
       }
       case 'note-menu':
         return menuForNote(anchor);
@@ -2707,15 +3243,17 @@
           return;
         return modal(
             'Move note',
-            '<label for="ln-to">Notebook</label><select name="to" id="ln-to">' +
+            '<p>Moving changes the home notebook. To keep the current home, choose Add to notebooks.</p><label for="ln-to">Notebook</label><select name="to" id="ln-to">' +
                 notebookOptions(n.notebookId) + '</select>',
             'Move', async data => {
               await drafts.flush(n.id);
               const target = String(data.get('to'));
               const live = state.notes.find(item => item.id === n.id);
+              const location = {...currentLocation(), ...capturePosition()}, space = state.spaceId;
               await api.saveNote(n.id, {notebookId: target}, live.updatedAt);
               selectView('book', target);
               await refresh(n.id, true);
+              offerFilingUndo(live,location,space,false);
             });
       case 'empty-trash': {
         if (state.view !== 'trash' || state.query.trim()) return;
@@ -2735,8 +3273,10 @@
       case 'trash-note':
         if (n) {
           await drafts.flush(n.id);
+          const location = {...currentLocation(), ...capturePosition()}, space = state.spaceId;
           await api.trashNote(n.id);
           await refresh();
+          offerFilingUndo(n,location,space,true);
         }
         return;
       case 'restore':
@@ -2872,13 +3412,18 @@
     if (!target.closest('.ln-menu') && menu) closeMenu();
     if (target.dataset.section) {
       const id = target.dataset.section;
-      if (state.closed.has(id))
-        state.closed.delete(id);
-      else
+      if (target.classList.contains('disclose')) {
+        // Only explicit disclosures open branches. Closing a parent also folds
+        // its descendants, without changing the separate notes-list section.
+        if (state.expandedBooks.has(id)) {
+          for (const child of notebookTree(id)) state.expandedBooks.delete(child);
+        } else state.expandedBooks.add(id);
+      } else if (!state.closed.delete(id)) {
         state.closed.add(id);
-      prefs.closed = [...state.closed];
-      stored();
+      }
+      saveTreeState();
       renderSidebar();
+      root.querySelector('.ln-sidebar [data-section="' + CSS.escape(id) + '"]')?.focus({preventScroll:true});
       return;
     }
     if (target.closest('.ln-sidebar') && target.matches('.ln-nav,[data-saved-search]')) closeDrawer(true);
@@ -2969,7 +3514,14 @@
     event.dataTransfer.effectAllowed = 'copyMove';
   });
   function notebookDrop(event) {
-    const target = event.target.closest('.ln-bookrow [data-book-id], .ln-book-card[data-book-id]');
+    const row=event.target.closest('.ln-results .ln-row[data-note-id]');
+    if (row && draggingNote && !event.altKey && state.view==='book' && !state.query &&
+        !book(state.book)?.readOnly && row.dataset.noteId!==draggingNote &&
+        event.dataTransfer?.types.includes('application/x-lotsofnotes-note') &&
+        pinned.has(draggingNote)===pinned.has(row.dataset.noteId)) {
+      return {target:row,reorder:true};
+    }
+    const target = event.target.closest('.ln-bookrow [data-book-id], .ln-book-card[data-book-id], .ln-subbook[data-book-id]');
     if (!draggingNote || !target || !event.dataTransfer?.types.includes('application/x-lotsofnotes-note')) return null;
     const note = state.notes.find(item => item.id === draggingNote), dest = book(target.dataset.bookId);
     if (!note || note.privacyLocked || note.readOnly || note.trashed || !dest || dest.privacyLocked || dest.readOnly ||
@@ -2995,14 +3547,30 @@
     clearDrop();
     if (!drop || event.dataTransfer.getData('application/x-lotsofnotes-note') !== draggingNote) return;
     event.preventDefault(); event.stopPropagation();
+    if (drop.reorder) {
+      const ids=visibleNotes().filter(n=>!n.privacyLocked && !n.protected).map(n=>n.id);
+      const from=ids.indexOf(draggingNote), to=ids.indexOf(drop.target.dataset.noteId);
+      const folder=state.book;
+      draggingNote='';
+      if (from<0 || to<0) return;
+      ids.splice(to,0,ids.splice(from,1)[0]);
+      try {
+        await api.organization.arrange(folder,ids,organization.entries.get('order.'+folder)?.t);
+        await refresh();
+      } catch(error) { report(error); }
+      return;
+    }
     const {note, dest} = drop, additional = event.altKey;
+    const location = {...currentLocation(), ...capturePosition()}, space = state.spaceId;
     draggingNote = '';
     try {
       await drafts.flush(note.id);
       if (additional) await api.organization.setMembership(note.id, dest.id, true);
       else await api.saveNote(note.id, {notebookId:dest.id}, note.updatedAt);
       await refresh();
+      if (space!==state.spaceId) return;
       notify((additional ? 'Added to ' : 'Moved to ') + dest.title + '.');
+      if (!additional) offerFilingUndo(note,location,space,false);
     } catch (error) { report(error); }
   });
   function paneRange(which) {
@@ -3079,6 +3647,8 @@
     }
     if (!state.query && !searchStart && state.view !== 'unavailable')
       searchStart = {...currentLocation(), ...capturePosition(),spaceId:state.spaceId};
+    const sameScope = !target && !isShelf() && state.view!=='unavailable';
+    const previousShortcut = activeSearch()?.id;
     if (target) Object.assign(state,target);
     else if (isShelf() || state.view === 'unavailable') state.view='all';
     state.query = value;
@@ -3087,7 +3657,7 @@
     const visible = visibleNotes();
     if (!visible.some(n => n.id === state.selected))
       state.selected = visible[0]?.id || '';
-    render();
+    render(false,visible,sameScope && activeSearch()?.id===previousShortcut);
     $('.ln-results').scrollTop=0;
     revealSelection();
   }
@@ -3142,6 +3712,33 @@
       focusRow(index + (event.key === 'ArrowDown' ? 1 : -1));
     }
   });
+  // Zoom the whole workspace without changing note formatting.
+  const frame = paneIPC && require('electron').webFrame;
+  if (frame) {
+    const zoom = factor => frame.setZoomFactor(Math.min(2, Math.max(0.6, factor)));
+    window.addEventListener('keydown', e => {
+      if (root.hidden || e.isComposing || e.altKey || e.ctrlKey || !(e.shiftKey || e.metaKey)) return;
+      // Preserve + and _ in text fields. Keypad and Command shortcuts work while typing.
+      if (!e.metaKey && !e.code.startsWith('Numpad') &&
+          (e.target.isContentEditable || e.target.matches?.('input,textarea'))) return;
+      const reset = e.metaKey && e.key === '0';
+      const step = ['+', '='].includes(e.key) ? 1 : ['-', '_'].includes(e.key) ? -1 : 0;
+      if (!reset && !step) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      zoom(reset ? 1 : (Math.round(frame.getZoomFactor() * 10) + step) / 10);
+    }, true);
+    window.addEventListener('wheel', e => {
+      // Chromium delivers trackpad pinches as Ctrl-wheel. Shift may remap the wheel to X.
+      if (root.hidden || e.altKey || e.metaKey || !(e.shiftKey || e.ctrlKey)) return;
+      const units = e.deltaMode === 1 ? 32 : e.deltaMode === 2 ? 100 : 1;
+      const delta = (e.deltaY || (e.shiftKey && e.deltaX)) * units;
+      if (!delta) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      zoom(frame.getZoomFactor() * Math.exp(-delta * (e.ctrlKey ? 0.01 : 0.001)));
+    }, { capture: true, passive: false });
+  }
   document.addEventListener('keydown', e => {
     if (root.hidden || state.busy || e.isComposing || root.querySelector('[aria-modal="true"]'))
       return;
@@ -3271,6 +3868,19 @@
       }
     });
     editor = window.LotsEditor.mount($('.ln-write'), {
+      playVideo:url=>paneIPC?.send('lots:video',url),
+      localLink:()=>paneIPC?.invoke('lots:pick-local'),
+      copyHeading:link=>require('electron').clipboard.writeText(link),
+      async newLinkedNote(title,id) {
+        const source=shownNote();
+        if (source?.id!==id || source.shareId || source.readOnly || source.privacyLocked) throw Error('Choose a private note.');
+        const target=await api.createNote(source.notebookId,title,'',2,'');
+        await refresh(); return target;
+      },
+      async addTag(title,id) {
+        await api.changeTag(id,{title},true);
+        await refresh();
+      },
       onChange(changes) {
         const row = state.notes.find(n => n.id === changes.id);
         if (!row || row.readOnly)
@@ -3324,6 +3934,7 @@
         } catch(error){report(error);}
       },
       onOpenExternal(url) {
+        if (url.startsWith('lotsofnotes://local/')) return paneIPC?.invoke('lots:show-local',url).catch(report);
         const link = /^lotsofnotes:\/\/(note|notebook)\/([a-f0-9]{32})\/?$/i.exec(url);
         if (link) return openAppLink(link[1].toLowerCase(),link[2].toLowerCase()).catch(report);
         return api.openExternal(url).catch(report);
@@ -3347,6 +3958,7 @@
     pathIndex.clear(); state.conflictCount = state.pendingCount = 0;
     state.linkSources = []; state.notes = []; state.notebooks = []; state.trashedNotebooks = []; openedVersion = '';
     $('.ln-toast').hidden = true;
+    $('.ln-toast').replaceChildren();
     editor?.clear(); renderSidebar(); renderList(); renderEditor(); renderShelf();
     refresh(undefined, true).catch(report);
   });
@@ -3366,8 +3978,11 @@
         starred.add(id);
       for (const id of prefs.pins || [])
         pinned.add(id);
-      state.closed = new Set(prefs.closed || []);
-      prefs.compactList ??= true;
+      // Older versions stored closed notebook IDs alongside section names.
+      // Keep section preferences. Previously unseen branches start folded.
+      state.closed = new Set((prefs.closed || []).filter(key => !/^[a-f0-9]{32}$/i.test(key)));
+      state.expandedBooks = new Set(prefs.expandedBooks || []);
+      prefs.compactList ??= false;
       state.spaceId = prefs.spaceId || 'personal';
       if (prefs.location) {
         const [view, bookId, tag, selected, savedId] = JSON.parse(prefs.location);
@@ -3389,7 +4004,7 @@
       prefs = {};
     }
     covers = window.LotsCovers.open(prefsKey);
-    covers.ready.then(() => { renderSidebar(); renderShelf(); }).catch(report);
+    await covers.ready.catch(report);
     setUpEditor();
     finder = window.LotsFindReplace.mount($('.ln-find'), {
       getNote: shownNote, getBody: () => $('.ln-write:not([hidden]) .lon-rich')
@@ -3397,10 +4012,13 @@
     writingSettings = window.LotsWritingSettings.mount(root, {
       get: () => prefs.writing, save: value => {
         const changeTutorials = !!value.showTutorials !== !!prefs.writing?.showTutorials;
+        const changeTree = value.tree !== (prefs.writing?.tree || 'classic');
         prefs.writing = value; stored();
+        if (changeTree && !root.hidden) renderSidebar();
         if (paneNote) paneIPC.send('lots:writing-pane', {action:'writing-settings', writing:value});
         if (changeTutorials) refresh().catch(report);
       },
+      showBackupStatus,
       hasDraft: () => accessibleDrafts().length > 0,
       onAction: action => act(action).catch(report),
       onAccountChange: () => refresh().then(() => editor?.refreshAttachments()).catch(report)
@@ -3425,6 +4043,13 @@
     updatePaneLimits();
     await refresh();
     root.dataset.ready = 'true';
+    if (!window.lotsBackupTimer) {
+      const checkBackups = () => scheduledBackups().catch(report);
+      window.lotsBackupTimer = setInterval(checkBackups,60000);
+      window.addEventListener('focus', checkBackups);
+      window.addEventListener('lots-privacy-change', checkBackups);
+      checkBackups();
+    }
     window.LotsClipper.start({
       openAppLink: (kind,id) => openAppLink(kind,id).catch(report),
       getNotebooks: () => state.notebooks,

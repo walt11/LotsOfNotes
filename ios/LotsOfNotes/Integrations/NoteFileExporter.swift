@@ -17,6 +17,28 @@ enum NoteFileExporter {
               UUID(uuidString:folder.lastPathComponent) != nil else { return }
         try? FileManager.default.removeItem(at:folder)
     }
+    // Stage a named copy. The document picker must never move the library blob.
+    static func attachment(_ source: URL, title: String) async throws -> URL {
+        let folder = directory.appendingPathComponent(UUID().uuidString,isDirectory:true)
+        let filename = (title as NSString).lastPathComponent
+        let stem = CollectionArchive.safeStem((filename as NSString).deletingPathExtension)
+        let ext = (filename as NSString).pathExtension
+        let safeExt = ext.isEmpty ? source.pathExtension : ext
+        let url = folder.appendingPathComponent(stem).appendingPathExtension(safeExt)
+        return try await Task.detached {
+            let manager = FileManager.default
+            try manager.createDirectory(at:folder,withIntermediateDirectories:true,attributes:[.protectionKey:FileProtectionType.complete])
+            do {
+                try manager.copyItem(at:source,to:url)
+                try manager.setAttributes([.protectionKey:FileProtectionType.complete],ofItemAtPath:url.path)
+                return url
+            } catch {
+                try? manager.removeItem(at:folder)
+                throw error
+            }
+        }.value
+    }
+
     static func export(title: String, html: String, format: NoteExportFormat,
                        markupLanguage: Int = 2, noteLinks: [String:String] = [:],
                        offlineLabel: ((String) -> String?)? = nil,
@@ -162,7 +184,7 @@ enum NoteFileExporter {
     body{max-width:52rem;margin:1rem auto;padding:0 1rem;overflow-wrap:anywhere}h1,h2,h3{line-height:1.2}
     img{max-width:100%;height:auto}pre,code{white-space:pre-wrap}table{border-collapse:collapse;max-width:100%}
     td,th{border:1px solid #aaa;padding:.25em .5em}blockquote{border-left:3px solid #aaa;margin-left:0;padding-left:1em}
-    @media print{body{max-width:none;margin:0;padding:0}h1,h2,h3{break-after:avoid}img,tr{break-inside:avoid}}</style></head>
+    @media print{hr[data-page-break]{break-after:page;border:none}body{max-width:none;margin:0;padding:0}h1,h2,h3{break-after:avoid}img,tr{break-inside:avoid}}</style></head>
     <body><h1 id="heading"></h1><main></main></body></html>
     """
     private static let prepare = #"""
@@ -211,6 +233,8 @@ enum NoteFileExporter {
         else if(tag==='a' && /^(https?:\/\/|mailto:)/i.test(raw)){try{el.href=new URL(raw).href}catch{}}
         if(tag==='img')el.alt=node.alt||'Image';
       }
+      if(tag==='hr'&&node.hasAttribute('data-page-break'))el.setAttribute('data-page-break','true');
+      if(['rtl','ltr'].includes(node.dir))el.dir=node.dir;
       for(const key of ['font-weight','font-style','font-size','text-decoration','color','background-color','text-align']){
         const value=node.style?.getPropertyValue(key);if(value&&!/url\s*\(|var\s*\(/i.test(value))el.style.setProperty(key,value)
       }

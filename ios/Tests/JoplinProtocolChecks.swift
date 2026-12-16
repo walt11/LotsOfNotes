@@ -23,6 +23,9 @@
     static var failNextConfig = false
     static var loseNextRevocation = false
     static var offlineBinary = false
+    static var invalidNote = ""
+    static var invalidResponse: [String:Any] = ["error":"private payload"]
+    static var lastBinaryShare: String?
     static var failNextItem = Set<String>(), rejected = Set<String>()
     static var requestFlags = [(method:String,cellular:Bool,expensive:Bool)]()
     static var publicToken: String?, roleChanged = false, stoppedSharing = false
@@ -204,6 +207,9 @@
       }
       let name = String(api.dropFirst("items/root:/".count).split(separator: ":")[0])
       if name.hasPrefix(".resource/") {
+        if method == "PUT" {
+          Self.lastBinaryShare = URLComponents(url:url,resolvingAgainstBaseURL:false)?.queryItems?.first { $0.name == "share_id" }?.value
+        }
         Self.requestFlags.append((method, r.allowsCellularAccess, r.allowsExpensiveNetworkAccess))
         if Self.offlineBinary && method == "PUT" {
           client?.urlProtocol(self, didFailWithError: URLError(.dataNotAllowed))
@@ -224,7 +230,14 @@
         return
       }
       if method == "PUT" {
+        // Joplin Server accepts a share_id query only on resource binaries.
+        if !name.hasPrefix(".resource/"),
+          URLComponents(url:url,resolvingAgainstBaseURL:false)?.queryItems?.contains(where: { $0.name == "share_id" }) == true {
+          json(422, ["error":"Only resource blobs can be associated with a share via share_id: " + name])
+          return
+        }
         if Self.failNextItem.remove(name) != nil { json(503, [:]); return }
+        if Self.invalidNote == name { json(422, Self.invalidResponse); return }
         if Self.rejected.contains(name) { json(403, [:]); return }
         if let incoming = Self.race.removeValue(forKey: name) { Self.content[name] = incoming }
         if let previous = r.value(forHTTPHeaderField: "If-Match") {
@@ -965,6 +978,8 @@
         base: URL(string: "https://sync.example.test/base")!, email: "qa", sessionID: token,
         userID: "user1")
       func reset() {
+        ProtocolFixture.invalidResponse = ["error":"private payload"]
+        ProtocolFixture.invalidNote = ""
         ProtocolFixture.content = [:]
         ProtocolFixture.bulkIDs = []
         ProtocolFixture.requests = []
@@ -1004,6 +1019,134 @@
       }
       func uploaded(_ ids: [String]) -> Int { ids.filter { ProtocolFixture.content[$0 + ".md"] != nil }.count }
 
+      do {
+        let (store, sync, _) = try library()
+        defer { try? FileManager.default.removeItem(at: store.directory) }
+        try await sync.sync()
+        _ = try store.saveNote(id:noteID,title:"Test",body:"new",expectedUpdatedAt:1000)
+        ProtocolFixture.invalidNote = noteID + ".md"
+        let cases: [([String:Any],String)] = [
+          (["error":"Item private.md cannot be saved because its body contains a null byte"], "body contains an invisible null"),
+          (["message":"share not found: private"], "cannot find the notebook share"),
+          (["error":["message":"Only resource blobs can be associated with a share via share_id: private"]], "sharing ID in the URL"),
+          (["error":"Item private.md cannot change its type"], "different item type"),
+          (["error":"private payload"], "unrecognized error"),
+          ([:], "no explanation")
+        ]
+        for (response, expected) in cases {
+          ProtocolFixture.invalidResponse = response
+          do { try await sync.sync(); throw Failure.unexpected } catch JoplinFault.message {}
+          let text = sync.pausedItems[noteID] ?? ""
+          try require(text.contains("HTTP 422") && text.contains(expected) && !text.contains("private")
+            && sync.lastError?.contains("private") == false, "missing or unsafe rejection reason")
+        }
+        let blob = store.directory.appendingPathComponent("test-attachment")
+        try Data("sample".utf8).write(to:blob)
+        try await server.upload(blob,name:".resource/" + resourceID,session:session,shareID:"incoming")
+        try require(ProtocolFixture.lastBinaryShare == "incoming","binary lost share_id query")
+        print("PASS: 422 explanations, private response suppression and shared binary routing")
+      }
+      do {
+        let (store, sync, original) = try library()
+        defer { try? FileManager.default.removeItem(at: store.directory); ProtocolFixture.invalidNote = "" }
+        try await sync.sync()
+        let edit = try store.saveNote(id:noteID,title:"Local",body:"rejected edit",expectedUpdatedAt:1000)
+        let path = noteID + ".md"
+        ProtocolFixture.invalidNote = path
+        do { try await sync.sync(); throw Failure.unexpected } catch JoplinFault.message {}
+        guard let change = store.currentUpload(noteID) else { throw Failure.unexpected }
+        try require(sync.rejectedTokens[noteID] == change.token &&
+          sync.pausedItems[noteID]?.contains("422") == true &&
+          sync.lastError?.contains("private payload") == false,"422 not isolated safely")
+        try sync.setUploadPaused(true,change:change)
+        let reopened = try LibraryStore(directory:store.directory)
+        try require(reopened.currentUpload(noteID)?.retriesPaused == true,"pause not durable")
+        let ids = try addPersonalNotes(store)
+        try await sync.sync()
+        try require(uploaded(ids)==12 && store.waitingCount==1 && sync.pausedItems[noteID] != nil,"paused upload blocked sync")
+        guard let held = store.currentUpload(noteID) else { throw Failure.unexpected }
+        try sync.setUploadPaused(false,change:held)
+        do { try await sync.sync(); throw Failure.unexpected } catch JoplinFault.message {}
+        var changed = original
+        changed.body = "other version"
+        ProtocolFixture.content[path] = try JoplinWire.encode(changed)
+        do { try await sync.recoverRejectedEdit(change); throw Failure.unexpected } catch LibraryError.stale {}
+        try require(store.note(id:noteID)==edit && store.waitingCount==1,"changed server replaced edit")
+        ProtocolFixture.content[path] = try JoplinWire.encode(original)
+        try await sync.recoverRejectedEdit(change)
+        try require(store.note(id:noteID)?.body=="baseline" && store.waitingCount==0 &&
+          store.visibleNotes.contains { $0.isConflict && $0.body=="rejected edit" } &&
+          sync.pausedItems.isEmpty,"failed to preserve both versions after rejection")
+        print("PASS: 422 isolation, durable pause, resume, server change refusal and draft recovery")
+      }
+      do {
+        let (store, sync, _) = try library()
+        defer { try? FileManager.default.removeItem(at: store.directory); ProtocolFixture.invalidNote = "" }
+        try await sync.sync()
+        let note = try store.createNote(notebookID:folderID,title:"Never uploaded",body:"first edit")
+        ProtocolFixture.invalidNote = note.id + ".md"
+        do { try await sync.sync(); throw Failure.unexpected } catch JoplinFault.message {}
+        let reopened = try LibraryStore(directory:store.directory)
+        let resumed = JoplinSync(store:reopened,client:server,readCredentials:{ session },
+          writeCredentials:{ _ in },deleteCredentials:{})
+        guard let first = reopened.currentUpload(note.id), first.baseUpdatedAt == 0 else { throw Failure.unexpected }
+        ProtocolFixture.invalidNote = ""
+        try await resumed.resetUpload(first)
+        try require(uploaded([note.id]) == 1 && reopened.waitingCount == 0,"first upload retry after launch")
+        print("PASS: rejected first upload reset after relaunch")
+      }
+      do {
+        let (store, sync, _) = try library(shared:true)
+        defer { try? FileManager.default.removeItem(at: store.directory) }
+        try await sync.sync()
+        _ = try store.saveNote(id:noteID,title:"Shared",body:"new",expectedUpdatedAt:1000)
+        guard let edit = store.currentUpload(noteID) else { throw Failure.unexpected }
+        try store.applySharePermissions(["incoming":false])
+        try require(store.currentUpload(noteID) == nil,"read-only retry allowed")
+        try store.applySharePermissions(["incoming":true])
+        try require(store.currentUpload(noteID) == edit,"write access did not restore retry")
+        try await sync.sync()
+        let sent = try JoplinWire.parse(ProtocolFixture.content[noteID + ".md"]!,expectedID:noteID)
+        try require(sent.body == "new" && sent.libraryShare == "incoming" && store.waitingCount == 0,
+          "shared note upload lost content or sharing")
+        print("PASS: shared note upload uses body share_id without a binary-only query")
+      }
+      for persistent in [false, true] {
+        let (store, sync, original) = try library()
+        defer { try? FileManager.default.removeItem(at: store.directory); ProtocolFixture.invalidNote = "" }
+        try await sync.sync()
+        let path = noteID + ".md"
+        _ = try store.saveNote(id:noteID,title:"Trip",body:"edited",expectedUpdatedAt:1000)
+        ProtocolFixture.invalidNote = path
+        do { try await sync.sync(); throw Failure.unexpected } catch JoplinFault.message {}
+        guard let first = store.currentUpload(noteID) else { throw Failure.unexpected }
+        try sync.setUploadPaused(true,change:first)
+        guard let paused = store.currentUpload(noteID) else { throw Failure.unexpected }
+        do { try await sync.resetUpload(first); throw Failure.unexpected } catch LibraryError.stale {}
+        if !persistent { ProtocolFixture.invalidNote = "" }
+        do { try await sync.resetUpload(paused) } catch JoplinFault.message where persistent {}
+        let id: String
+        if persistent {
+          guard let fresh = store.currentUpload(noteID), fresh.token != first.token,
+            fresh.retriesPaused != true, fresh.baseDigest == first.baseDigest,
+            fresh.item.libraryUpdated > first.item.libraryUpdated, sync.pausedItems[noteID] != nil,
+            let copy = try await sync.recoverRejectedEdit(fresh,syncCopy:true)
+          else { throw Failure.unexpected }
+          let unchanged = try JoplinWire.parse(ProtocolFixture.content[path]!,expectedID:noteID)
+          try require(unchanged == original && copy != noteID && store.note(id:noteID)?.body == "baseline",
+            "recovery changed original")
+          id = copy
+        } else { id = noteID }
+        let sent = try JoplinWire.parse(ProtocolFixture.content[id + ".md"]!,expectedID:id)
+        try require(sent.body == "edited" && sent.libraryUpdated > first.item.libraryUpdated &&
+          sent.libraryParent == folderID && store.waitingCount == 0 && store.syncIssues == 0 &&
+          sync.pausedItems.isEmpty && sync.lastError == nil, "reset left a blocked note")
+        _ = try store.saveNote(id:id,title:"Trip",body:"later",expectedUpdatedAt:sent.libraryUpdated)
+        try await sync.sync()
+        let later = try JoplinWire.parse(ProtocolFixture.content[id + ".md"]!,expectedID:id)
+        try require(later.body == "later" && store.waitingCount == 0,"future edits stopped syncing")
+        print("PASS: 422 reset, permanent rejection = \(persistent), subsequent edit synced")
+      }
       // A server restored from a backup, and a server that rejects one note.
       for rejected in [false, true] {
         var (store, sync, note) = try library()

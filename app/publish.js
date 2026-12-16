@@ -200,6 +200,7 @@
           const cancel = button(actions, 'Cancel', 'la-secondary', render);
           button(actions, 'Revoke public links', 'la-primary lp-confirm', () => run('Revoking public links…', async () => {
             info = await service.unpublish(id, info, () => closed);
+            await window.notesAPI.organization?.preference('published.'+id,undefined);
             if (!closed) { render(); status.textContent = 'Public links revoked.'; }
           }));
           cancel.focus();
@@ -210,6 +211,7 @@
           (info.encrypted ? ' Joplin will upload the published content without end-to-end encryption.' : '');
         if (!info.blocked) button(actions, 'Publish this note', 'la-primary lp-publish', () => run('Publishing this note…', async () => {
           info = await service.publish(id, info, () => closed);
+          await window.notesAPI.organization?.preference('published.'+id,'1');
           if (!closed) { render(); status.textContent = 'Public link ready.'; }
         }));
       }

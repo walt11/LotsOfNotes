@@ -154,6 +154,13 @@ for (;;) {
   clips.push(clip);
 }
 assert.equal(clips.length, 3);
+for (const action of ['new-note','new-notebook','tag','filter']) {
+  const url='lotsofnotes://action/'+action+'?title=Example';
+  deliver(url);
+  assert.deepEqual(ipcMain.take({sender,senderFrame:frame}),{appLink:'action',id:url});
+}
+deliver('lotsofnotes://action/delete?title=Bad');
+assert.equal(ipcMain.take({sender,senderFrame:frame}),null);
 const id = 'a'.repeat(32);
 for (const bad of ['note/'+id+'/', 'note/'+id+'?x', 'note/'+id+'#x','note/'+id+'0','user@note/'+id, 'trash/'+id]) {
   deliver('lotsofnotes://'+bad);

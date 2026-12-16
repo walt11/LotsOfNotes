@@ -102,3 +102,116 @@
   padding:2px 8px 8px;max-height:16em;overflow:auto;overflow-wrap:anywhere;white-space:pre-wrap;
   user-select:text;-webkit-user-select:text;line-height:1.45;
 }
+
+/* Photos show only their preview until selected. The menu uses the top layer
+   so a thumbnail, table or scrolling editor cannot clip the actions. */
+#lots-app .lon-file :is(.lon-file-header,.lon-file-mode,.lon-file-more,.lon-file-meta)[hidden] {display:none}
+#lots-app .lon-file[data-photo] {position:relative;-webkit-touch-callout:none}
+#lots-app .lon-file[data-photo] .lon-file-view {min-height:44px;cursor:pointer;background:transparent;touch-action:manipulation}
+#lots-app .lon-file .lon-file-more {
+  flex:none;min-width:32px;min-height:30px;padding:0 6px;color:var(--muted);
+  border-radius:50%;letter-spacing:1px;font-size:14px;font-weight:700;
+}
+#lots-app .lon-file[data-photo] > .lon-file-more {
+  display:none;position:absolute;right:4px;top:4px;width:36px;height:36px;
+  color:white;background:rgb(20 22 28 / 78%);box-shadow:0 1px 5px #0003;
+}
+#lots-app .lon-file[data-photo][data-actions] > .lon-file-more {display:block}
+#lots-app .lon-file .lon-file-actions {
+  position:fixed;inset:auto;margin:0;width:min(230px,calc(100vw - 16px));box-sizing:border-box;
+  padding:5px;border:1px solid var(--rule);border-radius:14px;box-shadow:0 6px 28px #0003;
+  background:var(--paper);color:var(--ink);font:15px/1.35 -apple-system,BlinkMacSystemFont,sans-serif;
+  overflow:auto;overscroll-behavior:contain;white-space:normal;text-align:left;
+}
+#lots-app .lon-file .lon-file-actions button {
+  display:flex;align-items:center;justify-content:space-between;width:100%;
+  min-height:34px;padding:6px 11px;text-align:left;border-radius:9px;
+}
+#lots-app .lon-file .lon-file-actions button:is(:hover,:focus-visible) {background:var(--hover)}
+#lots-app .lon-file .lon-file-actions [aria-pressed=true]::after {content:"✓";color:var(--accent)}
+#lots-app .lon-file .lon-file-actions .lon-file-delete {color:light-dark(#b42324,#ff8888);border-top:1px solid var(--rule)}
+#lots-app .lon-file .lon-file-question, #lots-app .lon-file .lon-file-section {display:block;padding:8px 11px}
+#lots-app .lon-file .lon-file-section {color:var(--muted);font-size:13px;border-top:1px solid var(--rule)}
+@media (pointer:coarse) {
+  #lots-app .lon-file .lon-file-actions button, #lots-app .lon-file .lon-file-more {min-height:44px;min-width:44px}
+}
+
+#lots-app .lon-file .lon-file-grip {
+  flex:none;cursor:grab;touch-action:none;user-select:none;-webkit-touch-callout:none;
+  font:22px/1 system-ui;color:var(--muted);width:32px;height:32px;border-radius:50%;
+}
+#lots-app .lon-file[data-photo] > .lon-file-grip {
+  display:none;position:absolute;left:4px;top:4px;color:white;background:rgb(20 22 28 / 78%);
+}
+#lots-app .lon-file[data-photo][data-actions] > .lon-file-grip:not([hidden]) {display:block}
+#lots-app .lon-file .lon-file-grip[hidden] {display:none}
+#lots-app .lon-file[data-moving] {opacity:.45;cursor:grabbing}
+.lon-file-drop {position:fixed;pointer-events:none;z-index:2147483646;background:#1684ed;border-radius:2px}
+@media (pointer:coarse) {
+  #lots-app .lon-file .lon-file-grip {width:44px;height:44px}
+}
+
+/* Keep filenames on one line in the existing sizes. The button is measured
+   independently of its label so shortening cannot shrink the next layout. */
+#lots-app .lon-file:not([data-photo]) .lon-file-open {
+  white-space:nowrap;overflow:hidden;min-width:0;max-width:100%;line-height:1.4;
+}
+#lots-app .lon-file:not([data-layout]):not([data-presentation=text]) .lon-file-open {flex-basis:100%}
+#lots-app .lon-file:not([data-layout])[data-presentation=text] .lon-file-open {max-width:min(65cqw,430px)}
+#lots-app .lon-file .lon-file-filename {
+  display:block;white-space:normal;overflow-wrap:anywhere;color:var(--muted);font-size:13px;
+  padding:7px 11px;border-bottom:1px solid var(--rule);
+}
+#lots-app .lon-file .lon-file-badge:not([hidden]) {
+  font:650 11px/1.3 system-ui;background:color-mix(in srgb,var(--accent) 11%,transparent);
+  color:var(--accent);padding:4px 6px;border-radius:5px;max-width:100%;overflow:hidden;
+}
+#lots-app .lon-file[data-layout] {
+  box-sizing:border-box;width:min(430px,100cqw);max-width:100%;border:1px solid var(--rule);
+  border-radius:11px;background:var(--paper);padding:7px;gap:4px;
+}
+#lots-app .lon-file[data-layout] .lon-file-header {
+  display:grid;grid-template-columns:auto auto minmax(0,1fr) auto;gap:2px;align-items:center;padding:0;
+}
+#lots-app .lon-file[data-layout] .lon-file-open {
+  grid-column:3;grid-row:1;width:100%;font-weight:550;font-size:14px;text-decoration:none;padding:2px 3px;box-sizing:border-box;
+}
+#lots-app .lon-file[data-layout] .lon-file-more {grid-column:4;grid-row:1}
+#lots-app .lon-file[data-layout] .lon-file-grip {grid-column:1;grid-row:1;color:var(--muted)}
+#lots-app .lon-file[data-layout] .lon-file-badge {grid-column:2;grid-row:1}
+#lots-app .lon-file[data-layout] .lon-file-meta {padding:0 5px 3px}
+#lots-app .lon-file[data-layout=full] .lon-file-open {white-space:normal;overflow-wrap:anywhere}
+#lots-app .lon-file[data-layout=row] {
+  display:inline-grid;grid-template-columns:min(22%,76px) minmax(0,1fr);align-items:center;
+}
+#lots-app .lon-file[data-layout=row] > * {grid-column:1/-1}
+#lots-app .lon-file[data-layout=row]:has(.lon-file-view:not([hidden])) :is(.lon-file-header,.lon-file-meta) {grid-column:2}
+#lots-app .lon-file[data-layout=row] .lon-file-view {
+  grid-row:1/3;grid-column:1;width:100%;border-radius:5px;overflow:hidden;max-height:92px;
+}
+#lots-app .lon-file[data-layout=row] .lon-file-picture {max-height:92px}
+#lots-app .lon-file[data-layout=preview] {width:min(278px,100cqw);min-width:min(205px,100cqw)}
+#lots-app .lon-file[data-layout=preview][data-presentation=thumbnail] {width:min(205px,100cqw)}
+#lots-app .lon-file[data-layout=preview][data-presentation=medium] {width:min(430px,100cqw)}
+#lots-app .lon-file[data-layout=preview][data-presentation=large] {width:min(780px,100cqw)}
+#lots-app .lon-file[data-layout=preview] .lon-file-view {order:-1;border-radius:6px;overflow:hidden}
+#lots-app .lon-file:is([data-layout=preview],[data-layout=row]) .lon-file-open {
+  color:var(--ink);white-space:normal;overflow-wrap:anywhere;max-height:calc(2.8em + 4px);
+}
+#lots-app .lon-file[data-layout] :is(.lon-file-nav,.lon-file-view,.lon-file-badge,.lon-file-grip)[hidden] {display:none}
+/* A leading gutter keeps the drag target centered across the thumbnail and
+   metadata. Preview uses its caption bar, leaving the page unobstructed. */
+#lots-app .lon-file:is([data-layout=row],[data-layout=compact],[data-layout=full]):has(.lon-file-grip:not([hidden])) {
+  position:relative; padding-inline-start:38px; min-height:46px;
+}
+#lots-app .lon-file:is([data-layout=row],[data-layout=compact],[data-layout=full]) .lon-file-grip {
+  position:absolute;grid-area:auto;inset-inline-start:3px;top:50%;transform:translateY(-50%);
+}
+@media (pointer:coarse) {
+  #lots-app .lon-file:is([data-layout=row],[data-layout=compact],[data-layout=full]):has(.lon-file-grip:not([hidden])) {
+    padding-inline-start:48px;min-height:56px;
+  }
+}
+@container (max-width:240px) {
+  #lots-app .lon-file[data-layout] .lon-file-badge:not([hidden]) {display:none}
+}

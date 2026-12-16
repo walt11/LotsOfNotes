@@ -6,6 +6,10 @@ import UniformTypeIdentifiers
 enum CaptureInboxChecks {
     static func main() throws {
         let itemID = "0123456789abcdef0123456789abcdef"
+        let incoming = IncomingAction(URL(string:"lotsofnotes://action/new-note?title=A%20B&text=Hello%26there&notebook="+itemID)!)
+        precondition(incoming?.title == "A B" && incoming?.text == "Hello&there" && incoming?.destination == itemID)
+        precondition(IncomingAction(URL(string:"lotsofnotes://action/delete?title=Bad")!) == nil)
+        precondition(IncomingAction(URL(string:"lotsofnotes://user@action/new-note?title=Bad")!) == nil)
         for kind in [LibraryAppLink.Kind.note, .notebook] {
             let link = LibraryAppLink(kind, id: itemID.uppercased())!
             let address = "lotsofnotes://" + kind.rawValue + "/" + itemID
@@ -74,7 +78,36 @@ enum CaptureInboxChecks {
         let selected = WidgetNote(id:itemID, title:"Test", excerpt:"Excerpt")
         let configured = WidgetNotes(list:[selected],selected:selected)
         precondition(configured.recentURL == CaptureRoute.allNotes.url && configured.selectedURL == selected.url)
+        let other = WidgetNote(id:String(repeating:"a",count:32), title:"Test", excerpt:"Different note")
+        var pair = WidgetNotes(list:[],selected:selected,additional:[other])
+        pair = try JSONDecoder().decode(WidgetNotes.self,from:JSONEncoder().encode(pair))
+        precondition(pair.resolved(for:nil).selected == selected)
+        precondition(pair.resolved(for:selected.id).selectedURL == selected.url)
+        precondition(pair.resolved(for:other.id).selected == other)
+        precondition(pair.resolved(for:other.id).selectedURL == other.url)
+        precondition(pair.resolved(for:other.id).additional == nil)
+        pair.selected = nil
+        precondition(pair.resolved(for:nil).selected == nil && pair.resolved(for:other.id).selected == other)
+        precondition(configured.resolved(for:other.id).selected == nil)
+        precondition(configured.resolved(for:other.id).selectedURL == CaptureRoute.widgetSetup.url)
+        precondition(WidgetNotes.locked.resolved(for:other.id) == .locked)
+        precondition(WidgetNotes.locked.choices.isEmpty && WidgetNotes.empty.choices.isEmpty)
+        print("PASS: Independent widget selections, duplicate titles, deep links, removed access and lock state.")
+        // Simulate an inaccessible, then readable, protected snapshot without
+        // touching the owner's App Group or changing its file protection.
+        let snapshotBytes = try JSONEncoder().encode(configured)
+        let denied = WidgetNotes.read { throw CocoaError(.fileReadNoPermission) }
+        precondition(denied == nil && WidgetNotes.refreshInterval(for:denied) == 300)
+        precondition(WidgetNotes.read { Data("incomplete".utf8) } == nil)
+        let missing = WidgetNotes.read { try Data(contentsOf: directory.appendingPathComponent("absent.json")) }
+        precondition(missing == .empty)
+        let recovered = WidgetNotes.read { snapshotBytes }
+        precondition(recovered == configured && WidgetNotes.refreshInterval(for:recovered) == 1800)
         let privateData = try JSONEncoder().encode(WidgetNotes.locked)
+        let locked = WidgetNotes.read { privateData }
+        precondition(locked == .locked && WidgetNotes.refreshInterval(for:locked) == 1800)
+        precondition(locked?.choices.isEmpty == true)
+        print("PASS: Protected snapshot denial, decode failure, missing file, retry, unchanged recovery and explicit lock.")
         precondition(!String(decoding:privateData,as:UTF8.self).contains(itemID))
         for invalid in ["https://capture/scan","lotsofnotes://capture/delete","lotsofnotes://capture/scan?file=foo",
                          "lotsofnotes://capture/../scan","lotsofnotes://other/new"] {

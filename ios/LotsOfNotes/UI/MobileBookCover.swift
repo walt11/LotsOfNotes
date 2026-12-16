@@ -127,12 +127,15 @@ private enum CoverThumbnail {
 @MainActor
 final class MobileBookCovers: ObservableObject {
     @Published private(set) var choices = UserDefaults.standard.dictionary(forKey: "mobile.bookCovers") as? [String: String] ?? [:]
+    @Published private var synced: [String:String] = [:]
+    private static let landscapes = ["blue","teal","amber","violet","green","coral","slate","rose"]
     private let images = NSCache<NSString, UIImage>()
     private static let erased = Notification.Name("MobileBookCovers.erased")
     private var observer: AnyCancellable?
     init() {
         observer = NotificationCenter.default.publisher(for: Self.erased).sink { [weak self] _ in
             self?.choices = [:]
+            self?.synced = [:]
             self?.images.removeAllObjects()
         }
     }
@@ -155,10 +158,24 @@ final class MobileBookCovers: ObservableObject {
     }
     private func legacy(_ file: URL) -> URL { file.deletingPathExtension().appendingPathExtension("jpg") }
     func style(_ id: String) -> String {
-        choices[id] ?? Self.colors[(Int(id.prefix(3), radix: 16) ?? 0) % Self.colors.count]
+        if let value = synced[id] {
+            if value.hasPrefix("data:image/") { return "Photo" }
+            if let index = Self.landscapes.firstIndex(of:value) { return Self.colors[index] }
+            if Self.styles.contains(value) { return value }
+        }
+        return choices[id] ?? Self.colors[(Int(id.prefix(3), radix: 16) ?? 0) % Self.colors.count]
     }
     func image(_ id: String) -> UIImage? {
-        guard choices[id] == "Photo" else { return nil }
+        guard style(id) == "Photo" else { return nil }
+        if let value = synced[id], value.hasPrefix("data:image/") {
+            if let image = images.object(forKey:id as NSString) { return image }
+            guard value.hasPrefix("data:image/png;base64,") || value.hasPrefix("data:image/jpeg;base64,"),
+                  let tail = value.split(separator:",",maxSplits:1).last,
+                  let bytes = Data(base64Encoded:String(tail)),
+                  let image = try? Self.preparePhoto(bytes,removeWhite:false) else { return nil }
+            images.setObject(image,forKey:id as NSString)
+            return image
+        }
         if let img = images.object(forKey: id as NSString) { return img }
         guard let file = try? url(id) else { return nil }
         let image: UIImage?
@@ -170,15 +187,37 @@ final class MobileBookCovers: ObservableObject {
         if let image { images.setObject(image, forKey: id as NSString) }
         return image
     }
-    func set(_ style: String, for id: String) {
-        guard Self.styles.contains(style) else { return }
-        if choices[id] == "Photo", let file = try? url(id) {
-            try? FileManager.default.removeItem(at: file)
-            try? FileManager.default.removeItem(at: legacy(file))
+    private func wireStyle(_ style: String) -> String {
+        Self.colors.firstIndex(of:style).map { Self.landscapes[$0] } ?? style
+    }
+    private func wirePhoto(_ image: UIImage) throws -> String {
+        let art = Self.isArtwork(image)
+        guard let bytes = art ? image.pngData() : image.jpegData(compressionQuality:0.84)
+        else { throw CocoaError(.fileWriteUnknown) }
+        return (art ? "data:image/png;base64," : "data:image/jpeg;base64,") + bytes.base64EncodedString()
+    }
+    func update(_ values: [String:String]) {
+        if synced != values {
+            images.removeAllObjects()
+            synced = values
         }
-        images.removeObject(forKey: id as NSString)
-        choices[id] = style
-        UserDefaults.standard.set(choices, forKey: "mobile.bookCovers")
+    }
+    func migrate(_ store: LibraryStore) throws {
+        guard !store.applicationLocked else { return }
+        update(store.coverValues)
+        var seeds = [String:String]()
+        for (id, choice) in choices where synced[id] == nil && store.canRead(notebookID:id) {
+            if choice == "Photo", let thumbnail = image(id) {
+                seeds[id] = try wirePhoto(thumbnail)
+            } else if Self.styles.contains(choice) { seeds[id] = wireStyle(choice) }
+        }
+        try store.migrateAppearance(covers:seeds)
+        update(store.coverValues)
+    }
+    func set(_ style: String, for id: String, store: LibraryStore) throws {
+        guard Self.styles.contains(style) else { throw LibraryError.invalidID }
+        try store.setNotebookCover(wireStyle(style),id:id)
+        update(store.coverValues)
     }
     nonisolated static func preparePhoto(_ data: Data, removeWhite: Bool = true) throws -> UIImage {
         UIImage(cgImage: try CoverThumbnail.prepare(data, removeWhite: removeWhite))
@@ -191,16 +230,11 @@ final class MobileBookCovers: ObservableObject {
     nonisolated static func isArtwork(_ image: UIImage) -> Bool {
         image.cgImage.map(CoverThumbnail.hasAlpha) ?? false
     }
-    func setPhoto(_ image: UIImage, for id: String) throws {
-        let file = try url(id)
-        guard let encoded = Self.isArtwork(image) ? image.pngData() : image.jpegData(compressionQuality: 0.84)
-        else { throw CocoaError(.fileWriteUnknown) }
-        try encoded.write(to: file, options: [.atomic, .completeFileProtection])
-        try? FileManager.default.removeItem(at: legacy(file))
-        images.setObject(image, forKey: id as NSString)
-        choices[id] = "Photo"
-        UserDefaults.standard.set(choices, forKey: "mobile.bookCovers")
+    func setPhoto(_ image: UIImage, for id: String, store: LibraryStore) throws {
+        try store.setNotebookCover(wirePhoto(image),id:id)
+        update(store.coverValues)
     }
+
 }
 
 extension MobileBookCovers {

@@ -7,6 +7,7 @@ struct CollectionExportView: View {
   let collectionNotebookID: String?
   @EnvironmentObject private var sync: JoplinSync
   @State private var portable: Bool
+  @State private var combined = false
   @State private var includeNested = true
   @State private var pending: Delivery?
   @State private var externalCount = 0
@@ -71,12 +72,13 @@ struct CollectionExportView: View {
               Toggle("Include nested notebooks", isOn: $includeNested).disabled(job != nil)
             }
           } else {
+            Toggle("One Markdown document",isOn:$combined).disabled(job != nil)
             Picker("File format", selection: $format) {
               Text("Markdown only").tag(NoteExportFormat.markdown)
               Text("HTML").tag(NoteExportFormat.html)
               Text("PDF").tag(NoteExportFormat.pdf)
               Text("Plain text").tag(NoteExportFormat.text)
-            }.disabled(job != nil)
+            }.disabled(job != nil || combined)
           }
         } footer: {
           if portable {
@@ -85,7 +87,7 @@ struct CollectionExportView: View {
             )
           } else {
             Text(
-              format == .markdown
+              combined ? "One document in list order. Attachment links require the original library." : format == .markdown
                 ? "The ZIP contains one .md file per note. Attachments remain linked to your Joplin library."
                 : "The ZIP contains one file per note. HTML includes downloaded attachments. Files stored only on the server appear by name."
             )
@@ -184,7 +186,8 @@ struct CollectionExportView: View {
     let extra = tree
     let isPortable = portable
     guard job == nil, !privacy.appLocked, !snapshot.isEmpty else { return }
-    let chosen = format
+    let combine = combined && !isPortable
+    let chosen: NoteExportFormat = combine ? .markdown : format
     let archiveName = CollectionArchive.safeStem(title)
     selection = snapshot
     progress = 0
@@ -246,9 +249,29 @@ struct CollectionExportView: View {
             defer { NoteFileExporter.discard(export) }
             try Task.checkCancellation()
             try verify(note)
-            try manager.moveItem(at: export, to: files.appendingPathComponent(name))
+            if combine {
+              let url = root.appendingPathComponent(archiveName+".md")
+              if index == 0 { try Data().write(to:url,options:[.withoutOverwriting,.completeFileProtection]) }
+              let handle = try FileHandle(forWritingTo:url)
+              defer { try? handle.close() }
+              try handle.seekToEnd()
+              let heading = note.title.replacingOccurrences(of:"\n",with:" ")
+              try handle.write(contentsOf:Data(("# "+heading+"\n\n").utf8))
+              try handle.write(contentsOf:Data(contentsOf:export))
+              try handle.write(contentsOf:Data("\n\n".utf8))
+            } else {
+              try manager.moveItem(at: export, to: files.appendingPathComponent(name))
+            }
             progress = index + 1
           }
+        }
+        if combine {
+          try Task.checkCancellation()
+          for note in snapshot { try verify(note) }
+          archiveDirectory = root
+          delivery = Delivery(url:root.appendingPathComponent(archiveName+".md"))
+          delivered = true
+          return
         }
         let zip = root.appendingPathComponent(archiveName + ".zip")
         let compression = Task.detached(priority: .userInitiated) {

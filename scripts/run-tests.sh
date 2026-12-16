@@ -6,6 +6,7 @@ cd "$(dirname "$0")/.."
 NODE=${NODE:-node}
 export NODE
 failed=""
+python3 scripts/privacy_page.py --check
 check() {
     echo "== $*"
     "$@" || failed="$failed

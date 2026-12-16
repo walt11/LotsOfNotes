@@ -6,6 +6,9 @@ extension LibraryView {
         let data = catalog
         switch item {
         case .settings: MobileSettingsView()
+        case .organizeSidebar:
+            SidebarManager(space:space) { target in sheet = nil; choose(target) }
+        case .manageTags: BatchTagManager(space:space)
         case .widgets: NavigationStack {
             WidgetPrivacySettings().toolbar { ToolbarItem(placement:.confirmationAction) { Button("Done") { sheet = nil } } }
         }
@@ -65,7 +68,9 @@ extension LibraryView {
             if parent == nil || data.byID[parent ?? ""]?.readOnly == false {
                 MobileNameForm(title: parent == nil ? "New notebook" : "New subnotebook", field: "Notebook name") { title in
                     let created = try store.createNotebook(title: title, parentID: parent, spaceID: parent == nil && space != "personal" ? space : nil)
-                    collapsedBooks.remove(parent ?? ""); showBooks = true; choose(.notebook(created.id))
+                    bookExpansion.revealParent(parent, in: data)
+                    showBooks = true
+                    choose(.notebook(created.id))
                 }
             } else { unavailable }
         case .renameBook(let id):
@@ -73,7 +78,7 @@ extension LibraryView {
                 MobileNameForm(title: "Rename notebook", field: "Notebook name", initial: book.title) { try store.renameNotebook(id: id, title: $0) }
             } else { unavailable }
         case .cover(let id):
-            if data.byID[id] != nil { MobileCoverPicker(id: id, covers: covers) } else { unavailable }
+            if data.byID[id] != nil { MobileCoverPicker(id: id, store: store, covers: covers) } else { unavailable }
         case .share(let id):
             if let book = data.byID[id], !book.readOnly { NotebookSharingView(notebookID: id) } else { unavailable }
         case .chooseSpace(let id):
@@ -98,13 +103,14 @@ extension LibraryView {
             if let note = store.note(id: id), privacy.allows(noteID: id, notebookID: note.notebookID) {
                 let usingTemplate: Bool = { if case .useTemplate = item { true } else { false } }()
                 let options = bookOptions(data,selected:usingTemplate ? nil : note.notebookID,share:usingTemplate ? nil : note.shareID)
-                MobileChoiceSheet(title:usingTemplate ? "Create note in" : "Move note to", options:options, recent:recentDestinations) { target in
+                MobileChoiceSheet(title:usingTemplate ? "Create note in" : "Move note to", context:usingTemplate ? "" : "Home: " + (data.byID[note.notebookID]?.title ?? "Unavailable") + ". Moving changes the home notebook.", options:options, recent:recentDestinations) { target in
                     let placed: LibraryNote
                     if usingTemplate { placed = try store.createFromTemplate(id: id, notebookID: target) }
                     else {
                         try store.moveNote(id: id, to: target)
                         guard let moved = store.note(id: id) else { throw LibraryError.unavailable }
                         placed = moved
+                        offerUndo(note)
                     }
                     rememberDestination(target)
                     space = data.byID[target]?.spaceID ?? "personal"; show(placed, scope: .notebook(target))
@@ -113,7 +119,7 @@ extension LibraryView {
         case .memberships(let id):
             if let note = store.note(id: id), privacy.allows(noteID: id, notebookID: note.notebookID), !note.readOnly {
                 let options = bookOptions(data,selected:note.notebookID,share:note.shareID,memberships:note.notebookIDs)
-                MobileChoiceSheet(title:"Add to notebooks",options:options,multiple:true) { target in
+                MobileChoiceSheet(title:"Add to notebooks",context:"Show this same note in additional notebooks. Edits appear everywhere.",options:options,multiple:true) { target in
                     guard let current = store.note(id: id) else { throw LibraryError.unavailable }
                     try store.setMembership(noteID: id, notebookID: target, included: !current.notebookIDs.contains(target))
                 }
@@ -387,6 +393,7 @@ private struct MobileCoverPicker: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var typeSize
     let id: String
+    let store: LibraryStore
     @ObservedObject var covers: MobileBookCovers
     @State private var picked: PhotosPickerItem?
     @State private var preview: (clean: UIImage, original: UIImage?)?
@@ -457,7 +464,7 @@ private struct MobileCoverPicker: View {
                 }
                 Button {
                     do {
-                        try covers.setPhoto(newPhoto, for: id)
+                        try covers.setPhoto(newPhoto, for: id, store: store)
                         dismiss()
                     } catch { self.error = error.localizedDescription }
                 } label: {
@@ -477,8 +484,10 @@ private struct MobileCoverPicker: View {
                 ForEach(options, id: \.self) { style in
                     let selected = covers.style(id) == style && newPhoto == nil
                     Button {
-                        covers.set(style, for: id)
-                        dismiss()
+                        do {
+                            try covers.set(style, for: id, store: store)
+                            dismiss()
+                        } catch { self.error = error.localizedDescription }
                     } label: {
                         VStack(spacing: 5) {
                             MobileBookCover(style: style, width: 46)

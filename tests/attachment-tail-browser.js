@@ -9,20 +9,56 @@ async function runAttachmentTailBrowserRegression() {
     Object.assign(host.style,{position:'fixed',inset:'10px',zIndex:30});
     document.getElementById('lots-app').append(host);
     const changes=[], id='d'.repeat(32), file='e'.repeat(32);
-    const imageId = 'c'.repeat(32);
+    const invoiceId='8'.repeat(32);
+    const invoice='PayPro Global Invoice 42667093 (2026-May-22).pdf';
+    const imageId = 'c'.repeat(32), photoId = 'b'.repeat(32);
+    const xpsId = '7'.repeat(32);
+    // Split the first fixed page across two ZIP entries, as print spoolers can.
+    const xps = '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' +
+        'wYWdlUEsFBgAAAAAGAAYAaAEAAK8FAAAAAA==';
+    function xpsSource(encoded) {
+        const bytes=atob(encoded);
+        return {size:bytes.length,read:(offset,length)=>btoa(bytes.slice(offset,offset+length))};
+    }
+    const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGP4FBzsmtHKsHnVNB5lVwAo2gUykfRi6QAAAABJRU5ErkJggg==';
     const originalObserver=window.IntersectionObserver;
     window.IntersectionObserver=class {
         constructor(cb) {this.cb=cb;}
         observe(target){queueMicrotask(()=>this.cb([{target,isIntersecting:true,intersectionRatio:1}]));}
         disconnect(){} unobserve(){}
     };
-    let editor;
+    let editor, externalOpens=0, failTurn=false;
     try {
-        editor=window.LotsEditor.mount(host,{onChange:value=>changes.push(value),
+        editor=window.LotsEditor.mount(host,{onOpenResource:()=>externalOpens++,onChange:value=>changes.push(value),
             renderMarkdown:()=>'<p><a href=":/'+file+'">File</a></p>',
-            attachmentInfo:async rid=>rid===imageId ?
+            attachmentInfo:async rid=>rid===invoiceId ?
+                {id:rid,state:'ready',local:true,canPreview:true,kind:'pdf',title:invoice,size:28570} : rid===xpsId ?
+                {id:xpsId,state:'ready',kind:'xps',title:'Plan.xps',local:true,canPreview:true} : rid===photoId ?
+                {id:photoId,state:'ready',kind:'image',title:'IMG_3221.png',local:true,canPreview:true} : rid===imageId ?
                 {id:imageId,state:'missing',kind:'image',title:'screenshot.png',previewSupported:true} : rid===file?{id:file,state:'missing',kind:'pdf',title:'Doc.pdf',previewSupported:true}:null,
-            previewAttachment:async()=>null});
+            previewAttachment:async (rid,_,page)=>failTurn && page===2 ? {state:'unsupported'} : rid===xpsId ? {state:'ready',xps:xpsSource(xps)} : rid===invoiceId ? {state:'ready',pageCount:1,page:1,dataUrl:png} : rid===photoId ? {state:'ready',dataUrl:png} : null});
     } finally {window.IntersectionObserver=originalObserver;}
     const rich=host.querySelector('.lon-rich');
     async function open(markup,format=2,readOnly=false) {
@@ -44,11 +80,223 @@ async function runAttachmentTailBrowserRegression() {
     }
     function typed(text) {assert(document.execCommand('insertText',false,text),'Typing was rejected');}
     try {
+        const doc='<p><a data-lon-attachment-mode="thumbnail" href=":/'+invoiceId+'">'+invoice+' (27.9 kB)</a></p>';
+        const get = selector => rich.querySelector('.lon-file '+selector);
+        async function showDoc(body,locked=false) {
+            await open(body,2,locked);
+            for(let i=0;i<150&&!get('.lon-file-mode');i++)await new Promise(resolve=>setTimeout(resolve,10));
+            assert(get('.lon-file-mode'),'PDF not ready');
+        }
+        function choose(style){
+            get('.lon-file-more').click();
+            assert(get('.lon-file-filename')?.textContent===invoice,'Missing original filename in menu');
+            const labels=Array.from(rich.querySelectorAll('.lon-file-actions button[data-layout]'),b=>b.textContent);
+            assert(labels.join('|')==='File row|Preview|Compact Link|Full Filename','Unexpected styles '+labels);
+            get('button[data-layout="'+style+'"]').click();
+        }
+        await showDoc(doc);
+        assert(rich.querySelector('.lon-file').dataset.layout==='preview' && !changes.length,'Legacy preview changed');
+        // A prevented WebKit tap may finish without pointerup.
+        const pageImage=get('.lon-file-picture');
+        pageImage.dispatchEvent(new PointerEvent('pointerdown',{pointerType:'touch',button:0,isPrimary:true,bubbles:true}));
+        pageImage.dispatchEvent(new Event('touchend',{bubbles:true}));
+        await new Promise(resolve=>setTimeout(resolve,550));
+        assert(!get('.lon-file-actions') && !changes.length,'Tap opened a delayed actions menu');
+        const short=get('.lon-file-open').textContent;
+        assert(short.startsWith('P') && short.includes('…') && short.endsWith('.pdf'),'Thumbnail not shortened: '+short);
+        assert(!get('.lon-file-meta').textContent.includes('Invoice') && get('.lon-file-nav').hidden,'Repeated filename or unnecessary pager');
+        for(const style of ['row','compact','full','preview']){
+            choose(style);
+            const saved=editor.snapshot().body;
+            assert(saved.includes('data-lon-attachment-style="'+style+'"') && saved.includes(invoice+' (27.9 kB)') &&
+                !saved.includes('lon-file') && !saved.includes('…'),'Style did not preserve original link: '+saved);
+            await showDoc(saved);
+            const widget=rich.querySelector('.lon-file');
+            assert(widget.dataset.layout===style && get('.lon-file-mode').hidden,'Style lost on reopen: '+style);
+            assert(get('.lon-file-view').hidden===['compact','full'].includes(style),'Wrong preview visibility: '+style);
+            assert(widget.scrollWidth<=widget.clientWidth+1,'Card overflow: '+style);
+            const grip=get('.lon-file-grip').getBoundingClientRect();
+            const name=get('.lon-file-open').getBoundingClientRect();
+            const menu=get('.lon-file-more').getBoundingClientRect();
+            const track=(style==='preview' ? get('.lon-file-header') : widget).getBoundingClientRect();
+            assert(grip.width>0 && grip.right<=name.left+1 && name.right<=menu.left+1 &&
+                Math.abs(grip.top+grip.height/2-track.top-track.height/2)<2,'Misaligned handle: '+style);
+            if(style==='row')assert(grip.right<=get('.lon-file-view').getBoundingClientRect().left,'Handle covers thumbnail');
+            if(style==='full')assert(get('.lon-file-open').textContent===invoice,'Full filename lost');
+        }
+        await showDoc(doc.replace('thumbnail','text'));
+        assert(rich.querySelector('.lon-file').dataset.layout==='compact' && !changes.length,'Legacy text link changed');
+        await showDoc(doc,true);
+        choose('compact');
+        assert(rich.querySelector('.lon-file').dataset.layout==='compact' && !changes.length && editor.snapshot().body===doc,'Read-only layout changed source');
+        const photo = '<img src=":/' + photoId + '" alt="On the trail">';
+        const pair = '<p>Before' + photo + 'Between' + photo + 'After</p>';
+        await open(pair);
+        const card = rich.querySelector('.lon-file');
+        const find = selector => card.querySelector(selector);
+        for (let n=0; n<100 && !find('img'); ++n) await new Promise(resolve=>setTimeout(resolve,10));
+        assert(find('img') && !find('.lon-file-header').getClientRects().length &&
+            !find('.lon-file-meta').getClientRects().length && !find('.lon-file-more').getClientRects().length,
+            'Unexpected photo filename, metadata or permanent controls');
+        find('img').click();
+        assert(find('.lon-file-more').getClientRects().length,'Tap did not reveal photo actions');
+        find('.lon-file-more').click();
+        assert(find('[data-size=small]')?.getClientRects().length && !changes.length,'Image sizing menu failed');
+        find('[data-size=small]').click();
+        const resized=editor.snapshot().body;
+        assert(resized.includes('data-lon-attachment-mode="small"') && !resized.includes('lon-file') &&
+            resized.includes('On the trail'),'Image size or description lost');
+        const context = node => node.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,button:2}));
+        card.dispatchEvent(new PointerEvent('pointerdown',{isPrimary:true,pointerType:'touch',bubbles:true}));
+        await new Promise(resolve=>setTimeout(resolve,550));
+        assert(find('.lon-file-actions'),'Holding the photo did not open its menu');
+        find('.lon-file-delete').click();
+        find('.lon-file-actions button').click();
+        assert(editor.snapshot().body===resized && !find('.lon-file-actions'),'Cancel changed attachment');
+        context(card);
+        find('.lon-file-delete').click();
+        find('.lon-file-delete').click();
+        const removed = editor.snapshot().body;
+        assert(removed.split(photoId).length===2 && removed.includes('BeforeBetween') && !removed.includes('attachment-mode'),
+            'Deletion affected the wrong attachment or surrounding text');
+        assert(editor.undo() && editor.snapshot().body===resized,'Undo did not restore photo and size');
+        const moveBody = '<details><summary>Trip</summary><div>Plan</div></details><p>Before' +
+            photo.replace(' alt=', ' data-lon-attachment-mode="small" alt=') + 'After</p>';
+        await open(moveBody);
+        const grip = rich.querySelector('.lon-file-grip');
+        const heading = rich.querySelector('summary');
+        const pointer = (target,type,x,y,kind='touch') =>
+            target.dispatchEvent(new PointerEvent(type,{pointerId:7,isPrimary:true,pointerType:kind,
+                clientX:x,clientY:y,bubbles:true,cancelable:true}));
+        const dest = heading.getBoundingClientRect(), x=dest.left+10, y=dest.top+5;
+        rich.querySelector('.lon-file-view').click();
+        assert(grip && !grip.hidden,'Missing touch drag handle');
+        pointer(grip,'pointerdown',x,y+80);
+        pointer(grip,'pointermove',x,y);
+        assert(heading.parentNode.open,'Hovering over section did not open it');
+        pointer(grip,'pointerup',x,y);
+        const moved = editor.snapshot().body;
+        assert(rich.querySelector('details > div [data-lon-image]') && moved.includes('BeforeAfter') &&
+            moved.includes('On the trail') && moved.includes('attachment-mode="small"') && moved.split(photoId).length===2,
+            'Moving photo into section lost attachment or text');
+        assert(editor.undo() && editor.snapshot().body===moveBody,'Undo did not restore drag');
+        await open(moveBody);
+        const preview = rich.querySelector('.lon-file-view');
+        pointer(preview,'pointerdown',x,y+80,'mouse');
+        pointer(preview,'pointermove',x,y,'mouse');
+        pointer(preview,'pointercancel',x,y,'mouse');
+        assert(!rich.querySelector('details').open && editor.snapshot().body===moveBody,'Cancelled drag changed note');
+        pointer(preview,'pointerdown',x,y+80,'mouse');
+        pointer(preview,'pointermove',x,y,'mouse');
+        pointer(preview,'pointerup',x,y,'mouse');
+        assert(rich.querySelector('details > div [data-lon-image]'),'Mouse drag into section failed');
+        const paragraph = rich.querySelector(':scope > p');
+        const line = paragraph.getBoundingClientRect();
+        pointer(preview,'pointerdown',x,y,'mouse');
+        pointer(preview,'pointermove',line.left+10,line.top+8,'mouse');
+        pointer(preview,'pointerup',line.left+10,line.top+8,'mouse');
+        assert(paragraph.querySelector('[data-lon-image]') && !rich.querySelector('details [data-lon-image]'),
+            'Could not move photo back out to normal text');
+        assert(editor.undo() && rich.querySelector('details [data-lon-image]'),'Undo of move out failed');
+        // Two compressed fixed pages with different aspect ratios and colors.
+        const xpsBody = '<p><a href=":/'+xpsId+'">Plan.xps</a></p>';
+        await window.LotsXPS.render(xpsSource(xps),1,896);
+        await open(xpsBody);
+        async function checkPage(page,channel) {
+            for (let i=0;i<200;i++) {
+                const img = rich.querySelector('.lon-file-picture');
+                if (img && rich.querySelector('.lon-file-count')?.textContent===page+' / 2') {
+                    const ctx=document.createElement('canvas').getContext('2d');
+                    ctx.drawImage(img,0,0);
+                    assert(ctx.getImageData(1,1,1,1).data[channel]===255 &&
+                        ctx.getImageData(1,1,1,1).data[1]===0,'XPS page color incorrect');
+                    assert((img.naturalWidth>img.naturalHeight)===(page===1),'Wrong XPS page geometry');
+                    return;
+                }
+                await new Promise(resolve=>setTimeout(resolve,10));
+            }
+            throw Error('Missing XPS page '+page);
+        }
+        await checkPage(1,0);
+        const first = rich.querySelector('.lon-file-picture');
+        failTurn=true;
+        rich.querySelector('[aria-label="Next XPS page"]').click();
+        for (let i=0;i<100 && !rich.querySelector('.lon-file-count').textContent.includes('failed');i++)
+            await new Promise(resolve=>setTimeout(resolve,10));
+        assert(rich.querySelector('.lon-file-picture')===first && rich.querySelector('.lon-file-count').textContent.includes('failed'),
+            'An unavailable XPS page removed the last working page');
+        failTurn=false;
+        rich.querySelector('[aria-label="Next XPS page"]').click();
+        await checkPage(2,2);
+        assert(editor.snapshot().body===xpsBody && !changes.length,'Paging edited note');
+        get('.lon-file-more').click();
+        get('button[data-layout="row"]').click();
+        await checkPage(2,2);
+        assert(get('.lon-file-nav').hidden && !get('.lon-file-nav').getClientRects().length &&
+          get('[aria-label="Previous XPS page"]').disabled,'File row still has paging');
+        get('.lon-file-more').click();
+        get('button[data-layout="preview"]').click();
+        await checkPage(2,2);
+        assert(!get('.lon-file-nav').hidden && !get('[aria-label="Previous XPS page"]').disabled,'Preview paging not restored');
+        for(const size of ['thumbnail','small','medium','large']){
+            get('.lon-file-more').click();
+            get('button[data-size="'+size+'"]').click();
+            await checkPage(2,2);
+            const thumbnail=size==='thumbnail';
+            assert(get('.lon-file-nav').hidden===thumbnail &&
+                get('[aria-label="Previous XPS page"]').disabled===thumbnail,'Wrong XPS paging for '+size);
+        }
+        // Preview must exit a saved thumbnail, even if the layout was already Preview.
+        const thumbXPS=xpsBody.replace('<a ', '<a data-lon-attachment-mode="thumbnail" data-lon-attachment-style="preview" ');
+        for (const locked of [false,true]) {
+            await open(thumbXPS,2,locked);
+            await checkPage(1,0);
+            assert(get('.lon-file-nav').hidden,'Saved thumbnail shows paging');
+            get('.lon-file-more').click();
+            get('button[data-layout="preview"]').click();
+            await checkPage(1,0);
+            const next=get('[aria-label="Next XPS page"]');
+            assert(next.getClientRects().length && !next.disabled,'Choosing Preview retained a hidden thumbnail pager');
+            next.click();
+            await checkPage(2,2);
+            get('[aria-label="Previous XPS page"]').click();
+            await checkPage(1,0);
+            const saved=editor.snapshot().body;
+            if(locked)assert(!changes.length && saved===thumbXPS,'Read-only preview changed the attachment');
+            else {
+                await open(saved);
+                await checkPage(1,0);
+                assert(!get('.lon-file-nav').hidden,'Preview lost paging on reopen');
+            }
+        }
+        const linkedXPS = xpsBody.replace('<a ', '<a data-lon-attachment-mode="text" ');
+        await open(linkedXPS,2,true);
+        rich.querySelector('.lon-file-open').click();
+        await checkPage(1,0);
+        assert(!externalOpens && !changes.length && editor.snapshot().body===linkedXPS,
+            'Clicking a text-only XPS launched externally or edited the note');
+        rich.querySelector('.lon-file-more').click();
+        rich.querySelector('[aria-label="Open original externally…"]').click();
+        await new Promise(resolve=>setTimeout(resolve,10));
+        assert(externalOpens===1,'Original XPS is unavailable through explicit external action');
+        for (const value of ['UEsDBA==',xps]) {
+            let rejected=false;
+            try {await window.LotsXPS.render(xpsSource(value),3,128);} catch {rejected=true;}
+            assert(rejected,'Bad archive or page accepted');
+        }
+        await open(pair,2,true);
+        context(rich.querySelector('.lon-file'));
+        assert(!rich.querySelector('.lon-file-delete') && !changes.length,'Read-only deletion exposed');
+        await open('<p>Start<a href=":/'+file+'">File</a>End</p>');
+        rich.querySelector('.lon-file-more').click();
+        rich.querySelector('.lon-file-delete').click();
+        rich.querySelector('.lon-file-delete').click();
+        assert(editor.snapshot().body==='<p>StartEnd</p>','File deletion failed');
         const alt = 'Screenshot transcript\n' + 'Recognized words '.repeat(60);
         const source = '<p><img src=":/' + imageId + '" alt="' + alt + '" data-lon-attachment-mode="text"></p>';
         await open(source);
         const image = rich.querySelector('[data-lon-image]');
-        assert(image.querySelector('.lon-file-open')?.textContent === 'screenshot.png', 'Image filename missing in text mode');
+        assert(image.querySelector('.lon-file-open')?.textContent === 'Image', 'Photo filename visible in text mode');
         assert(!image.textContent.includes('Recognized words') && image.dataset.lonAlt === alt, 'Transcript became the link label');
         const afterImage = checkWritingTarget(source);
         rangeAt(afterImage, 0);

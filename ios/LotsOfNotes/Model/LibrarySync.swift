@@ -6,6 +6,77 @@ extension LibraryStore: JoplinSyncStore {
   func isCurrent(_ change: LibrarySyncChange) -> Bool {
     data.pending[change.token] != nil && (change.deleted || data.items[change.item.id]?.libraryUpdated == change.item.libraryUpdated)
   }
+  func currentUpload(_ id: String) -> LibrarySyncChange? {
+    guard let row = try? writableNote(id), row.fields["is_conflict"] != "1" else { return nil }
+    // Permission refreshes update the local role without editing the outbox.
+    // Require current write access above and compare every other field exactly.
+    return data.pending.values.first { change in
+      guard !change.deleted, change.item.id == id, change.item.fields["is_read_only"] != "1" else { return false }
+      var candidate = change.item
+      candidate.fields["is_read_only"] = row.fields["is_read_only"]
+      return candidate == row
+    }
+  }
+
+  // Replace only this revision. Older issued revisions may still arrive as
+  // echoes and must retain their original tokens for conflict detection.
+  func rebuildUpload(_ change: LibrarySyncChange) throws {
+    let id = change.item.id
+    guard currentUpload(id) == change, change.item.libraryUpdated < Int64.max,
+          data.settings.sourceDrafts?[id] == nil else { throw LibraryError.stale }
+    var row = try writableNote(id)
+    row.fields["updated_time"] = String(max(Self.now(), row.libraryUpdated + 1))
+    let fresh = LibrarySyncChange(token: Self.id(), item: row, deleted: false,
+      baseUpdatedAt: change.baseUpdatedAt, baseDigest: change.baseDigest, baseFolder: change.baseFolder)
+    try transaction(local:false) { state in
+      state.pending.removeValue(forKey:change.token)
+      state.items[id] = row
+      state.pending[fresh.token] = fresh
+    }
+  }
+
+  func setRetriesPaused(_ paused: Bool, for change: LibrarySyncChange) throws {
+    guard currentUpload(change.item.id) == change else { throw LibraryError.stale }
+    try transaction(local:false) { state in
+      state.pending[change.token]?.retriesPaused = paused ? true : nil
+    }
+  }
+
+  // Reuse conflict recovery so the local body, file references, protection
+  // and original ID are preserved together in one database commit.
+  @discardableResult func recoverRejectedEdit(_ change: LibrarySyncChange, server: JoplinSyncItem,
+      syncCopy: Bool = false) throws -> String? {
+    let row = change.item
+    guard currentUpload(row.id) == change, change.baseUpdatedAt > 0,
+          server.id == row.id, server.type == 1, !server.hiddenByEncryption,
+          server.libraryDeleted == 0, server.fields["is_locked"] != "1",
+          server.libraryParent == row.libraryParent, server.libraryShare == row.libraryShare,
+          server.libraryUpdated == change.baseUpdatedAt, server.syncDigest == change.baseDigest,
+          data.settings.sourceDrafts?[row.id] == nil,
+          data.settings.pendingMerges?[row.id] == nil,
+          !data.pending.values.contains(where: { $0.item.id == row.id && $0.item.matchesRemote(server) })
+    else { throw LibraryError.stale }
+    var copyID: String?
+    try transaction(local:false) { state in
+      try apply(server, to:&state, concurrent:true)
+      guard syncCopy else { return }
+      // Promote only the draft created by this transaction. Never touch an
+      // earlier conflict, or change the notebook or its sharing boundary.
+      guard var copy = state.items.values.first(where: {
+        $0.fields["conflict_original_id"] == row.id && $0.fields["is_conflict"] == "1"
+          && data.items[$0.id] == nil
+      }), copy.libraryParent == row.libraryParent, copy.libraryShare == row.libraryShare,
+        state.settings.stagedFiles?.values.contains(copy.id) != true
+      else { throw LibraryError.stale }
+      copy.fields.removeValue(forKey:"conflict_original_id")
+      copy.fields["is_conflict"] = "0"
+      copy.title += " (recovered)"
+      enqueue(copy, in:&state)
+      copyID = copy.id
+    }
+    return copyID
+  }
+
   func pendingSyncItems() -> [LibrarySyncChange] {
     let latest = Dictionary(grouping: data.pending.values, by: { $0.item.id }).compactMap {
       _, changes in

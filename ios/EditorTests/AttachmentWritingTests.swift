@@ -1,3 +1,4 @@
+import Combine
 import UIKit
 import WebKit
 import XCTest
@@ -6,6 +7,102 @@ import XCTest
 /// These tests use the HTML, CSS and JavaScript from the built application.
 @MainActor
 final class AttachmentWritingTests: XCTestCase {
+    func testLocalXPSPreviewInput() throws {
+        XCTAssertEqual(AttachmentThumbnail.kind("application/vnd.ms-xpsdocument"), "xps")
+        XCTAssertEqual(AttachmentThumbnail.kind("application/oxps"), "xps")
+        XCTAssertEqual(AttachmentThumbnail.kind("application/octet-stream", title: "Pages.XPS"), "xps")
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let bytes = Data([0x50,0x4b,3,4,0,1])
+        try bytes.write(to: url)
+        XCTAssertEqual(AttachmentThumbnail.render(url: url, kind: "xps", page: 1, side: 512)?.xpsSize, bytes.count)
+        XCTAssertEqual(try AttachmentThumbnail.xpsRange(url:url,offset:2,length:4,expectedSize:6),bytes.suffix(4))
+        XCTAssertThrowsError(try AttachmentThumbnail.xpsRange(url:url,offset:3,length:4,expectedSize:6))
+        XCTAssertThrowsError(try AttachmentThumbnail.xpsRange(url:url,offset:Int.max,length:1,expectedSize:6))
+        XCTAssertThrowsError(try AttachmentThumbnail.xpsRange(url:url,offset:0,length:1,expectedSize:7))
+        let file = try FileHandle(forWritingTo:url)
+        try file.truncate(atOffset:64*1024*1024)
+        XCTAssertNotNil(AttachmentThumbnail.render(url:url,kind:"xps",page:1,side:512))
+        XCTAssertThrowsError(try AttachmentThumbnail.xpsRange(url:url,offset:0,length:262145,expectedSize:64*1024*1024))
+        try file.truncate(atOffset:64*1024*1024+1)
+        try file.close()
+        XCTAssertNil(AttachmentThumbnail.render(url:url,kind:"xps",page:1,side:512))
+        try Data("invalid".utf8).write(to: url)
+        XCTAssertNil(AttachmentThumbnail.render(url: url, kind: "xps", page: 1, side: 512))
+    }
+
+    func testLargeXPSInlineInPhoneWriter() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString,isDirectory:true)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let parts = root.appendingPathComponent("parts")
+        try FileManager.default.createDirectory(at:parts,withIntermediateDirectories:true)
+        func part(_ name: String, _ xml: String) throws {
+            try Data(xml.utf8).write(to:parts.appendingPathComponent(name))
+        }
+        try part("Doc.fdseq", #"<FixedDocumentSequence><DocumentReference Source="Doc.fdoc"/></FixedDocumentSequence>"#)
+        try part("Doc.fdoc", #"<FixedDocument><PageContent Source="1.fpage"/><PageContent Source="2.fpage"/></FixedDocument>"#)
+        try part("1.fpage", ##"<FixedPage Width="200" Height="100"><Path Fill="#FF0000" Data="M0,0 L200,0 200,100 0,100 Z"/></FixedPage>"##)
+        // Later pages can load outlines from a separate part and exceed 4 MiB of XML.
+        try part("Shapes.dict", ##"<ResourceDictionary xmlns:x="http://schemas.microsoft.com/xps/2005/06/resourcedictionary-key"><PathGeometry x:Key="shape" FillRule="NonZero" Figures="M0,0 L100,0 100,200 0,200 Z"/></ResourceDictionary>"##)
+        try part("2.fpage", ##"<FixedPage Width="100" Height="200"><FixedPage.Resources><ResourceDictionary Source="/Shapes.dict"/></FixedPage.Resources><Path Fill="#0000FF" Data="{StaticResource shape}"/>"## + String(repeating:" ",count:4*1024*1024) + "</FixedPage>")
+        // Keep an unrelated part incompressible so the ZIP exceeds the old phone limit.
+        var noise = Data(count:13*1024*1024)
+        noise.withUnsafeMutableBytes { buffer in arc4random_buf(buffer.baseAddress!, buffer.count) }
+        try noise.write(to:parts.appendingPathComponent("unused.bin"))
+        let url = root.appendingPathComponent("Pages.xps")
+        try CollectionArchive.compress(parts,to:url)
+        let suite = "large-xps." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName:suite))
+        defer { defaults.removePersistentDomain(forName:suite) }
+        let store = try LibraryStore(directory:root.appendingPathComponent("store"))
+        let folder = try store.createNotebook(title:"Prints")
+        let original = try store.createNote(notebookID:folder.id,title:"Test pages",body:"")
+        let item = try store.attachFile(url,to:original.id)
+        XCTAssertGreaterThan(item.size,12*1024*1024)
+        let body = "<p><a href=\":/\(item.id)\">Pages.xps</a></p>"
+        let note = try store.saveNote(id:original.id,title:original.title,body:body,expectedUpdatedAt:original.updatedAt,markupLanguage:2)
+        let privacy = MobilePrivacy(store:store,defaults:defaults)
+        let sync = JoplinSync(store:store,defaults:defaults,readCredentials:{nil},writeCredentials:{ _ in },deleteCredentials:{})
+        let writer = MobileWriter()
+        writer.store = store
+        writer.privacy = privacy
+        writer.sync = sync
+        let web = writer.makeWebView()
+        let window = WriterPage(scene:try await hostScene(),web:web)
+        defer { writer.detach(web); window.close(); withExtendedLifetime((privacy,sync)) {} }
+        writer.update(note:note,settings:[:])
+        for page in 1...2 {
+            let deadline = Date().addingTimeInterval(15)
+            var ready = false
+            while Date() < deadline {
+                let value = try? await web.evaluateJavaScript("""
+                    (() => {
+                        const img = document.querySelector('.lon-file-picture');
+                        return !!img && (img.naturalWidth > img.naturalHeight) === (\(page) === 1) &&
+                            document.querySelector('.lon-file-count')?.textContent === '\(page) / 2';
+                    })()
+                    """)
+                if value as? Bool == true { ready = true; break }
+                try await Task.sleep(nanoseconds:50_000_000)
+            }
+            guard ready else {
+                let status = try? await web.evaluateJavaScript("document.querySelector('.lon-file')?.innerText || 'no attachment'")
+                return XCTFail("Missing large XPS page \(page), \(status ?? "no response")")
+            }
+            if page == 1 { _ = try await web.evaluateJavaScript("document.querySelector('[aria-label=\"Next XPS page\"]').click()") }
+        }
+        _ = try await web.evaluateJavaScript("document.querySelector('.lon-file-more').click(); document.querySelector('[aria-label=\"Save to Files…\"]').click()")
+        for _ in 0..<150 {
+            if writer.exported != nil { break }
+            try await Task.sleep(nanoseconds:50_000_000)
+        }
+        let copy = try XCTUnwrap(writer.exported)
+        defer { NoteFileExporter.discard(copy) }
+        XCTAssertTrue(FileManager.default.contentsEqual(atPath:url.path,andPath:copy.path))
+        XCTAssertEqual(copy.lastPathComponent,"Pages.xps")
+        XCTAssertEqual(store.note(id:note.id)?.body,body)
+    }
+
     func testSmallPDFThumbnailFillsBoundsAndUnsupportedFilesStayTextOnly() throws {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: file) }
@@ -32,6 +129,14 @@ final class AttachmentWritingTests: XCTestCase {
         try Data("   ".utf8).write(to: file)
         XCTAssertNil(AttachmentThumbnail.render(url: file, kind: "text", page: 1, side: 256))
         XCTAssertNil(AttachmentThumbnail.render(url: file, kind: "image", page: 1, side: 256))
+    }
+
+    func testPrivacyPolicyIsBundled() throws {
+        let url = try XCTUnwrap(Bundle.main.url(forResource:"privacy-policy",withExtension:"txt"))
+        let policy = try String(contentsOf:url,encoding:.utf8)
+        XCTAssertTrue(policy.hasPrefix("Privacy Policy"))
+        XCTAssertTrue(policy.contains("Retention and deletion"))
+        XCTAssertTrue(policy.contains("Questions and updates"))
     }
 
     func testNotebookCoverDesignsAreAvailable() throws {
@@ -246,6 +351,39 @@ final class AttachmentWritingTests: XCTestCase {
         let result = try await page.web.callAsyncJavaScript(script + "\nreturn await runAttachmentTailBrowserRegression();",
             arguments: [:], in: nil, contentWorld: .page)
         XCTAssertTrue((result as? String)?.contains("native undo/redo") == true)
+    }
+
+    func testRapidTypingCommitsBeforeLibraryRedraw() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString,isDirectory:true)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let store = try LibraryStore(directory:root)
+        let book = try store.createNotebook(title:"Typing")
+        var note = try store.createNote(notebookID:book.id,title:"",body:"<p>Keep me</p>")
+        let initialSequence = store.changeSequence
+        var redraws = 0
+        let observer = store.objectWillChange.sink { redraws += 1 }
+        defer { observer.cancel() }
+
+        let title = "Linked field note"
+        for character in title {
+            let next = note.title + String(character)
+            note = try store.saveNote(id:note.id,title:next,body:note.body,expectedUpdatedAt:note.updatedAt,typing:true)
+            XCTAssertEqual(store.note(id:note.id)?.title,next)
+        }
+        XCTAssertEqual(redraws,0,"Typing must not trigger synchronous library rebuilds")
+        XCTAssertEqual(store.changeSequence,initialSequence + title.count)
+        let reopened = try LibraryStore(directory:root)
+        XCTAssertEqual(reopened.note(id:note.id)?.title,title)
+        XCTAssertEqual(reopened.note(id:note.id)?.body,"<p>Keep me</p>")
+        XCTAssertEqual(reopened.pendingSyncItems().first { $0.item.id == note.id }?.item.title,title)
+
+        let deadline = Date().addingTimeInterval(5)
+        while redraws == 0 && Date() < deadline { try await Task.sleep(nanoseconds:20_000_000) }
+        XCTAssertEqual(redraws,1)
+        _ = try store.saveNote(id:note.id,title:"Last edit",body:note.body,expectedUpdatedAt:note.updatedAt,typing:true)
+        store.setApplicationLocked(true)
+        XCTAssertGreaterThan(redraws,1,"Locking must publish immediately even during typing")
+        XCTAssertTrue(store.visibleNotes.isEmpty)
     }
 
     func testStaleNativeRefreshAndKeyboardFinalizationPreserveTitle() async throws {
@@ -538,7 +676,13 @@ final class AttachmentWritingTests: XCTestCase {
         let ready = expectation(description: "The bundled phone writer is ready")
         let page = WriterPage(scene: scene, ready: ready)
         page.web.loadFileURL(html, allowingReadAccessTo: html.deletingLastPathComponent())
-        await fulfillment(of: [ready], timeout: 15)
+        // A cold simulator may still be launching the WebKit process after 15 seconds.
+        // Require the real bridge message before executing any editor commands.
+        let result = await XCTWaiter.fulfillment(of: [ready], timeout: 90)
+        guard result == .completed else {
+            page.close()
+            throw NSError(domain:"LotsEditorTests",code:1,userInfo:[NSLocalizedDescriptionKey:"Writer did not become ready (\(result))"])
+        }
         let width = try await page.web.evaluateJavaScript("document.getElementById('lots-app').clientWidth")
         XCTAssertGreaterThan(width as? Double ?? 0, 200)
         return page

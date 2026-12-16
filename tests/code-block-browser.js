@@ -58,6 +58,38 @@ async function runCodeBlockBrowserRegression(useDatabase = true) {
       picker.value = id;
       picker.dispatchEvent(new Event('change', {bubbles:true}));
     }
+    const ungroup = editorHost.querySelector('.lon-ungroup');
+    assert(editorHost.querySelector('.lon-tools .lon-highlight svg path') &&
+      editorHost.querySelector('.lon-tools .lon-ink').textContent==='A','Expected a marker and a text-color A');
+    open('<pre>git status\ndocker compose up -d</pre>');
+    assert(painted('function').includes('git') && painted('type').includes('-d'),'Missing shell highlighting');
+    open('<pre class="language-js">const first = 1;\n'+'// long line '+ 'a'.repeat(66000)+'</pre>');
+    assert(painted('keyword').includes('const') && painted('number').includes('1'),'Large block lost all syntax colors');
+    const sample = '<pre><code class="language-js">const first = 42;\n  return first;</code></pre>';
+    open(sample);
+    place(body.querySelector('code').firstChild,3);
+    assert(!ungroup.hidden && ungroup.textContent==='Remove code block','Missing remove action');
+    ungroup.focus(); ungroup.click();
+    const normal = editor.snapshot().body;
+    assert(!body.querySelector('pre,code') && body.textContent==='const first = 42;\n  return first;' &&
+      body.querySelector('p')?.style.whiteSpace==='pre-wrap' && outside(),'Remove lost code, formatting or caret');
+    assert(editor.undo() && editor.snapshot().body===sample && editor.redo() &&
+      editor.snapshot().body===normal,'Remove code block history');
+    open(normal);
+    assert(!body.querySelector('pre,code') && body.textContent.includes('\n  return first;'),'Reopening removed code lost indentation');
+    open(sample);
+    place(body.querySelector('code').firstChild,4);
+    const bodyPicker = editorHost.querySelector('.lon-style');
+    bodyPicker.value='p'; bodyPicker.dispatchEvent(new Event('change',{bubbles:true}));
+    assert(!body.querySelector('pre,code') && editor.snapshot().body===normal,'Body did not remove code formatting');
+    for (const html of ['<blockquote><p>Keep <b>this</b></p></blockquote>',
+        '<details open><summary>Keep </summary><div><b>this</b></div></details>']) {
+      open(html);
+      place(body.querySelector('b,strong').firstChild,1);
+      ungroup.click();
+      assert(!body.querySelector('details,summary,blockquote') && body.querySelector('b,strong') &&
+        body.textContent==='Keep this','Ungroup lost title or formatting');
+    }
     open('<p>const apples = 3;</p>');
     place(body.querySelector('p').firstChild, 6);
     const style = editorHost.querySelector('.lon-style');
@@ -193,7 +225,7 @@ async function runCodeBlockBrowserRegression(useDatabase = true) {
       assert(!body.querySelector('pre').nextElementSibling, 'Undo after Leave code kept the extra paragraph');
 
       open('<pre>protected</pre>', true);
-      assert(leave.hidden, 'Read-only code exposed the editing control');
+      assert(leave.hidden && ungroup.hidden, 'Read-only code exposed the editing control');
       pre = body.querySelector('pre');
       place(pre.firstChild,3);
       const protectedHTML = body.innerHTML;

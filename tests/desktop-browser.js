@@ -24,7 +24,7 @@ function run(){
  window.LotsPrivacy={canAccessNote:yes,canAccessFolder:yes,filterSnapshot:v=>v,rendered:no,isProtected:no,status:()=>({notes:[],folders:[]}),isNoteProtected:no};
  window.LotsTemplates={folderIds:async()=>[]};
  window.LotsInspector={mount:stub};
- window.LotsCovers={open:()=>({ready:Promise.resolve(),image:no})};window.LotsClipper={start:no};`)
+ window.LotsCovers={open:()=>({ready:Promise.resolve(),image:no,original:no})};window.LotsClipper={start:no};`)
  for (const script of ['tutorial.js','saved-searches.js','organization.js','library-state.js','popovers.js','find-replace.js','conflict-compare.js','writing-settings.js','app.js']) {
     let code=read(script)
     if(script==='app.js') code=code.replace('  boot()','  window.testUI={modal,render,act,refresh,selectView,state,get prefs(){return prefs},findNote,openSavedSearch,starred,pinned};boot()')

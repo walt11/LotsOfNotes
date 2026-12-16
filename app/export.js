@@ -19,7 +19,7 @@
 .ln-export a {color:#205f95;}
 .ln-export .joplin-checklist {list-style:none;}
 @media screen {body {max-width:780px;margin:2em auto;padding:0 1.3em;}}
-@media print {.ln-export {font-size:11pt;} .ln-export a {text-decoration:none;} .ln-export img {break-inside:avoid;max-height:220mm;}}
+@media print {hr[data-page-break]{break-after:page;border:none}.ln-export {font-size:11pt;} .ln-export a {text-decoration:none;} .ln-export img {break-inside:avoid;max-height:220mm;}}
 `;
   function safeName(value) {
     const cleaned = String(value || '').replace(/[\\/:\x00-\x1f\x7f]/g, '-').trim().replace(/^\.+/, '').trim();
@@ -235,14 +235,15 @@
       surface.remove();
     }
   }
-  async function publish(file, bytes, note) {
+  async function publish(file, bytes, note, selection = [note]) {
     // Publish a complete document only after saving and rechecking access.
     const temp = core.path.join(core.path.dirname(file), '.lots-export-' + core.crypto.randomUUID() + '.tmp');
     const handle = await core.fs.open(temp, 'wx', 0o600);
     try {
       try { await handle.writeFile(bytes); await handle.sync(); }
       finally { await handle.close(); }
-      await current(note);
+      for (const row of selection) await current(row);
+      selection.forEach(checkPrivacy);
       await core.fs.rename(temp, file);
     } finally {
       await core.fs.unlink(temp).catch(e => { if (e.code !== 'ENOENT') throw e; });
@@ -316,11 +317,60 @@
   }
   window.LotsExport = Object.freeze({
     collection,
+    async combined(notes) {
+      if (busy || !notes.length) return false;
+      busy = true;
+      try {
+        const file = await core.bridge.showSaveDialog({defaultPath:'Selected Notes.md',filters:[{name:extensions.md,extensions:['md']}]});
+        if (!file) return false;
+        const sections = [];
+        for (const note of notes) {
+          const source = await current(note);
+          sections.push('# '+String(source.title||'Untitled').replace(/[\r\n]/g,' ')+'\n\n'+markdown(source));
+        }
+        await publish(file,sections.join('\n\n'),notes[0],notes);
+        return true;
+      } finally { busy = false; }
+    },
     async portable(scope) {
       if (busy) throw Error("Another export is in progress.");
       busy = true;
       try { return await window.LotsPortable.portable(core,scope,markdown); }
       finally { busy = false; }
+    },
+    async chooseBackupFolder() {
+      const selected = await core.bridge.showOpenDialog({properties:['openDirectory','createDirectory'],title:'Choose a private local backup destination'});
+      if (!selected?.length) return;
+      const folder = await core.fs.realpath(selected[0]);
+      const stat = await core.fs.stat(folder);
+      return {folder,inode:stat.ino,device:stat.dev};
+    },
+    async backup(id,config) {
+      if (busy) throw Error('Another export is running.');
+      busy = true;
+      try {
+        const scope = id === 'library' ? {library:true} : {notebookId:id};
+        const result = await window.LotsPortable.portable(core,scope,markdown,config);
+        const name = scope.library ? result.name : result;
+        // Rotate only this schedule's own previous snapshots. Never delete a folder.
+        const {fs,path}=core;
+        const overflow=[name,...(config.history||[])].slice(config.keep||10);
+        if (overflow.length) {
+          const archive=path.join(config.folder,'Archived snapshots');
+          await fs.mkdir(archive,{recursive:true,mode:0o700});
+          if (await fs.realpath(archive)!==archive) throw Error('Choose an unlinked backup folder.');
+          for (const previous of overflow) {
+            if (!/^Snapshot [0-9TZ.-]+ [a-f0-9]{8}$/.test(previous)) continue;
+            const source=path.join(config.folder,previous);
+            const stat=await fs.lstat(source).catch(e=>{ if(e.code!=='ENOENT') throw e; });
+            if (!stat?.isDirectory()) continue;
+            const destination=path.join(archive,previous);
+            if (await fs.lstat(destination).catch(e=>{ if(e.code!=='ENOENT') throw e; })) continue;
+            await fs.rename(source,destination);
+          }
+        }
+        return result;
+      } finally { busy=false; }
     },
     choosePortable:()=>window.LotsPortable.choosePortable(core),
     open:(note, format = 'html') => output(note, format),
