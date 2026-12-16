@@ -2,6 +2,13 @@ import Foundation
 
 extension LibraryStore: JoplinSyncStore {
   var syncIssues: Int { data.items.values.filter { $0.fields["is_conflict"] == "1" && $0.libraryDeleted == 0 }.count }
+  func conflictIDs(for originalID: String) -> Set<String> {
+    Set(data.items.values.compactMap { item in
+      guard item.fields["conflict_original_id"] == originalID,
+            item.fields["is_conflict"] == "1", item.libraryDeleted == 0 else { return nil }
+      return item.id
+    })
+  }
   var waitingCount: Int { Set(data.pending.values.map { $0.item.id }).count }
   func isCurrent(_ change: LibrarySyncChange) -> Bool {
     data.pending[change.token] != nil && (change.deleted || data.items[change.item.id]?.libraryUpdated == change.item.libraryUpdated)

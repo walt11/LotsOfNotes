@@ -17,6 +17,7 @@
       lineLength:Math.round(number(stored.lineLength, 0, 17, defaults.lineLength)),
       autoWidth:typeof stored.autoWidth === 'boolean' ? stored.autoWidth : !Number.isFinite(stored.lineLength),
       showTutorials:stored.showTutorials === true,
+      horizontalScroll:stored.horizontalScroll === true,
       font:Object.hasOwn(fonts, stored.font) ? stored.font : defaults.font,
       size:Math.round(number(stored.size, 12, 26, defaults.size)),
       leading:number(stored.leading, 1, 2, defaults.leading),
@@ -63,7 +64,8 @@
       const overlay = document.createElement('div');
       overlay.className = 'ln-settings-overlay';
       overlay.innerHTML = `<section class="ln-settings-panel" role="dialog" aria-modal="true" aria-labelledby="ln-settings-title">
-        <header><h2 id="ln-settings-title">Settings</h2><button type="button" data-close aria-label="Close settings">Done</button></header>
+        <header><h2 id="ln-settings-title">Settings</h2>
+        <button class="ln-button" type="button" data-undo-reset hidden>Undo reset</button><button type="button" data-close aria-label="Close settings">Done</button></header>
         <div class="ln-settings-inside"><nav aria-label="Settings categories">
           <button type="button" data-page="writing">Writing</button>
           <button type="button" data-page="appearance">Appearance</button>
@@ -84,6 +86,7 @@
         <label for="ln-paragraph-spacing">Paragraph spacing</label><div><output for="ln-paragraph-spacing"></output><input type="range" id="ln-paragraph-spacing" data-pref="paragraph" min="0" max="1.2" step=".05"></div>
         <label for="ln-line-length">Line length</label><div><output for="ln-line-length"></output><input type="range" id="ln-line-length" data-pref="lineLength" min="0" max="17" step="1"></div>
         <label class="ln-auto-width"><input type="checkbox" data-pref="autoWidth">Use a comfortable line length in Focus mode</label>
+        <p class="ln-reset-info">Reset font, text size, spacing and line length.</p>
         <button type="button" data-reset>Restore writing defaults</button>
         </div>
         <div data-section="appearance" class="ln-settings-fields" hidden>
@@ -104,8 +107,12 @@
         </div>
         <label for="ln-appearance">Window</label><select id="ln-appearance" data-pref="appearance"><option value="system">Follow system</option><option value="light">Light</option><option value="dark">Dark</option></select>
         <label for="ln-theme">Accent</label><select id="ln-theme" data-pref="theme"><option value="blue">Blue</option><option value="sage">Sage</option><option value="plum">Plum</option><option value="graphite">Graphite</option></select>
-        <button class="ln-button" type="button" data-reset-appearance>Restore appearance defaults</button>
         <label for="ln-tutorial">Joplin tutorial notes</label><select id="ln-tutorial" data-pref="showTutorials"><option value="false">Hide</option><option value="true">Show</option></select>
+        <label for="ln-shift">Shift + scroll</label><select id="ln-shift" data-pref="horizontalScroll">
+          <option value="false">Zoom workspace</option><option value="true">Scroll horizontally</option>
+        </select>
+        <p class="ln-reset-info">Reset theme, tree, window and accent. Tutorial and scrolling preferences stay the same.</p>
+        <button type="button" data-reset-appearance>Restore appearance defaults</button>
         </div>
         <div data-section="account" class="la-sheet" hidden></div>
         <div data-section="privacy" hidden><h3>Privacy</h3>
@@ -132,8 +139,11 @@
           <p>Choose a dated folder to import a separate copy. Existing notes stay in place.</p>
           <button class="ln-button" type="button" data-open="import-portable">Restore from folder…</button>
         </div>
-        <div data-section="recovery" hidden><h3>Recovery</h3><p data-saved-drafts></p>
-        <button class="ln-button" type="button" data-open="recover">Recover a draft…</button></div>
+        <div data-section="recovery" hidden><h3>Saved drafts</h3><p data-saved-drafts></p>
+        <button class="ln-button" type="button" data-open="recover">Recover a draft…</button>
+        <h4>Other recovery options</h4><p>Import a separate copy of an earlier snapshot or check the server connection for missing changes.</p>
+        <button type="button" class="ln-button" data-route="backups">Restore from Backups</button>
+        <button type="button" class="ln-button" data-route="sync">Check Sync</button></div>
         </div></div></section>`;
       const policy = document.getElementById('lots-privacy-policy')?.content.textContent.trim();
       const article = overlay.querySelector('.ln-policy article');
@@ -156,6 +166,22 @@
       const content = overlay.querySelector('.ln-settings-content');
       const pages = [...overlay.querySelectorAll('[data-page]')];
       const done = overlay.querySelector('[data-close]');
+      const undo = overlay.querySelector('[data-undo-reset]');
+      let savedValues, resetTimer;
+      function clearUndo() {
+        clearTimeout(resetTimer);
+        undo.hidden=true;
+        savedValues=null;
+      }
+      function reset(values) {
+        const current=normalize(get());
+        savedValues=Object.fromEntries(Object.keys(values).map(key=>[key,current[key]]));
+        save({...current,...values});
+        apply(); paint();
+        undo.hidden=false;
+        clearTimeout(resetTimer);
+        resetTimer=setTimeout(clearUndo,12000);
+      }
       let busy = false, accountActive = false;
       function paint() {
         const values = normalize(get());
@@ -180,6 +206,7 @@
       }
       function close(event) {
         if (!overlay.isConnected || (busy && event?.type !== 'lots-privacy-change')) return;
+        clearUndo();
         window.removeEventListener('lots-privacy-change', close);
         releaseAccount();
         overlay.remove(); openPanel = null;
@@ -250,23 +277,27 @@
         const key = input.dataset.pref;
         const next = normalize(get());
         next[key] = input.type === 'range' ? Number(input.value) : input.type === 'checkbox' ? input.checked :
-          key === 'showTutorials' ? input.value === 'true' : input.value;
+          ['showTutorials','horizontalScroll'].includes(key) ? input.value === 'true' : input.value;
         if (key === 'lineLength') next.autoWidth = false;
         if (key === 'autoWidth' && next.autoWidth) next.lineLength = 17;
+        if (savedValues && Object.hasOwn(savedValues,key)) clearUndo();
         save(next); apply(); paint();
       });
       overlay.addEventListener('click', event => {
         event.stopPropagation();
         const button = event.target.closest('button');
         if (event.target === overlay || button === done) close();
-        else if (button?.hasAttribute('data-reset-appearance')) {
+        else if (button===undo && savedValues) {
+          save({...normalize(get()),...savedValues});
+          clearUndo(); apply(); paint(); done.focus();
+        } else if (button?.hasAttribute('data-reset-appearance')) {
           const {appearance,theme,skin,tree} = defaults;
-          save({...normalize(get()),appearance,theme,skin,tree}); apply(); paint();
-        }
-        else if (button?.hasAttribute('data-reset')) {
-          const {appearance,theme,skin,tree,showTutorials} = normalize(get());
-          save({...defaults,autoWidth:true,appearance,theme,skin,tree,showTutorials}); apply(); paint();
+          reset({appearance,theme,skin,tree});
+        } else if (button?.hasAttribute('data-reset')) {
+          const {lineLength,font,size,leading,paragraph}=defaults;
+          reset({lineLength,font,size,leading,paragraph,autoWidth:true});
         } else if (button?.dataset.page) select(button.dataset.page);
+        else if (button?.dataset.route) { select(button.dataset.route); overlay.querySelector('[aria-current=page]').focus(); }
         else if (button?.dataset.open) onAction(button.dataset.open);
       });
       overlay.addEventListener('keydown', event => {

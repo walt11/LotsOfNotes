@@ -27,7 +27,7 @@ function run(){
  window.LotsCovers={open:()=>({ready:Promise.resolve(),image:no,original:no})};window.LotsClipper={start:no};`)
  for (const script of ['tutorial.js','saved-searches.js','organization.js','library-state.js','popovers.js','find-replace.js','conflict-compare.js','writing-settings.js','app.js']) {
     let code=read(script)
-    if(script==='app.js') code=code.replace('  boot()','  window.testUI={modal,render,act,refresh,selectView,state,get prefs(){return prefs},findNote,openSavedSearch,starred,pinned};boot()')
+    if(script==='app.js') code=code.replace('  boot()','  window.testUI={modal,render,notify,backupAdvice,act,refresh,selectView,state,get prefs(){return prefs},findNote,openSavedSearch,starred,pinned};boot()')
     const error=execute('try{(0,eval)('+JSON.stringify(code)+');"ok"}catch(e){String(e)}')
     if(error!=='ok')throw Error(script+': '+error)
  }
@@ -38,6 +38,35 @@ function run(){
  const {act,modal,state,render,selectView}=testUI;
  const $=q=>document.querySelector(q), assert=(v,name)=>{if(!v)throw Error(name);results.push(name)}
  assert($('#lots-app').dataset.ready,'ready')
+ let undone=false
+ testUI.notify('Note moved',async()=>{undone=true})
+ testUI.notify('Link copied')
+ $('.ln-undo button').click()
+ assert(undone && $('.ln-toast').textContent==='Link copied','filing undo independent of other notices')
+ const advice=testUI.backupAdvice(new Error('Attachment unavailable. /private/library/secret'))
+ assert(advice.includes('download') && !advice.includes('secret'),'backup advice avoids local paths')
+ const tagCalls=[]
+ window.notesAPI.changeTag=async id=>{
+   tagCalls.push(id)
+   if(tagCalls.length===2) throw Error('Temporary interruption')
+ }
+ await act('batch-tags')
+ const tagForm=$('.ln-dialog')
+ tagForm.elements.name.value='research'
+ for(const box of tagForm.querySelectorAll('[name=ids]')) box.checked=true
+ tagForm.requestSubmit()
+ const settleTag=async predicate=>{
+    for(let i=0;i<80&&!predicate();i++) await new Promise(resolve=>setTimeout(resolve,20))
+    return predicate()
+ }
+ assert(await settleTag(()=>tagForm.querySelector('[type=submit]').textContent==='Retry remaining' && !tagForm.querySelector('[type=submit]').disabled),'batch shows retry')
+ const expectedMessage=results.indexOf('[Lots of Notes] Temporary interruption')
+ assert(expectedMessage>=0,'batch reports the simulated failure')
+ results.splice(expectedMessage,1)
+ assert(tagForm.querySelector('[data-tag-result]').textContent.includes('Completed 1 · Failed 1'),'partial batch receipt')
+ tagForm.requestSubmit()
+ assert(await settleTag(()=>!tagForm.isConnected) && tagCalls.length===3 && tagCalls[2]===tagCalls[1],'retry skips completed notes')
+ delete window.notesAPI.changeTag
  await act('settings')
  $('.ln-settings-panel [data-page=privacy]').click()
  const manage=$('[data-open=privacy-settings]')

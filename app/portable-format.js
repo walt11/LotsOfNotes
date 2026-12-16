@@ -13,14 +13,28 @@
     return Array.from(s.trim().normalize('NFC').replace(/[\\/:*?"<>|\u0000-\u001f\u007f]/g,'-').replace(/^\.+/,'')).slice(0,32).join('').trim() || 'Untitled';
   }
   function paths(pkg) {
-    const folders=new Map(), paths={};
+    const folders=new Map(), paths={}, used=new Set();
+    // Only shorten the on-disk layout. The manifest keeps the full tree,
+    // original titles and all memberships. Leave space for the staging root
+    // and a note filename, even when every character needs four UTF-8 bytes.
+    function uniquePath(parent, row, extension) {
+      const stem = name(row.title);
+      let path = parent + '/' + stem + '-' + row.id.slice(0,12) + extension;
+      if (!extension && encodeURI(path).replace(/%../g,'x').length > 480)
+        path = 'Notes/Nested/' + stem + '-' + row.id;
+      if (used.has(path.toLowerCase())) path = parent + '/' + stem + '-' + row.id + extension;
+      requireValue(!used.has(path.toLowerCase()));
+      used.add(path.toLowerCase());
+      return path;
+    }
     for(const b of pkg.books) {
-      const path=(b.parent ? folders.get(b.parent) : 'Notes')+'/'+name(b.title)+'-'+b.id.slice(0,12);
       requireValue(!b.parent || folders.has(b.parent));
+      const path=uniquePath(b.parent ? folders.get(b.parent) : 'Notes', b, '');
       folders.set(b.id,path);paths[b.id]=path+'/';
     }
     for(const n of pkg.notes) {
-      n.path=folders.get(n.books[0])+'/'+name(n.title)+'-'+n.id.slice(0,12)+'.md';
+      requireValue(folders.has(n.books[0]));
+      n.path=uniquePath(folders.get(n.books[0]), n, '.md');
       paths[n.id]=n.path;
     }
     for(const f of pkg.files) {

@@ -191,7 +191,7 @@ struct LibraryView: View {
             }
         }
         .environmentObject(covers)
-        .overlay(alignment:.bottom) { undoBar }
+        .safeAreaInset(edge:.top, spacing:0) { undoBar }
         .task(id:filingChange?.token) {
             guard let token = filingChange?.token else { return }
             do { try await Task.sleep(for:.seconds(12)) } catch { return }
@@ -526,7 +526,8 @@ struct LibraryView: View {
     @ViewBuilder private var undoBar: some View {
         if let change = filingChange, change.space == space, !privacy.appLocked {
             HStack(spacing:16) {
-                Text(change.deleted > 0 ? "Moved to Trash" : "Note moved").font(.subheadline)
+                Text(change.deleted > 0 ? "Moved to Trash" : "Moved to " + (catalog.byID[change.current]?.title ?? "notebook"))
+                    .font(.subheadline).lineLimit(2).truncationMode(.middle)
                 Button("Undo") {
                     filingChange = nil
                     run {

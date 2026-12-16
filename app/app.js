@@ -208,7 +208,7 @@
     drawer: false,
     busy: true
   };
-  let organization, inspector, writingSettings, finder, covers, editor, drafts, openedVersion = '', menu = null, toastTimer, updateListTimer;
+  let organization, inspector, writingSettings, finder, covers, editor, drafts, openedVersion = '', menu = null, updateListTimer;
   let refreshSerial = 0, saveRevision = 0, loadingView = null, snapshotToken = null;
   const navigation = [];
   const narrow = window.matchMedia('(max-width: 939px)');
@@ -226,7 +226,7 @@
       button('history-forward', 'chevron', 'Go forward') + '</div>' +
       '<label class="ln-search">' + icon('search') +
       '<input type="search" placeholder="Search" aria-label="Search current space" data-action="search" autocomplete="off" spellcheck="false"></label>' +
-      button('filters', 'list', 'Choose search location and filters') +
+      button('filters', 'filter', 'Choose search location and filters') +
       '<div class="ln-title-spacer"></div>' + button('sync', 'sync', 'Set up synchronization') +
       '<button class="ln-sync-status" type="button" data-action="sync-status" aria-live="polite"></button>' +
       '<button class="ln-compose" data-action="new-note" title="New note (⌘N)">' + icon('compose') + 'New Note</button>' +
@@ -251,7 +251,7 @@
       '<div class="ln-find" hidden></div>' +
       '<div class="ln-write" hidden></div><div class="ln-empty"><strong>Opening your notebooks…</strong></div></section>' +
       '<section class="ln-shelf" aria-label="Notebook gallery" hidden></section>' +
-      '<div class="ln-toast" role="status" hidden></div>';
+      '<div class="ln-toast" role="status" hidden></div><div class="ln-toast ln-undo" role="status" hidden></div>';
   document.body.append(root);
   document.getElementById('react-root')?.setAttribute('inert', '');
   window.lotsSetShellActive?.(true);
@@ -312,7 +312,7 @@
     });
   }
   function notify(message, undo) {
-    const toast = $('.ln-toast');
+    const toast = $(undo ? '.ln-undo' : '.ln-toast');
     toast.textContent = String(message);
     if (typeof undo === 'function') {
       const action = document.createElement('button');
@@ -328,8 +328,8 @@
       toast.append(action);
     }
     toast.hidden = false;
-    clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => {
+    clearTimeout(toast.hideTimer);
+    toast.hideTimer = setTimeout(() => {
       toast.hidden = true;
       toast.replaceChildren();
     }, undo ? 12000 : 4700);
@@ -524,37 +524,101 @@
     search.oninput=draw; draw();
   }
   function batchTags() {
-    const notes = state.notes.filter(n=>!n.trashed && !n.privacyLocked && !n.readOnly && !n.conflict && !state.templateFolders.has(n.notebookId));
-    const names = [...new Set(notes.flatMap(n=>n.tags||[]))].sort();
+    const writable = n => !n.trashed && !n.privacyLocked && !n.readOnly && !n.conflict && !state.templateFolders.has(n.notebookId);
+    const names = [...new Set(state.notes.filter(writable).flatMap(n=>n.tags||[]))].sort();
+    const scope = state.spaceId;
+    let rows = [], retry = false;
     modal('Manage tags','<label>Action<select name="mode"><option value="add">Add to selected</option><option value="remove">Remove from selected</option><option value="rename">Rename across library</option><option value="delete">Delete across library</option></select></label>'+
       '<label>Existing tag<select name="old">'+names.map(t=>'<option>'+escape(t)+'</option>').join('')+'</select></label>'+
-      '<label>New tag (add or rename)<input name="name"></label><p>Add and remove use the selection. Rename and delete affect every use across spaces.</p><div style="max-height:32vh;overflow:auto">'+notes.map(n=>'<label><input type="checkbox" name="ids" value="'+escape(n.id)+'">'+escape(pretty(n.title))+'</label>').join('')+'</div>',
-      'Apply',async data=>{
+      '<label>New tag<input name="name"></label><p role="status" data-tag-result></p>'+
+      '<div data-tag-rows style="max-height:32vh;overflow:auto;overflow-wrap:anywhere"></div>',
+      'Apply', async data=>{
+        if (scope!==state.spaceId) throw Error('Space changed. Reopen Manage tags.');
         const mode=data.get('mode'), title=data.get('name').trim(), old=data.get('old');
-        const add=mode==='add'||mode==='rename', selected=new Set(data.getAll('ids'));
-        if(add && (!title || (mode==='rename' && title.toLowerCase()===old?.toLowerCase()))) throw Error('Choose a new tag name.');
+        const add=mode==='add', selected=new Set(data.getAll('ids'));
+        if ((add || mode==='rename') && (!title || (!add && title.toLowerCase()===old?.toLowerCase())))
+          throw Error('Choose a new tag name.');
+        const id=tagIds.get(old);
+        if (!add && !id) throw Error('Refresh tags and try again.');
         if (mode==='rename' || mode==='delete') {
-          const affected=(state.linkSources||state.notes).filter(n=>n.tags?.includes(old));
-          const id=tagIds.get(old);
-          if (!id || !affected.length) throw Error('Refresh tags and try again.');
-          if (!window.confirm((mode==='rename'?'Rename':'Delete')+' “'+old+'” on '+affected.length+' notes across all spaces?')) return;
-          await api.manageTag(id,old,mode==='rename'?title:null,affected.map(n=>n.id));
+          if (!rows.length) throw Error('No affected notes.');
+          const verb = mode==='rename' ? 'Rename “'+old+'” to “'+title+'”' : 'Delete “'+old+'”';
+          if (!window.confirm(verb+' on '+rows.length+' notes across all spaces?')) return;
+          await api.manageTag(id,old,mode==='rename'?title:null,rows.map(n=>n.id));
           if (state.view==='tag' && state.tag===old) selectView('all');
           await refresh();
           return;
         }
-        const targets=notes.filter(n=>selected.has(n.id) && (mode==='add'||n.tags?.includes(old)));
+        const targets=rows.filter(n=>selected.has(n.id) && (add || n.tags?.includes(old)));
         if (!targets.length) throw Error('No matching notes selected.');
-        if (mode!=='add' && !tagIds.has(old)) throw Error('Refresh tags and try again.');
-        const id=tagIds.get(old);
-        try {
-          for (const n of targets) {
-            if (add) await api.changeTag(n.id,{title},true);
-            if (mode!=='add') await api.changeTag(n.id,{id},false);
+        const completed=[];
+        for (const n of targets) {
+          try {
+            const current=state.notes.find(row=>row.id===n.id);
+            if (!current || !writable(current) || (!add && (!current.tags?.includes(old) || tagIds.get(old)!==id)))
+              throw Error('Note or tag changed. Review the selection.');
+            await api.changeTag(n.id,add ? {title} : {id},add);
+            completed.push(pretty(n.title));
+            const box = boxes.get(n.id);
+            if (box) { box.checked=false; box.disabled=true; }
+          } catch (error) {
+            retry=true;
+            submit.textContent='Retry remaining';
+            status.textContent='Completed '+completed.length+' · Failed 1 · Untouched '+(targets.length-completed.length-1)+
+              '. Failed on “'+pretty(n.title)+'”. Remaining notes stay selected.'+
+              (completed.length ? ' Completed — '+completed.join(', ') : '');
+            await refresh();
+            throw error;
           }
-        } finally { await refresh(); }
+        }
+        await refresh();
         notify('Updated tags on '+targets.length+' notes.');
       });
+    const form=root.querySelector('.ln-dialog');
+    const {mode,old,name}=form.elements;
+    const list=form.querySelector('[data-tag-rows]'), status=form.querySelector('[data-tag-result]');
+    const submit=form.querySelector('[type=submit]'), boxes=new Map();
+    function draw() {
+      const bulk=['rename','delete'].includes(mode.value);
+      const add=mode.value==='add';
+      old.parentElement.hidden=add;
+      name.parentElement.hidden=!add && mode.value!=='rename';
+      rows=(bulk ? state.linkSources : state.notes.filter(writable)).filter(n=>add || n.tags?.includes(old.value));
+      list.replaceChildren();
+      boxes.clear();
+      retry=false;
+      status.textContent=bulk ? rows.length+' affected across all spaces' : 'Choose notes in '+state.spaceTitle;
+      if (!rows.length) status.textContent='No matching notes.';
+      const groups=new Map();
+      for (const n of rows) {
+        const space=organization.spaceId(n.notebookId);
+        if (!groups.has(space)) groups.set(space,[]);
+        groups.get(space).push(n);
+      }
+      for (const [space,notes] of groups) {
+        if (bulk) {
+          const heading=document.createElement('h3');
+          heading.textContent=organization.spaces.find(s=>s.id===space)?.title || 'Personal';
+          list.append(heading);
+        }
+        for (const n of notes) {
+          const row=document.createElement(bulk ? 'p' : 'label');
+          if (!bulk) {
+            const box=document.createElement('input');
+            box.type='checkbox'; box.name='ids'; box.value=n.id;
+            boxes.set(n.id,box);
+            row.append(box);
+          }
+          row.append(pretty(n.title)+' · '+notebookPath(n.notebookId));
+          list.append(row);
+        }
+      }
+      submit.disabled=!rows.length;
+      submit.textContent=bulk ? (mode.value==='delete'?'Delete':'Rename')+' “'+old.value+'” on '+rows.length+' notes' : 'Apply';
+    }
+    mode.onchange=old.onchange=draw;
+    name.oninput=()=>{ if (retry) draw(); };
+    draw();
   }
   function renderSidebar() {
     const restore = preserveRowFocus($('.ln-side-scroll'));
@@ -880,6 +944,7 @@
     title.title = state.view === 'book' ? notebookPath(state.book,true) || title.textContent : title.textContent;
     $('.ln-book-shortcut').hidden = state.view !== 'book' || !book(state.book) || book(state.book).privacyLocked || !!state.query;
     renderFilters(query);
+    $('[data-action="filters"]').setAttribute('aria-pressed', String(!!state.query));
     const shortcut = $('.ln-search-shortcut');
     shortcut.hidden = !state.query;
     if (!shortcut.hidden) shortcut.innerHTML = saved
@@ -903,7 +968,10 @@
     const empty = $('.ln-empty-trash');
     empty.hidden = state.view !== 'trash' || !!state.query.trim() || !(trash.length || visible.length);
     const subnotebooks = subnotebookList();
+    const emptyBook = !state.busy && !state.query && !visible.length && !subnotebooks &&
+      state.view === 'book' && book(state.book) && !book(state.book).privacyLocked && !book(state.book).readOnly;
     results.innerHTML = subnotebooks +
+        (emptyBook ? '<div class="ln-first-note"><button class="ln-button" data-action="new-note">Create first note</button><p>⌘N to start writing</p></div>' : '') +
         (trash.length ? '<h2 class="ln-list-group">Notebooks</h2>' +
         trash.map(trashBookRow).join('') + (batch.length && !hasPinned ? '<h2 class="ln-list-group">Notes</h2>' : '') : '') +
         (state.listOffset ? '<button class="ln-button" data-action="earlier-notes">Show earlier notes</button>' : '') +
@@ -1758,6 +1826,20 @@
   function nextBackup(config) {
     return (config.last || config.scheduledAt || 0) + config.hours * 3600000;
   }
+  function backupAdvice(error) {
+    // Translate to fixed text. Native error strings can include personal paths.
+    const message = String(error?.message || '');
+    if (error?.code === 'ENOSPC') return 'Free space on the backup disk and retry.';
+    if (['EACCES','EPERM','ENOENT','EROFS'].includes(error?.code) || /destination|folder/i.test(message))
+      return 'Reconnect the drive and choose a writable folder again.';
+    if (/another share|sharing status/i.test(message)) return 'Sync and check shared notebook access.';
+    if (/attachment|linked file/i.test(message)) return 'Sync and download missing attachments before retrying.';
+    if (/changed/i.test(message)) return 'The library changed during backup. Retry after editing and sync finish.';
+    if (/no eligible/i.test(message)) return 'No eligible notes. Check protected notebooks and conflicts.';
+    if (/too large|transfer limit/i.test(message)) return 'Back up smaller notebook collections separately.';
+    if (/another export|locked/i.test(message)) return 'Unlock the app and let any other export finish before retrying.';
+    return 'Check the destination and run Back up now to review the failure.';
+  }
   function showBackupStatus() {
     const status = root.querySelector('[data-backup-status]');
     if (!status) return;
@@ -1770,7 +1852,7 @@
     edit.textContent = config?.folder ? 'Manage backups…' : 'Set up backups…';
     const lines = [({1:'Hourly',24:'Daily',168:'Weekly'})[config?.hours] || 'Off'];
     if (config?.folder) {
-      lines.push(config.folder);
+      lines.push("Destination set · View folder in Manage backups");
       if (config.last) {
         lines.push('Last backup · '+new Date(config.last).toLocaleString());
         if (config.summary) lines.push(config.summary);
@@ -1779,7 +1861,8 @@
         const next = nextBackup(config);
         lines.push(next <= Date.now() ? 'Due now' : 'Next backup · '+new Date(next).toLocaleString());
       }
-      if (config.failed) lines.push('Last attempt failed. Check the folder and available storage.'+
+      if (config.failed) lines.push('Failed · '+new Date(config.attempt).toLocaleString()+'\n'+
+        (config.advice || 'Review the backup destination.')+
         (config.hours ? ' Retrying automatically.' : ''));
     }
     if (backupRunning) lines.push('Backup in progress…');
@@ -1795,12 +1878,21 @@
       const result = await window.LotsExport.backup(id,config);
       const name = library ? result.name : result;
       if (library) config.summary = result.notes+' notes · '+result.files+' attachments · '+result.sharedBooks+' shared notebooks · '+result.skipped+' notes excluded';
+      if (library && result.exclusions) {
+        const counts = result.exclusions;
+        if (counts.conflict) config.summary += '\nConflicts · '+counts.conflict+' — review conflict copies.';
+        if (counts.protected) config.summary += '\nProtected or locked · '+counts.protected+' — omitted for privacy.';
+        if (counts.membership) config.summary += '\nUnavailable notebook paths · '+counts.membership+' — sync and check memberships.';
+        if (!config.attachments) config.summary += '\nAttachments were turned off for this backup.';
+      }
+      delete config.advice;
       config.last = Date.now();
       config.name = name;
       config.failed = false;
       config.history = [name,...(config.history||[])].slice(0,config.keep);
     } catch (error) {
       config.failed = true;
+      config.advice = backupAdvice(error);
       throw error;
     } finally {
       backupRunning = false;
@@ -1825,15 +1917,16 @@
     const library = id === 'library';
     if (!library && !backupNotebook(book(id))) throw Error('Choose an accessible, unprotected notebook.');
     const existing = prefs.backups?.[id] || {};
+    let destination = existing;
     const status = existing.last ? new Date(existing.last).toLocaleString() : 'No completed backup';
     const scope = library ? 'Private and shared notebooks across all spaces' : escape(notebookPath(id))+' and nested notebooks';
     const close = modal(library ? 'Automatic backups' : 'Local backups','<p>'+scope+'. Copies are unencrypted. Choose a private local folder.</p>'+
       '<p>Last success · '+escape(status)+(existing.failed?' · Latest attempt failed':'')+'</p>'+
-      '<p style="overflow-wrap:anywhere">'+escape(existing.folder||'No destination selected')+'</p>'+
+      '<p data-destination role="status" style="overflow-wrap:anywhere">'+escape(existing.folder||'No destination selected')+'</p>'+
+      '<button type="button" class="ln-button" data-folder>Choose folder…</button>'+
       '<label>While open and unlocked<select name="hours">'+[[0,'Off'],[1,'Hourly'],[24,'Daily'],[168,'Weekly']].map(([v,t])=>'<option value="'+v+'" '+(v===(existing.hours ?? (library ? 24 : 0))?'selected':'')+'>'+t+'</option>').join('')+'</select></label>'+
       '<label>Recent copies before archiving<select name="keep">'+[3,10,30,90].map(v=>'<option '+(v===(existing.keep||10)?'selected':'')+'>'+v+'</option>').join('')+'</select></label>'+
       '<label><input type="checkbox" name="attachments" '+(existing.attachments===false?'':'checked')+'> Include attachments (otherwise restored file links will be disconnected)</label>'+
-      '<label><input type="checkbox" name="change"> Choose a new folder</label>'+
       '<label><input type="checkbox" name="now" '+(library&&!existing.folder?'checked':'')+'> Back up now</label>'+
       '<details><summary>Recent copies</summary>'+ (existing.history||[]).map(name=>'<p>'+escape(name)+'</p>').join('')+
       '<p>Older copies move to Archived snapshots and stay on disk.</p></details>'+
@@ -1841,13 +1934,9 @@
       'Save', async values=>{
         const hours=Number(values.get('hours'));
         const keep=Number(values.get('keep')), attachments=values.has('attachments');
-        let config={...existing,hours,keep,attachments};
-        if (values.get('change') || (!existing.folder && (hours || values.get('now')))) {
-          const dest=await window.LotsExport.chooseBackupFolder();
-          if (!dest) return;
-          config={...dest,hours,keep,attachments};
-        }
+        if (!destination.folder && (hours || values.get('now'))) throw Error('Choose a backup folder before saving.');
         if (backupRunning) throw Error('Wait for the current backup to finish.');
+        const config={...destination,hours,keep,attachments};
         // Respect an unchecked “Back up now” on first setup.
         if (hours && !config.last && !values.has('now') && (!existing.hours || !config.scheduledAt))
           config.scheduledAt = Date.now();
@@ -1855,7 +1944,26 @@
         prefs.backups[id]=config; stored(); showBackupStatus();
         if (values.get('now')) { await runBackup(id,config); notify(library ? 'Library backup saved.' : 'Notebook backup saved.'); }
       });
-    root.querySelector('.ln-dialog').classList.add('ln-backup-settings');
+    const form = root.querySelector('.ln-dialog');
+    form.classList.add('ln-backup-settings');
+    const picker = form.querySelector('[data-folder]');
+    const save = form.querySelector('[type=submit]');
+    function validate() {
+      save.disabled = picker.disabled || (!destination.folder && (form.elements.hours.value !== '0' || form.elements.now.checked));
+    }
+    form.onchange = validate;
+    validate();
+    picker.onclick = async () => {
+      picker.disabled = true;
+      validate();
+      try {
+        const dest = await window.LotsExport.chooseBackupFolder();
+        if (!dest || !form.isConnected) return;
+        destination = dest.device === existing.device && dest.inode === existing.inode ? {...existing,...dest} : dest;
+        form.querySelector('[data-destination]').textContent = dest.folder;
+      } catch (error) { report(error); }
+      finally { picker.disabled = false; validate(); }
+    };
     root.querySelector('#ln-restore-local').onclick=()=>{close();act('import-portable').catch(report);};
   }
   function menuForBook(anchor, point) {
@@ -3715,7 +3823,23 @@
   // Zoom the whole workspace without changing note formatting.
   const frame = paneIPC && require('electron').webFrame;
   if (frame) {
-    const zoom = factor => frame.setZoomFactor(Math.min(2, Math.max(0.6, factor)));
+    const indicator = document.createElement('button');
+    indicator.type='button';
+    indicator.className='ln-zoom-reset';
+    indicator.title='Reset zoom (⌘0)';
+    $('.ln-title-spacer').after(indicator);
+    function updateZoom() {
+      const percent=Math.round(frame.getZoomFactor()*100);
+      indicator.hidden=percent===100;
+      indicator.textContent=percent+'% · Reset';
+      indicator.setAttribute('aria-label','Zoom '+percent+' percent. Reset zoom');
+    }
+    function zoom(factor) {
+      frame.setZoomFactor(Math.min(2, Math.max(0.6, factor)));
+      updateZoom();
+    }
+    indicator.onclick=()=>zoom(1);
+    updateZoom();
     window.addEventListener('keydown', e => {
       if (root.hidden || e.isComposing || e.altKey || e.ctrlKey || !(e.shiftKey || e.metaKey)) return;
       // Preserve + and _ in text fields. Keypad and Command shortcuts work while typing.
@@ -3731,9 +3855,10 @@
     window.addEventListener('wheel', e => {
       // Chromium delivers trackpad pinches as Ctrl-wheel. Shift may remap the wheel to X.
       if (root.hidden || e.altKey || e.metaKey || !(e.shiftKey || e.ctrlKey)) return;
+      if (e.shiftKey && !e.ctrlKey && prefs.writing?.horizontalScroll) return;
       const units = e.deltaMode === 1 ? 32 : e.deltaMode === 2 ? 100 : 1;
       const delta = (e.deltaY || (e.shiftKey && e.deltaX)) * units;
-      if (!delta) return;
+      if (!delta || (delta>0 && frame.getZoomFactor()<=0.60001) || (delta<0 && frame.getZoomFactor()>=1.99999)) return;
       e.preventDefault();
       e.stopImmediatePropagation();
       zoom(frame.getZoomFactor() * Math.exp(-delta * (e.ctrlKey ? 0.01 : 0.001)));
@@ -3957,8 +4082,11 @@
     historyIndex = -1;
     pathIndex.clear(); state.conflictCount = state.pendingCount = 0;
     state.linkSources = []; state.notes = []; state.notebooks = []; state.trashedNotebooks = []; openedVersion = '';
-    $('.ln-toast').hidden = true;
-    $('.ln-toast').replaceChildren();
+    for (const toast of root.querySelectorAll('.ln-toast')) {
+      clearTimeout(toast.hideTimer);
+      toast.hidden = true;
+      toast.replaceChildren();
+    }
     editor?.clear(); renderSidebar(); renderList(); renderEditor(); renderShelf();
     refresh(undefined, true).catch(report);
   });

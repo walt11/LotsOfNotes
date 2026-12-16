@@ -54,6 +54,7 @@ struct NoteEditorView<LibraryActions: View>: View {
         self.initialCapture = initialCapture
     }
 
+    @State private var loadingEditor = false
     private var note: LibraryNote? {
         guard let note = store.note(id:noteID), privacy.allows(noteID:noteID,notebookID:note.notebookID) else { return nil }
         return note
@@ -83,6 +84,17 @@ struct NoteEditorView<LibraryActions: View>: View {
                 }
                 if finding { searchBar }
                 WriterWebView(writer: writer, note: note, settings: writingPreferences,store:store,sync:sync,privacy:privacy)
+                    .task(id:writer.ready) {
+                        loadingEditor = false
+                        guard !writer.ready else { return }
+                        do { try await Task.sleep(for:.milliseconds(400)) } catch { return }
+                        loadingEditor = !writer.ready
+                    }
+                    .overlay {
+                        if loadingEditor && !writer.ready && !writer.needsReload {
+                            ProgressView("Opening editor…").allowsHitTesting(false)
+                        }
+                    }
                 if focus {
                     Button { focus = false } label: { Label("Leave focus mode",systemImage:"arrow.down.right.and.arrow.up.left") }
                         .font(.footnote).padding(6)
@@ -207,8 +219,6 @@ struct NoteEditorView<LibraryActions: View>: View {
             .accessibilityHint("Searches within this note.")
         Button { writer.showDetails() } label: { Label("Note information",systemImage:"info.circle") }
         Menu {
-            libraryActions(note)
-            Divider()
             Button("Copy App Link", systemImage: "link") { routes.copy(.note, id: note.id, from: store) }
             if note.markupLanguage == 1 && !note.readOnly && !note.isConflict && note.deletedAt == 0 {
                 Button("Edit Markdown source") { writer.openAfterFlush(.markdown) }
@@ -226,6 +236,8 @@ struct NoteEditorView<LibraryActions: View>: View {
                 Button("Plain text") { writer.export(.text) }
                 Button("PDF") { writer.export(.pdf) }
             }
+            Divider()
+            libraryActions(note)
         } label: { Label("Note actions", systemImage: "ellipsis") }
         .confirmationDialog("Anyone with the public link can read the note, its attachments and future changes.",isPresented:$confirmPublication,titleVisibility:.visible) {
             Button("Publish and copy public link") { writer.publishCurrent(true,id:note.id) }

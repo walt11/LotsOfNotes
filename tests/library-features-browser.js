@@ -47,7 +47,15 @@ async function verifyLibraryFeatures() {
     form.elements.mode.value=mode;
     if(mode==='add') form.elements.name.value='research';
     else form.elements.old.value='research';
-    for(const box of form.querySelectorAll('[name=ids]')) box.checked=true;
+    if(mode==='remove') {
+      form.elements.mode.value='delete';
+      form.elements.mode.dispatchEvent(new Event('change'));
+      assert(!form.querySelector('[name=ids]') && form.querySelector('[data-tag-rows] h3'),'Bulk deletion must show groups without checkboxes');
+      form.elements.mode.value=mode;
+      form.elements.mode.dispatchEvent(new Event('change'));
+      assert([...form.querySelectorAll('[name=ids]')].map(el=>el.value).sort().join() === [a,b].sort().join(),'Remove must only show matching notes');
+    }
+    for(const box of form.querySelectorAll('[name=ids]')) box.checked=[a,b].includes(box.value);
     form.requestSubmit();
     await wait(()=>!form.isConnected,'Batch tag '+mode);
   }

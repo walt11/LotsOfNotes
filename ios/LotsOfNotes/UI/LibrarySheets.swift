@@ -103,7 +103,7 @@ extension LibraryView {
             if let note = store.note(id: id), privacy.allows(noteID: id, notebookID: note.notebookID) {
                 let usingTemplate: Bool = { if case .useTemplate = item { true } else { false } }()
                 let options = bookOptions(data,selected:usingTemplate ? nil : note.notebookID,share:usingTemplate ? nil : note.shareID)
-                MobileChoiceSheet(title:usingTemplate ? "Create note in" : "Move note to", context:usingTemplate ? "" : "Home: " + (data.byID[note.notebookID]?.title ?? "Unavailable") + ". Moving changes the home notebook.", options:options, recent:recentDestinations) { target in
+                MobileChoiceSheet(title:usingTemplate ? "Create note in" : "Move note to", context:usingTemplate ? "" : "Moving changes the home notebook. Other links still open the same note.", options:options, recent:recentDestinations) { target in
                     let placed: LibraryNote
                     if usingTemplate { placed = try store.createFromTemplate(id: id, notebookID: target) }
                     else {
@@ -119,7 +119,7 @@ extension LibraryView {
         case .memberships(let id):
             if let note = store.note(id: id), privacy.allows(noteID: id, notebookID: note.notebookID), !note.readOnly {
                 let options = bookOptions(data,selected:note.notebookID,share:note.shareID,memberships:note.notebookIDs)
-                MobileChoiceSheet(title:"Add to notebooks",context:"Show this same note in additional notebooks. Edits appear everywhere.",options:options,multiple:true) { target in
+                MobileChoiceSheet(title:"Also show in",context:"Show this same note in additional notebooks. Edits appear everywhere.",options:options,multiple:true) { target in
                     guard let current = store.note(id: id) else { throw LibraryError.unavailable }
                     try store.setMembership(noteID: id, notebookID: target, included: !current.notebookIDs.contains(target))
                 }
@@ -306,15 +306,20 @@ private struct MobileChoiceSheet: View {
         let unavailable = matching.filter { !$0.selected && $0.reason != nil }
         return List {
             if !context.isEmpty { Text(context).font(.footnote).foregroundStyle(.secondary) }
-            if !current.isEmpty { Section(multiple ? "Selected" : "Current location") { rows(current) } }
+            if multiple && !current.isEmpty { Section("Selected") { rows(current) } }
+            if !multiple, let home = options.first(where: { $0.selected }) {
+                Section("Current location") {
+                    Text([home.subtitle, home.title].filter { !$0.isEmpty }.joined(separator:" › "))
+                }
+            }
             if !recentItems.isEmpty { Section("Recent") { rows(recentItems) } }
             if !rest.isEmpty {
                 if current.isEmpty && recentItems.isEmpty { rows(rest) }
                 else { Section("Available") { rows(rest) } }
             }
             if !unavailable.isEmpty { Section("Unavailable") { rows(unavailable) } }
-            if matching.isEmpty {
-                ContentUnavailableView(options.isEmpty ? emptyTitle : "No matches",systemImage:"magnifyingglass")
+            if matching.isEmpty || (!multiple && rest.isEmpty && recentItems.isEmpty && unavailable.isEmpty) {
+                ContentUnavailableView(search.isEmpty ? emptyTitle : "No matches",systemImage:"magnifyingglass")
             }
         }.navigationTitle(title).navigationBarTitleDisplayMode(.inline)
             .searchable(text:$search,placement:.navigationBarDrawer(displayMode:.always),prompt:"Search names and paths")

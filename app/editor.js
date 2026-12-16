@@ -756,6 +756,7 @@
         else return;
         updateBody();
       },
+      attachmentCaret: () => savedRange?.cloneRange(),
       moveAttachment(chip, range) {
         if (!editable || guarded || isComposing || !visual.contains(chip) ||
             !visual.contains(range.startContainer) || chip.contains(range.startContainer)) return;

@@ -38,6 +38,12 @@ struct LibraryBatchView: View {
             }
           case .merge:
             List {
+              if selected.count != ordered.count {
+                Section {
+                  Text("Some notes are no longer available. Refresh to keep the remaining selection.")
+                  Button("Refresh changed notes") { refreshSelection() }
+                }
+              }
               Section("New note") {
                 TextField("Merged note", text: $title).accessibilityLabel("Merged note title")
                 if let first = selected.first,
@@ -127,10 +133,11 @@ struct LibraryBatchView: View {
     .onChange(of: privacy.appLocked) { _, locked in if locked { dismiss() } }
     .onChange(of: store.isUnlocked) { old, new in if old && !new { dismiss() } }
     .alert(
-      "Lots of Notes",
+      "Couldn’t finish",
       isPresented: Binding(get: { problem != nil }, set: { if !$0 { problem = nil } })
     ) {
-      Button("Close") { dismiss() }
+      Button("Keep editing",role:.cancel) { problem = nil }
+      Button("Refresh changed notes") { refreshSelection() }
     } message: {
       Text(problem ?? "")
     }
@@ -153,6 +160,23 @@ struct LibraryBatchView: View {
       ordered = ordered.map { id in affected.contains(id) ? (iterator.next() ?? id) : id }
     }
   }
+  private func refreshSelection() {
+    switch mode {
+    case .merge:
+      let eligible = Set(candidates.map(\.id))
+      ordered = ordered.filter { eligible.contains($0) }
+      versions = Dictionary(uniqueKeysWithValues:selected.map { ($0.id,$0.updatedAt) })
+    case .arrange(let id):
+      let current = store.visibleNotes.filter {
+        $0.deletedAt == 0 && ($0.notebookID == id || $0.notebookIDs.contains(id))
+      }.map(\.id)
+      let existing = Set(ordered), live = Set(current)
+      ordered = ordered.filter { live.contains($0) } + current.filter { !existing.contains($0) }
+      previousOrder = store.manualOrders[id]
+    }
+    problem = nil
+  }
+
   private func commit() {
     do {
       guard !privacy.appLocked else { throw LibraryError.unavailable }
@@ -166,6 +190,14 @@ struct LibraryBatchView: View {
         dismiss()
         onMerged(merged)
       }
-    } catch { problem = error.localizedDescription }
+    } catch {
+      let changed = selected.filter { versions[$0.id] != nil && versions[$0.id] != $0.updatedAt }.map(name)
+      let missing = ordered.count - selected.count
+      problem = ([error.localizedDescription] +
+        (changed.isEmpty ? [] : ["Changed notes — " + changed.joined(separator:", ")]) +
+        (missing > 0 ? ["Unavailable notes — \(missing)"] : []) +
+        ["Refresh keeps your order, removes unavailable notes and loads current versions. Review before saving again."])
+        .joined(separator:"\n")
+    }
   }
 }

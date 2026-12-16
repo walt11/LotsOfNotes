@@ -134,9 +134,10 @@
         if (!active?.panel?.contains(e.target)) dismiss();
       }, capture);
     }
-    function showActions(r, point) {
+    function showActions(r, point, moving = false) {
       if (!live(r)) return;
       if (active?.record === r && active.panel) { dismiss(); return; }
+      const caret = options.attachmentCaret?.();
       reveal(r);
       const panel = element('span','lon-file-actions');
       active.panel = panel;
@@ -205,6 +206,51 @@
           b.setAttribute('aria-pressed',String(option.selected));
         }
       }
+      function chooseDestination() {
+        panel.replaceChildren(element('span','lon-file-section','Move attachment to'));
+        const cancel = item('Cancel', () => {
+          dismiss();
+          (r.photo ? r.view : r.more).focus({preventScroll:true});
+        });
+        function choice(label, node, place) {
+          item(label, () => {
+            if (!editable() || !visual.contains(node)) return dismiss();
+            const range = document.createRange();
+            place(range);
+            dismiss();
+            for (let section = node.nodeType === 1 ? node : node.parentElement;
+                 section && section !== visual; section = section.parentElement) {
+              if (section.matches('details')) section.open = true;
+            }
+            options.moveAttachment(r.chip,range);
+            r.chip.scrollIntoView({block:'nearest'});
+          });
+        }
+        if (caret && visual.contains(caret.endContainer)) {
+          const node = caret.endContainer;
+          const host = node.nodeType === 1 ? node : node.parentElement;
+          if (!host.closest('summary,pre,code,a,[contenteditable=false],.lon-formula,[data-lon-href],[data-lon-image]') &&
+              !host.matches('table,thead,tbody,tr,ul,ol')) {
+            choice('At cursor', node, range => range.setStart(node,caret.endOffset));
+          }
+        }
+        choice('Start of note', visual, range => range.setStart(visual,0));
+        choice('End of note', visual, range => {
+          range.selectNodeContents(visual); range.collapse(false);
+        });
+        for (const node of visual.querySelectorAll('details > summary,h1,h2,h3,h4,h5,h6')) {
+          if (node.closest('[contenteditable=false],.lon-file,pre,code')) continue;
+          const title = node.textContent.trim().slice(0,100) || 'Untitled';
+          if (node.matches('summary')) {
+            const body = node.parentElement.querySelector(':scope > summary + div:last-child') || node.parentElement;
+            choice('Inside · '+title,body,range => { range.selectNodeContents(body); range.collapse(false); });
+          } else choice('After · '+title,node,range => range.setStartAfter(node));
+        }
+        panel.setAttribute('aria-label','Move attachment to');
+        position();
+        cancel.focus({preventScroll:true});
+      }
+      if (editable() && options.moveAttachment) item('Move attachment…',chooseDestination,'lon-file-move');
       if (editable() && options.removeAttachment) item('Delete attachment…', () => {
         panel.replaceChildren(element('span','lon-file-question','Remove this attachment from this note? Other copies will stay in place.'));
         const cancel = item('Cancel',dismiss);
@@ -215,15 +261,19 @@
         cancel.focus({preventScroll:true});
       }, 'lon-file-delete');
       panel.showPopover();
-      const rect = r.more.getBoundingClientRect();
-      const x = point?.x ?? rect.right, y = point?.y ?? rect.bottom;
-      const viewport = window.visualViewport;
-      const left = viewport?.offsetLeft || 0, top = viewport?.offsetTop || 0;
-      const width = viewport?.width || innerWidth, height = viewport?.height || innerHeight;
-      panel.style.maxHeight = Math.max(44,height-16)+'px';
-      panel.style.left = Math.max(left+8, Math.min(x-panel.offsetWidth,left+width-panel.offsetWidth-8))+'px';
-      panel.style.top = Math.max(top+8, Math.min(y+4,top+height-panel.offsetHeight-8))+'px';
+      if (moving) return chooseDestination();
+      position();
       panel.querySelector('button').focus({preventScroll:true});
+      function position() {
+        const rect = r.more.getBoundingClientRect();
+        const x = point?.x ?? rect.right, y = point?.y ?? rect.bottom;
+        const viewport = window.visualViewport;
+        const left = viewport?.offsetLeft || 0, top = viewport?.offsetTop || 0;
+        const width = viewport?.width || innerWidth, height = viewport?.height || innerHeight;
+        panel.style.maxHeight = Math.max(44,height-16)+'px';
+        panel.style.left = Math.max(left+8, Math.min(x-panel.offsetWidth,left+width-panel.offsetWidth-8))+'px';
+        panel.style.top = Math.max(top+8, Math.min(y+4,top+height-panel.offsetHeight-8))+'px';
+      }
     }
     // Keep the move entirely inside this editor. No file bytes, HTML or
     // resource references are placed on the system drag board.
@@ -326,6 +376,10 @@
         cancel(); suppressUntil = Date.now()+900;
       }));
       let hold, start, suppressUntil = 0;
+      r.grip.onclick = event => {
+        if (event.detail && Date.now() < suppressUntil) return;
+        showActions(r,undefined,true);
+      };
       function cancel() { clearTimeout(hold); start = null; }
       widget.addEventListener('pointerdown', e => {
         cancel();
@@ -563,11 +617,17 @@
       const existing = transfers.get(r.id);
       if (existing) {
         if (openAfter) existing.toOpen = r;
-        return;
+        // Save and preview callers must wait for the shared transfer and
+        // metadata refresh, including downloads started by another reference.
+        return existing.done;
       }
       if (!cacheState(r)) {if (openAfter) await openFile(r); return;}
       const task = {toOpen:openAfter ? r : null};
       transfers.set(r.id, task);
+      task.done = performDownload(r, task);
+      return task.done;
+    }
+    async function performDownload(r, task) {
       for (const peer of peers(r)) {
         peer.infoEpoch++; peer.downloadError = ''; updateMode(peer);
       }

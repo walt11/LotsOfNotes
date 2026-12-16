@@ -112,7 +112,7 @@ final class MobileWriter: NSObject, ObservableObject, WKNavigationDelegate, WKSc
     private var insertSession: String?
     private var selectedPicker: WriterSheet?
     private(set) var pickerID = UUID()
-    private var ready = false
+    @Published private(set) var ready = false
     private var permitted = false
     private var preferenceValues: NSDictionary = [:]
     private var pickerReply: ((Any?, String?) -> Void)?
@@ -135,7 +135,7 @@ final class MobileWriter: NSObject, ObservableObject, WKNavigationDelegate, WKSc
         if let dark = preferenceValues["isDark"] as? Bool { view.overrideUserInterfaceStyle = dark ? .dark : .light }
         self.web = view
         retries = 0
-        ready = false
+        if ready { ready = false }
         loaded = nil
         session = ""
         loadPage(view)

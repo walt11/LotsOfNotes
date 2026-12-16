@@ -237,7 +237,8 @@ def exercise(app, profile):
         })()"""
         driver.wait(single_default, "The new profile did not open with a single default notebook")
         driver.click('.ln-sidebar [data-book-id]')
-        driver.click('[data-action="new-note"]')
+        driver.wait("!!document.querySelector('.ln-first-note button')","Notebook has no first-note action")
+        driver.click('.ln-first-note button')
         driver.set_text(title_selector, note_title)
         driver.set_text(body_selector, body)
         driver.wait(note_visible, "The new note did not appear in the note list")
@@ -345,6 +346,11 @@ def exercise_zoom(driver):
     base = driver.js("window.devicePixelRatio")
     key("+", "Equal")
     driver.wait(f"devicePixelRatio > {base}", "Shift plus did not zoom in")
+    driver.wait("document.querySelector('.ln-zoom-reset').innerText.includes('110%')", "Missing zoom indicator")
+    driver.click('.ln-zoom-reset')
+    driver.wait(f"devicePixelRatio === {base}", "Zoom reset button did not work")
+    key("+", "Equal")
+    driver.wait(f"devicePixelRatio > {base}", "Could not zoom after resetting")
     key("_", "Minus")
     driver.wait(f"devicePixelRatio === {base}", "Shift minus did not zoom out")
     send("dispatchMouseEvent", type="mouseWheel", x=200, y=200, deltaX=0, deltaY=-100, modifiers=8)
@@ -371,7 +377,18 @@ def exercise_zoom(driver):
         field.blur();
         return typed;
     })()"""), "Zoom interfered with typing in search"
-    print("Workspace keyboard, Shift wheel and pinch zoom passed")
+    driver.click('#lots-app [data-action="settings"]')
+    driver.click('[data-page="appearance"]')
+    driver.js("""(() => {
+        const preference=document.querySelector('[data-pref=horizontalScroll]');
+        preference.value="true";
+        preference.dispatchEvent(new Event("input",{bubbles:true}));
+    })()""")
+    driver.click('.ln-settings-panel [data-close]')
+    assert driver.js("""document.querySelector('#lots-app').dispatchEvent(
+        new WheelEvent('wheel',{bubbles:true,cancelable:true,shiftKey:true,deltaX:80}))"""), "Shift horizontal scroll was intercepted"
+    assert driver.js(f"devicePixelRatio === {base}"), "Shift horizontal scrolling zoomed the app"
+    print("Workspace keyboard, Shift wheel, horizontal scroll preference and pinch zoom passed")
 
 
 def exercise_wide_workspace(executable, profile):
@@ -419,6 +436,13 @@ def exercise_backup_schedule(exe, profile):
         driver.click('[data-page="backups"]')
         driver.click('[data-open="library-backups"]')
         assert driver.js("document.querySelector('.ln-dialog select[name=hours]').value")=='24'
+        assert driver.js("document.querySelector('.ln-dialog button[type=submit]').disabled")
+        driver.js("window.realFolderPicker=window.LotsExport.chooseBackupFolder; window.LotsExport.chooseBackupFolder=async()=>null")
+        driver.click('.ln-dialog [data-folder]')
+        assert driver.js("document.querySelector('.ln-dialog button[type=submit]').disabled")
+        driver.js("window.LotsExport.chooseBackupFolder=window.realFolderPicker")
+        driver.click('.ln-dialog [data-folder]')
+        driver.wait("document.querySelector('.ln-dialog [data-destination]').innerText.includes('test destination')","No destination preview")
         driver.click('.ln-dialog button[type=submit]')
         driver.wait(prefs+"?.backups?.library?.last","Missing first backup",20)
         driver.wait("document.querySelector('[data-backup-status]').innerText.includes('Last backup')","Missing status")
@@ -440,9 +464,12 @@ def exercise_backup_schedule(exe, profile):
         driver.click('[data-open="backup-now"]')
         driver.wait(prefs+".backups.library.history.length===3","Manual backup failed",20)
         driver.click('[data-open="library-backups"]')
+        driver.js("window.LotsExport={...window.LotsExport,chooseBackupFolder:async()=>("+json.dumps(selector)+")}")
+        driver.click('.ln-dialog [data-folder]')
         driver.js("document.querySelector('.ln-dialog select[name=hours]').value='0'")
         driver.click('.ln-dialog button[type=submit]')
         driver.wait(prefs+".backups.library.hours===0","Could not turn off schedule")
+        assert driver.js(prefs+".backups.library.history?.length===3 && !!"+prefs+".backups.library.last"), "Reselecting the backup folder lost snapshot history"
         assert len(list(dest.glob('Snapshot *')))==3
         print('PASS: Settings, initial backup, relaunch catch-up, new notebook, manual backup and disabling schedule')
 

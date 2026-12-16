@@ -263,6 +263,7 @@ struct WidgetChecklist: View {
         return ceil(points * lineHeight / 21)
     }
 
+    private var taskHeight: CGFloat { size == .compact ? max(36,textHeight) : max(44,2 * textHeight) }
     struct Row: Identifiable {
         let id: Int
         let text: AttributedString
@@ -291,7 +292,7 @@ struct WidgetChecklist: View {
         let all = rows
         let lastTask = all.lastIndex { $0.checked != nil }
         for (index, row) in all.enumerated() {
-            let height = row.checked == nil ? textHeight : max(32, textHeight)
+            let height = row.checked == nil ? textHeight : taskHeight
             guard available >= height else { break }
             if let lastTask, index > lastTask {
                 var remainder = row.text
@@ -318,14 +319,17 @@ struct WidgetChecklist: View {
                             Button(intent: SetWidgetTask(noteID: note.id, revision: revision, line: row.id, checked: !checked)) {
                                 Image(systemName: checked ? "checkmark.circle.fill" : "circle")
                                     .font(.body).foregroundStyle(checked ? Color.accentColor : .secondary)
-                                    .frame(width: 30, height: max(32, textHeight)).contentShape(Rectangle())
+                                    .frame(width: 44, height: taskHeight).contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
                             .accessibilityLabel(Text(row.text))
                             .accessibilityValue(checked ? "Completed" : "Open")
                             .accessibilityHint(checked ? "Mark incomplete" : "Mark complete")
-                            Text(row.text).foregroundStyle(checked ? .secondary : .primary)
-                                .lineLimit(1).truncationMode(.middle)
+                            Link(destination:note.url) {
+                                Text(row.text).foregroundStyle(checked ? Color.secondary : Color.primary)
+                                    .lineLimit(size == .compact ? 1 : 2).truncationMode(.tail)
+                                    .frame(maxWidth:.infinity,alignment:.leading)
+                            }.accessibilityHint("Open note to read the full task")
                         }
                         .invalidatableContent()
                     } else {

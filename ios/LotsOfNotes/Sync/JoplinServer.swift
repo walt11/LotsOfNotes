@@ -6,6 +6,8 @@ struct JoplinCredentials: Codable, Sendable {
   let email: String
   let sessionID: String
   let userID: String
+  // Optional for backwards compatibility. Only the Keychain copy carries this.
+  var renewalPassword: String? = nil
   var account: String { base.absoluteString + "|" + userID }
 }
 
@@ -179,6 +181,15 @@ final class JoplinServer {
     }
     if (200..<300).contains(status) { return }
     let info = (try? Self.obj(body)) ?? [:]
+    if status == 403 {
+      let message = (info["error"] as? String ?? info["message"] as? String ?? "").lowercased()
+      if message.contains("account is disabled") {
+        throw JoplinFault.message("Joplin Server disabled this account. Check the account with your server administrator.")
+      }
+      if message.contains("uploading content is disabled") {
+        throw JoplinFault.message("Uploads are disabled for this Joplin account. Check server account limits.")
+      }
+    }
     if writingItem && [400, 403, 422].contains(status) {
       throw JoplinFault.uploadRejected(status, Self.rejectionReason(info,status:status))
     }
@@ -196,7 +207,10 @@ final class JoplinServer {
       base: base, token: nil, method: "POST", path: "api/sessions", query: [],
       data: JSONSerialization.data(withJSONObject: payload), json: true)
     let (bytes, response) = try await network.data(for: r)
-    try check(response, body: bytes)
+    do { try check(response, body: bytes) }
+    catch JoplinFault.http(let code, _) where code == 401 || code == 403 {
+      throw JoplinFault.http(code, "LoginDenied")
+    }
     let json = try Self.obj(bytes)
     guard let id = json["id"] as? String, !id.isEmpty, !id.contains(where: { $0.isNewline }),
       let user = json["user_id"] as? String, Self.safeToken(user)
@@ -205,6 +219,20 @@ final class JoplinServer {
     }
     return JoplinCredentials(base: base, email: email, sessionID: id, userID: user)
   }
+  // An expired Joplin session can return the same 403 as a read-only share.
+  // Never retry a permission failure as a login while our account is accessible.
+  func sessionDenied(_ session: JoplinCredentials) async throws -> Bool {
+    do {
+      let user = try await object("GET", "api/users/" + session.userID, session)
+      guard user["id"] as? String == session.userID else {
+        throw JoplinFault.message("The server did not confirm the expected account. Sync stopped.")
+      }
+      return false
+    } catch JoplinFault.http(let status, _) where status == 401 || status == 403 {
+      return true
+    }
+  }
+
   func data(
     _ method: String, _ path: String, _ session: JoplinCredentials, query: [URLQueryItem] = [],
     body: Data? = nil, json: Bool = false

@@ -326,9 +326,14 @@ import Foundation
         precondition(!expanded.title.contains("{{") && !expanded.body.contains("{{"))
         try store.setTags(noteID:expanded.id,titles:["example","intact"])
         let tagID = store.tags.first { $0.title == "example" }!.id
-        try store.manageTag(id:tagID,replacement:"renamed",expectedIDs:[expanded.id])
+        try store.manageTag(id:tagID,expectedTitle:"example",replacement:"renamed",expectedIDs:[expanded.id])
         precondition(store.tagSnapshot(noteID:expanded.id)[tagID] == "renamed")
-        try store.manageTag(id:tagID,replacement:nil,expectedIDs:[expanded.id])
+        do {
+            try store.manageTag(id:tagID,expectedTitle:"example",replacement:nil,expectedIDs:[expanded.id])
+            preconditionFailure("A stale confirmation deleted a renamed tag")
+        } catch LibraryError.stale {}
+        precondition(store.tagSnapshot(noteID:expanded.id)[tagID] == "renamed")
+        try store.manageTag(id:tagID,expectedTitle:"renamed",replacement:nil,expectedIDs:[expanded.id])
         precondition(Set(store.tagSnapshot(noteID:expanded.id).values) == ["intact"])
         print("PASS: scope persistence, accent matching, excerpts, selection stability, protected and deleted items, conflict blockers")
         print("Note and notebook links, access checks, catalog search, pins, notebook ordering, tags, tasks, spaces, tree, templates, trash and lock checks passed.")

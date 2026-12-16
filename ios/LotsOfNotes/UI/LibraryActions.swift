@@ -79,7 +79,9 @@ extension LibraryView {
             }
             if !note.readOnly {
                 if !template {
-                    Button { sheet = .moveNote(note.id) } label: { Label("Move note", systemImage: "folder") }
+                    Button { sheet = .moveNote(note.id) } label: { Label("Move home notebook", systemImage: "folder") }
+                    Button { sheet = .memberships(note.id) } label: { Label("Also show in…", systemImage: "books.vertical") }
+                    Divider()
                 }
                 Button { sheet = .tags(note.id) } label: { Label("Edit tags", systemImage: "number") }
             }
@@ -91,7 +93,6 @@ extension LibraryView {
             }
             if !note.readOnly {
                 if !template {
-                    Button { sheet = .memberships(note.id) } label: { Label("Add to notebooks", systemImage: "books.vertical") }
                     Button { run { try store.setTemplate(noteID: note.id, true) } } label: {
                         Label("Save as template", systemImage: "square.on.square")
                     }
@@ -107,6 +108,7 @@ extension LibraryView {
                 } } label: { Label(locked ? "Remove note lock" : "Lock note", systemImage: locked ? "lock.open" : "lock") }
             }
             if canManageTrash(note) {
+                Divider()
                 Button(role: .destructive) { trashRequest = .note(note.id) } label: {
                     Label(note.isConflict ? "Move conflict copy to Trash" : "Move to Trash", systemImage: "trash")
                 }

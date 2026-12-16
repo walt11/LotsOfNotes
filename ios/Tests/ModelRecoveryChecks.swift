@@ -162,6 +162,8 @@ struct ModelRecoveryChecks {
         let merged = try store.mergeConflict(draft,current:current)
         precondition(store.note(id:draft.id) == draft && store.note(id:current.id) == current)
         precondition(merged.id != current.id && merged.id != draft.id && !merged.isConflict)
+        precondition(store.conflictIDs(for:current.id) == [draft.id])
+        precondition(store.conflictIDs(for:merged.id).isEmpty)
         precondition(merged.body.contains("Draft text") && merged.body.contains("Current text"))
         precondition(store.localResourceURL(id:file.id,noteID:merged.id) != nil)
         precondition(store.localResourceURL(id:originalFile.id,noteID:merged.id) != nil)

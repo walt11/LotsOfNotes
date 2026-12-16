@@ -1,5 +1,5 @@
 Privacy Policy
-Effective December 15, 2026
+Effective December 16, 2026
 
 Where your notes live
 Lots of Notes stores your library on your device. You can write and read notes offline without a Lots of Notes account. The app does not operate a developer-hosted notes service, sell your personal data, or use your notes for advertising.
@@ -8,7 +8,7 @@ What the app stores
 Your library can include notes, notebook names, tags, attachments, drawings, scanned documents, reminders, and edit history. The app also keeps settings, search indexes, previews, drafts, and records of pending sync changes. Previews of supported files, including XPS documents, are generated on your device.
 
 Optional sync
-If you connect a Joplin Server, the app sends your sign-in details to that server to authenticate. It stores a session credential on your device. Sync transfers library content, files, identifiers, and changes between your devices and the server, including in the background when enabled. The server can receive network information such as your IP address. Its operator controls access, logs, retention, and backups. Ask the operator about these practices before connecting.
+If you connect a Joplin Server, the app sends your sign-in details to that server to authenticate. It stores a session credential on your device. On iOS, if you choose Remember on this device, the app also saves your server password in the local Keychain to sign in again when the session expires. Turning off automatic sign-in or signing out removes the saved password. Sync transfers library content, files, identifiers, and changes between your devices and the server, including in the background when enabled. The server can receive network information such as your IP address. Its operator controls access, logs, retention, and backups. Ask the operator about these practices before connecting.
 
 Sharing and publishing
 Members of a shared notebook can access its contents according to their permissions. Invitations use the recipient’s email address. Publishing a note makes it accessible to anyone with its public link. You can unpublish a note or change sharing permissions where you have access. People who already saved a copy may keep it.

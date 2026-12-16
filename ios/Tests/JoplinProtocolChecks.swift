@@ -24,6 +24,10 @@
     static var loseNextRevocation = false
     static var offlineBinary = false
     static var invalidNote = ""
+    static var denyAccount = false, denyTarget = false, denyLogin = false
+    static var expireOnWrite = ""
+    static var loginCount = 0
+    static var loginUser = "user1"
     static var invalidResponse: [String:Any] = ["error":"private payload"]
     static var lastBinaryShare: String?
     static var failNextItem = Set<String>(), rejected = Set<String>()
@@ -58,8 +62,16 @@
       }
       let api = String(route.dropFirst("/base/api/".count))
       if api == "sessions" {
-        json(200, ["id": token, "user_id": "user1"])
+        Self.denyAccount = Self.denyAccount && Self.expireOnWrite.isEmpty
+        Self.expireOnWrite = ""
+        Self.loginCount += 1
+        if Self.denyLogin { json(403,["error":"Invalid email or password"]); return }
+        json(200, ["id": token, "user_id": Self.loginUser])
         return
+      }
+      if r.value(forHTTPHeaderField:"X-API-AUTH") == "expired-403" || Self.denyAccount ||
+        (Self.denyTarget && api.contains("info.json")) {
+        json(403,["error":"Forbidden"]); return
       }
       guard r.value(forHTTPHeaderField: "X-API-AUTH") == token else {
         json(401, [:])
@@ -236,6 +248,11 @@
           json(422, ["error":"Only resource blobs can be associated with a share via share_id: " + name])
           return
         }
+        if !Self.expireOnWrite.isEmpty && Self.expireOnWrite == name {
+          Self.denyAccount = true
+          json(403,["error":"Forbidden"])
+          return
+        }
         if Self.failNextItem.remove(name) != nil { json(503, [:]); return }
         if Self.invalidNote == name { json(422, Self.invalidResponse); return }
         if Self.rejected.contains(name) { json(403, [:]); return }
@@ -279,7 +296,14 @@
       outbox = [LibrarySyncChange](), removed = [String](), conflicts = [String](),
       permissions = [String: Bool]()
     func acknowledgedSyncItemIDs() -> Set<String> { Set(items.keys) }
-    func pendingSyncItems() -> [LibrarySyncChange] { outbox }
+    var afterQueueRead: (() -> Void)?
+    func pendingSyncItems() -> [LibrarySyncChange] {
+      let snapshot = outbox
+      let callback = afterQueueRead
+      afterQueueRead = nil
+      callback?()
+      return snapshot
+    }
     func acknowledgeSync(token: String) throws { outbox.removeAll { $0.token == token } }
     func applyRemote(_ item: JoplinSyncItem) throws {
       if let local = outbox.first(where: { $0.item.id == item.id }),
@@ -501,6 +525,7 @@
       try require(ProtocolFixture.stoppedSharing, "notebook share not revoked")
       try await reliabilityChecks(server)
       try await automaticSyncChecks(server)
+      try await renewalChecks(server)
       ProtocolFixture.encrypted = true
       let writes = ProtocolFixture.requests.filter { $0.0 == "PUT" }.count
       do {
@@ -740,6 +765,53 @@
           "same-second edit overwritten on Last-Modified server")
       print("PASS: account binding, cyclic cursor, lost create response, same-second edits and malformed role protection.")
     }
+    @MainActor static func renewalChecks(_ server:JoplinServer) async throws {
+      defer {
+        ProtocolFixture.denyLogin = false
+        ProtocolFixture.denyAccount = false
+        ProtocolFixture.denyTarget = false
+        ProtocolFixture.loginUser = "user1"
+      }
+      for scenario in ["expired-write","expired-401","expired-403","permission","disabled","wrong-user","wrong-password","persistent"] {
+        let store = FixtureStore()
+        let sessionID = (scenario == "permission" || scenario == "expired-write") ? token : (scenario == "expired-401" ? "expired-401" : "expired-403")
+        var saved = JoplinCredentials(base:URL(string:"https://sync.example.test/base")!,email:"qa",
+          sessionID:sessionID,userID:"user1",renewalPassword:scenario == "disabled" ? nil : "synthetic")
+        try store.setSyncCursor(saved.account, for:"mobile-account")
+        let sync = JoplinSync(store:store,client:server,readCredentials:{saved},writeCredentials:{saved=$0},deleteCredentials:{})
+        ProtocolFixture.loginCount = 0
+        ProtocolFixture.denyLogin = scenario == "wrong-password"
+        ProtocolFixture.denyAccount = scenario == "persistent"
+        ProtocolFixture.denyTarget = scenario == "permission"
+        ProtocolFixture.loginUser = scenario == "wrong-user" ? "user2" : "user1"
+        let testID=LibraryStore.id()
+        if scenario == "expired-write" {
+          ProtocolFixture.expireOnWrite = testID+".md"
+          let note=JoplinSyncItem(id:testID,type:1,title:"queued",body:"kept",fields:["parent_id":folderID,"updated_time":"5000"])
+          store.outbox = [.init(token:"expired-write",item:note,deleted:false,baseUpdatedAt:0)]
+        }
+        let success = scenario.hasPrefix("expired-")
+        var completed = false
+        do { try await sync.sync(); completed = true } catch {}
+        try require(completed == success, "renewal outcome "+scenario)
+        try require(sync.needsSignIn == (!success && scenario != "permission"),"wrong sign-in prompt "+scenario)
+        if !success { try? await sync.sync() }
+        let count = scenario == "permission" || scenario == "disabled" ? 0 : 1
+        try require(ProtocolFixture.loginCount == count,"unexpected login attempts "+scenario)
+        try require(saved.userID == "user1" && sync.credentials?.renewalPassword == nil,"credential isolation")
+        if success {
+          try require(saved.sessionID == token && sync.lastSuccessfulSync != nil,"renewed session missing")
+          if scenario == "expired-write" {
+            try require(store.outbox.isEmpty && ProtocolFixture.content[testID+".md"] != nil &&
+              sync.rejectedTokens.isEmpty,"pending edit lost or mislabeled after renewal")
+          }
+          try sync.forgetSignIn()
+          try require(saved.renewalPassword == nil,"forget did not remove saved password")
+        }
+        if scenario == "wrong-password" { try require(saved.renewalPassword == nil,"invalid credential retained") }
+      }
+      print("PASS: 401 and 403 renewal, permission denial, opt-out, account binding and bounded login attempts.")
+    }
     @MainActor static func automaticSyncChecks(_ server: JoplinServer) async throws {
       let store = FixtureStore()
       let credentials = JoplinCredentials(
@@ -798,6 +870,42 @@
       try await waitFor("foregrounding did not flush the outbox") {
         store.outbox.isEmpty && !sync.isSyncing
       }
+      sync.suspend()
+      // Complete the edit debounce while the first pass is uploading its snapshot.
+      let overlapping = JoplinSync(store:store, client:server, pollInterval:.seconds(600),
+        editDelay:.zero, readCredentials:{ credentials }, writeCredentials:{ _ in }, deleteCredentials:{})
+      defer { overlapping.suspend() }
+      var early = note
+      early.id = LibraryStore.id()
+      var late = note
+      late.id = LibraryStore.id()
+      store.outbox = [.init(token:"early",item:early,deleted:false,baseUpdatedAt:0)]
+      store.afterQueueRead = {
+        store.outbox.append(.init(token:"late",item:late,deleted:false,baseUpdatedAt:0))
+        overlapping.scheduleSync()
+      }
+      overlapping.resume()
+      try await waitFor("foreground edit missed during upload") {
+        store.outbox.isEmpty && !overlapping.isSyncing
+      }
+      try require(ProtocolFixture.content[late.id + ".md"] != nil,"late edit missing on server")
+      overlapping.suspend()
+      let retained = JoplinSync(store:store, client:server, pollInterval:.seconds(600),
+        editDelay:.milliseconds(10), readCredentials:{ credentials },
+        writeCredentials:{ _ in }, deleteCredentials:{ throw Failure.unexpected })
+      retained.resume()
+      defer { retained.suspend() }
+      try await waitFor("initial sync before sign-out") { retained.lastSuccessfulSync != nil && !retained.isSyncing }
+      do { try await retained.signOut(removingLibrary:false); throw JoplinFault.message("Sign-out succeeded unexpectedly") }
+      catch Failure.unexpected {}
+      var afterFailure = note
+      afterFailure.id = LibraryStore.id()
+      store.outbox = [.init(token:"retained",item:afterFailure,deleted:false,baseUpdatedAt:0)]
+      retained.scheduleSync()
+      try await waitFor("failed sign-out stopped automatic sync") {
+        store.outbox.isEmpty && !retained.isSyncing
+      }
+      print("PASS: foreground edit flushed after in-flight upload and scheduler restored after failed sign-out")
       print(
         "PASS: automatic edit upload, recoverable offline status, periodic retry, suspend/resume.")
     }

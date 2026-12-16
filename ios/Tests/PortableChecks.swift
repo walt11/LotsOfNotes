@@ -109,5 +109,23 @@ private func check(_ test: Bool, _ reason: String) throws {
       throw Failure(reason: "accepted a symbolic link")
     } catch is LibraryError {}
     print("PASS: tampering and linked files rejected")
+    let deep = try LibraryStore(directory:root.appendingPathComponent("deep-library"))
+    var parent: String?
+    for i in 1...18 {
+      parent = try deep.createNotebook(title:String(repeating:"旅📖",count:15) + String(i),parentID:parent).id
+    }
+    _ = try deep.createNote(notebookID:parent!,title:"At the end",body:"deep text")
+    let dir = root.appendingPathComponent("deep-export")
+    _ = try await PortableNotes.export(deep.notes, extraBooks:[], to:dir, store:deep, verify:{ _ in },
+      markdown:{ $0.body },fetch:{ _ in throw LibraryError.noLocalFile }, progress:{ _ in })
+    let package = try PortableNotes.manifest(at:dir)
+    let prepared = try package.prepare(from:dir)
+    defer { prepared.remove() }
+    let targetStore = try LibraryStore(directory:root.appendingPathComponent("deep-restored"))
+    try targetStore.importPortable(prepared)
+    let restored = targetStore.notes.first!
+    let chain = LibraryStore.ancestors(restored.notebookID,in:targetStore.data)
+    try check(chain?.count == 19 && restored.body == "deep text", "deep export lost a parent or content")
+    print("PASS: deeply nested Unicode notebook package restored with every parent")
   }
 }

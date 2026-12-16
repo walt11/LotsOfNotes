@@ -193,3 +193,9 @@
 #lots-app .ln-policy article {user-select:text;cursor:text;}
 #lots-app .ln-policy article p {margin:6px 0 16px;color:var(--ink);line-height:1.6;}
 #lots-app .ln-policy article p:first-child {color:var(--dim);}
+
+#lots-app .ln-settings-panel [data-reset-appearance],
+#lots-app .ln-settings-fields .ln-reset-info {grid-column:1/-1;justify-self:start}
+#lots-app .ln-settings-fields .ln-reset-info {font-size:12px;margin:6px 0 0}
+#lots-app .ln-settings-panel [data-reset-appearance] {font-weight:560;color:var(--accent);padding:5px 0}
+#lots-app .ln-settings-panel [data-undo-reset] {color:var(--accent)}

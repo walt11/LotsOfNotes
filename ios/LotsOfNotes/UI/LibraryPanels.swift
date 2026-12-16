@@ -469,6 +469,9 @@ extension LibraryView {
             if scope == filter { isSearching = value }
         }),placement:.navigationBarDrawer(displayMode:.automatic),prompt:Text("Search " + library.title(filter) + " · " + spaceTitle))
         .safeAreaInset(edge:.top,spacing:0) {
+            if typeSize.isAccessibilitySize {
+                statusTitle(filter,library).padding(.horizontal).background(.bar)
+            }
             if !search.isEmpty { filterChips(filter,library,query:search) }
         }
         .navigationTitle(library.title(filter)).navigationBarTitleDisplayMode(.inline)
@@ -593,7 +596,9 @@ extension LibraryView {
     }
 
     @ToolbarContentBuilder private func listToolbar(_ filter:LibraryScope, _ library:LibraryCatalog, _ notes:[LibraryNote]) -> some ToolbarContent {
-        ToolbarItem(placement:.principal) { statusTitle(filter,library) }
+        if !typeSize.isAccessibilitySize {
+            ToolbarItem(placement:.principal) { statusTitle(filter,library) }
+        }
         ToolbarItem(placement: .topBarTrailing) {
             Menu {
                 if !query.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty {
@@ -643,6 +648,7 @@ extension LibraryView {
             !sync.pausedItems.isEmpty || store.syncIssues > 0 || sync.compatibilityNotice != nil
         let status: String = {
             if sync.localWriteFailed { return "Local save failed" }
+            if sync.needsSignIn { return "Sign in again" }
             if sync.isSyncing { return "Syncing…" }
             if sync.requiresEncryptionPassword { return "Unlock sync" }
             if sync.waitingForWifi { return "Waiting for Wi-Fi" }
@@ -669,12 +675,15 @@ extension LibraryView {
             }
         } label: {
             VStack(spacing:1) {
-                Text(library.title(filter)).font(.subheadline.weight(.semibold)).foregroundStyle(.primary)
+                HStack(spacing:4) {
+                    Text(library.title(filter)).font(.subheadline.weight(.semibold)).foregroundStyle(.primary)
+                    Image(systemName:"chevron.down").font(.caption2).accessibilityHidden(true)
+                }
                 HStack(spacing:3) {
                     Image(systemName:attention ? "exclamationmark.icloud" : "icloud")
                     Text(status)
                 }.font(.caption2).foregroundStyle(attention ? libraryAccent : Color.secondary)
-            }.lineLimit(1).dynamicTypeSize(...DynamicTypeSize.xLarge).frame(minHeight:44)
+            }.lineLimit(typeSize.isAccessibilitySize ? nil : 1).frame(minHeight:44)
         }.accessibilityLabel(library.title(filter) + ", " + sync.recoverySummary + (progress.map { ", " + $0.label } ?? ""))
     }
 
@@ -1035,6 +1044,28 @@ struct BatchTagManager: View {
     @State private var mode = "Add"
     @State private var issue = ""
     @State private var confirm = false
+    @State private var confirmedIDs = Set<String>()
+    @State private var confirmedTitle: String?
+    @State private var receipt = ""
+    private func path(_ note:LibraryNote, _ catalog:LibraryCatalog) -> String {
+        guard let book = catalog.byID[note.notebookID] else { return "Unavailable" }
+        var names = [book.title], seen = Set([book.id]), parent = book.parentID
+        while let id = parent, seen.insert(id).inserted, let next = catalog.byID[id] {
+            names.insert(next.title,at:0)
+            parent = next.parentID
+        }
+        names.insert(store.spaces.first { $0.id == (book.spaceID ?? "personal") }?.title ?? "Personal",at:0)
+        return names.joined(separator:" › ")
+    }
+    private func actionTitle(_ title:String) -> String {
+        let tag = confirmedTitle ?? ""
+        switch mode {
+        case "Delete": return "Delete “\(tag)”"
+        case "Rename": return "Rename “\(tag)” to “\(title)”"
+        case "Remove": return "Remove “\(tag)”"
+        default: return "Add “\(title)”"
+        }
+    }
     var body: some View {
         let catalog = LibraryCatalog(store:store,space:space)
         let bulk = mode == "Rename" || mode == "Delete"
@@ -1055,39 +1086,64 @@ struct BatchTagManager: View {
                 }
                 if adding { TextField("New tag",text:$name) }
                 if !issue.isEmpty { Text(issue).foregroundStyle(.red) }
+                if !receipt.isEmpty { Text(receipt).font(.callout) }
                 Section(bulk ? "Affected notes across all spaces" : "Writable notes in this space") {
                     ForEach(notes) { note in
                         Button {
                             if !selected.insert(note.id).inserted { selected.remove(note.id) }
                         } label: {
-                            Label(note.title,systemImage:bulk || selected.contains(note.id) ? "checkmark.circle.fill" : "circle")
+                            VStack(alignment:.leading) {
+                                Label(note.title.isEmpty ? "Untitled" : note.title,systemImage:bulk || selected.contains(note.id) ? "checkmark.circle.fill" : "circle")
+                                Text(path(note,catalog)).font(.caption).foregroundStyle(.secondary)
+                            }
                         }.disabled(bulk)
                     }
                 }
             }
+            .onChange(of:mode) { selected.removeAll(); receipt = ""; issue = "" }
+            .onChange(of:old) { selected.removeAll(); receipt = ""; issue = "" }
+            .onChange(of:name) { receipt = ""; issue = "" }
             .navigationTitle("Manage tags")
             .toolbar {
                 ToolbarItem(placement:.cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement:.confirmationAction) {
-                    Button("Apply") { confirm = true }.disabled(targets.isEmpty || (adding && title.isEmpty))
+                    Button(receipt.isEmpty ? "Apply" : "Retry remaining") {
+                        confirmedIDs = Set(targets.map(\.id))
+                        confirmedTitle = catalog.tags.first { $0.id == old }?.title
+                        confirm = true
+                    }.disabled(targets.isEmpty || (adding && title.isEmpty))
                 }
             }
-            .confirmationDialog("Update tags on \(targets.count) notes?",isPresented:$confirm,titleVisibility:.visible) {
-                Button("Update tags") {
+            .confirmationDialog("\(actionTitle(title)) on \(confirmedIDs.count) notes \(bulk ? "across all spaces" : "in this space")?",isPresented:$confirm,titleVisibility:.visible) {
+                Button(actionTitle(title),role:mode == "Delete" ? .destructive : nil) {
                     do {
+                        guard Set(targets.map(\.id)) == confirmedIDs,
+                              mode == "Add" || (confirmedTitle != nil && catalog.tags.first(where: { $0.id == old })?.title == confirmedTitle)
+                        else { throw LibraryError.stale }
                         if bulk {
-                            try store.manageTag(id:old,replacement:adding ? title : nil,expectedIDs:Set(targets.map(\.id)))
+                            guard let confirmedTitle else { throw LibraryError.stale }
+                            try store.manageTag(id:old,expectedTitle:confirmedTitle,replacement:adding ? title : nil,expectedIDs:confirmedIDs)
                             dismiss()
                             return
                         }
-                        for note in targets {
+                        var completed = [String]()
+                        for (index,note) in targets.enumerated() {
                             var tags = store.tagSnapshot(noteID:note.id)
                             let expected = tags
                             if mode != "Add" { tags[old] = nil }
-                            try store.setTags(noteID:note.id,titles:Array(tags.values)+(adding ? [title] : []),expectedTags:expected)
+                            do {
+                                try store.setTags(noteID:note.id,titles:Array(tags.values)+(adding ? [title] : []),expectedTags:expected)
+                                completed.append(note.title.isEmpty ? "Untitled" : note.title)
+                                selected.remove(note.id)
+                            } catch {
+                                let untouched = targets.count-index-1
+                                receipt = "Completed \(completed.count) · Failed 1 · Untouched \(untouched)\n" + completed.joined(separator:", ")
+                                issue = "Failed on \(note.title) — " + error.localizedDescription + " Remaining notes stay selected."
+                                return
+                            }
                         }
                         dismiss()
-                    } catch { issue = "Stopped. Earlier changes may have been saved. " + error.localizedDescription }
+                    } catch { issue = error.localizedDescription }
                 }
             }
         }

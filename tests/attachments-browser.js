@@ -128,7 +128,10 @@ async function runAttachmentsBrowserRegression() {
     assert(!picture.hasAttribute('data-lon-attachment-mode') && writes.at(-1)==='original','Restoring original size retained an override');
     assert(widget(binary).dataset.presentation === 'text', 'Unknown files should start as links');
     widget(binary).querySelector('.lon-file-more').click();
-    widget(binary).querySelector('[aria-label="Save attachment as…"]').click();
+    const saveLabel = window.notesAPI?.saveAttachmentLabel || 'Save attachment as…';
+    const saveAction = widget(binary).querySelector('[aria-label="' + saveLabel + '"]');
+    assert(saveAction, 'Missing attachment action: ' + saveLabel);
+    saveAction.click();
     assert(saved.length===1 && saved[0][0]===id(3) && saved[0][1]===selected.id && !opened.length,
       'Saving an unpreviewable original should preserve its note and resource IDs without opening it');
     widget(binary).querySelector('button[data-attachment-action="open"]').click();
@@ -191,9 +194,16 @@ async function runAttachmentsBrowserRegression() {
     await until(() => status(missing).includes('offline') && download(missing).textContent==='Retry download', 'Offline error did not preserve a retry action');
     assert(opened.length===1, 'Failed download opened a file');
     download(missing).click();
+    // An explicit save while a different reference is downloading must join that transfer.
+    widget(duplicate).querySelector('.lon-file-more').click();
+    widget(duplicate).querySelector('[aria-label="' + saveLabel + '"]').click();
+    await Promise.resolve();
+    assert(saved.length === 1, 'Save should wait for the original file');
     const readyGuide = info(5,'pdf','guide.pdf');
     metadata.set(id(5),readyGuide);waiters.get(id(5)).resolve(readyGuide);
     await until(() => widget(missing).querySelector('img') && widget(duplicate).querySelector('img'), 'Download did not refresh both PDF previews');
+    assert(saved.length === 2 && saved[1][0] === id(5) && saved[1][1] === selected.id,
+      'Save requested during an existing download was dropped');
     assert(widget(missing).querySelector('select') && widget(duplicate).querySelector('select'),
       'Downloaded PDF did not regain display controls');
     assert(downloads.length===2 && opened.length===1 && widget(missing).querySelector('.lon-file-transfer').hidden,

@@ -15,6 +15,7 @@ import Foundation
   // never be described as either saved or uploaded.
   var recoverySummary: String {
     if isSyncing { return "Syncing…" }
+    if needsSignIn { return "Sign in again to resume sync" }
     if localWriteFailed { return "Local save failed" }
     if requiresEncryptionPassword { return "Unlock encrypted sync" }
     if waitingForWifi { return "Waiting for Wi-Fi" }
@@ -27,6 +28,8 @@ import Foundation
     if store.syncIssues > 0 { return "Review conflicting copies" }
     return status
   }
+  @Published private(set) var needsSignIn = false
+  @Published private(set) var automaticSignIn = false
   @Published private(set) var isConnected = false
   @Published private(set) var serverURL = ""
   @Published private(set) var email = ""
@@ -41,6 +44,7 @@ import Foundation
   private var personalKey: JoplinE2EE?
   let store: JoplinSyncStore
   let client: JoplinServer
+  private let readCredentials: () -> JoplinCredentials?
   let writeCredentials: (JoplinCredentials) throws -> Void
   private let deleteCredentials: () throws -> Void
   var credentials: JoplinCredentials?
@@ -53,6 +57,7 @@ import Foundation
   private var transfers: [String: Task<URL, Error>] = [:]
   private var foreground = false
   private var connecting = false
+  private var signingOut = false
   private var unlockAttempt: UUID?
   private let pollInterval: Duration
   private let editDelay: Duration
@@ -61,7 +66,7 @@ import Foundation
     store: JoplinSyncStore, client: JoplinServer? = nil,
     defaults: UserDefaults = .standard, pollInterval: Duration = .seconds(300),
     editDelay: Duration = .seconds(15),
-    readCredentials: () -> JoplinCredentials? = JoplinKeychain.load,
+    readCredentials: @escaping () -> JoplinCredentials? = JoplinKeychain.load,
     writeCredentials: @escaping (JoplinCredentials) throws -> Void = JoplinKeychain.save,
     deleteCredentials: @escaping () throws -> Void = JoplinKeychain.delete
   ) {
@@ -69,12 +74,15 @@ import Foundation
     self.editDelay = editDelay
     self.store = store
     self.client = client ?? JoplinServer(settings: defaults)
+    self.readCredentials = readCredentials
     self.writeCredentials = writeCredentials
     self.deleteCredentials = deleteCredentials
     let bound = store.syncCursor(for: "mobile-account")
     let saved = readCredentials()
     if let saved, bound == saved.account {
       self.credentials = saved
+      self.credentials?.renewalPassword = nil
+      self.automaticSignIn = saved.renewalPassword != nil
       self.serverURL = saved.base.absoluteString
       self.email = saved.email
       self.isConnected = true
@@ -92,7 +100,7 @@ import Foundation
     }
   }
 
-  func connect(serverURL: String, email: String, password: String) async throws {
+  func connect(serverURL: String, email: String, password: String, remember: Bool = false) async throws {
     guard !isSyncing, !connecting else { throw JoplinFault.message("Wait for the current sync to finish.") }
     connecting = true
     defer { connecting = false }
@@ -117,8 +125,12 @@ import Foundation
     if let bound = store.syncCursor(for: "mobile-account"), bound != session.account {
       throw JoplinFault.message("Use the account that owns this local library.")
     }
-    try writeCredentials(session)
+    var saved = session
+    saved.renewalPassword = remember ? password : nil
+    try writeCredentials(saved)
     try store.setSyncCursor(session.account, for: "mobile-account")
+    automaticSignIn = remember
+    needsSignIn = false
     credentials = session
     self.serverURL = address.absoluteString
     self.email = user
@@ -163,14 +175,14 @@ import Foundation
   }
 
   func requireSession() throws -> JoplinCredentials {
-    guard let credentials, store.syncCursor(for: "mobile-account") == credentials.account else {
+    guard !signingOut, let credentials, store.syncCursor(for: "mobile-account") == credentials.account else {
       throw JoplinFault.message("Connect to Joplin Server in Sync Settings.")
     }
     return credentials
   }
   func resume() {
     foreground = true
-    guard timer == nil else { return }
+    guard !signingOut, timer == nil else { return }
     let interval = pollInterval
     timer = Task { [weak self] in
       while !Task.isCancelled {
@@ -187,17 +199,29 @@ import Foundation
   func signOut(removingLibrary: Bool) async throws {
     guard !connecting else { throw JoplinFault.message("Wait for the current sync to finish.") }
     connecting = true
-    defer { connecting = false }
-    let wasForeground = foreground
-    suspend()
+    signingOut = true
+    defer {
+      signingOut = false
+      connecting = false
+      // A failed Keychain deletion leaves the session active. Restore its
+      // scheduler only if the app is still in the foreground.
+      if foreground { resume() }
+    }
+    stopScheduling()
     unlockAttempt = nil
     // An unfinished pass could write this account's items into an empty library.
-    for transfer in transfers.values { transfer.cancel() }
-    checkingAccess?.cancel()
+    let pendingTransfers = Array(transfers.values)
+    let access = checkingAccess
+    for transfer in pendingTransfers { transfer.cancel() }
+    access?.cancel()
     cancelPass()
     await passFinished()
+    _ = await access?.result
+    for transfer in pendingTransfers { _ = await transfer.result }
     try deleteCredentials()
     credentials = nil
+    automaticSignIn = false
+    needsSignIn = false
     personalKey = nil
     isConnected = false
     serverURL = ""
@@ -218,7 +242,6 @@ import Foundation
     encryptedShares = []
     status = "Signed out"
     if removingLibrary { try store.eraseLibrary() }
-    if wasForeground { resume() }
   }
 
   private func passFinished() async {
@@ -237,18 +260,27 @@ import Foundation
   }
   func suspend() {
     foreground = false
+    stopScheduling()
+  }
+  private func stopScheduling() {
     timer?.cancel()
     timer = nil
     debounce?.cancel()
     debounce = nil
   }
   func scheduleSync() {
-    guard isConnected, foreground else { return }
+    guard isConnected, foreground, !signingOut else { return }
     debounce?.cancel()
     let delay = editDelay
     debounce = Task { [weak self] in
       do { try await Task.sleep(for: delay) } catch { return }
-      _ = try? await self?.sync()
+      guard let self else { return }
+      // The active pass may already have read a snapshot of the queue.
+      // Joining it would consume the debounce without sending the later edit.
+      await self.passFinished()
+      guard !Task.isCancelled, self.foreground, self.isConnected,
+            !self.signingOut, self.store.waitingCount > 0 else { return }
+      _ = try? await self.sync()
     }
   }
   func sync() async throws {
@@ -256,7 +288,7 @@ import Foundation
     let session = try requireSession()
     isSyncing = true
     status = "Syncing…"
-    let task = Task { try await self.runSync(session) }
+    let task = Task { try await self.syncWithRenewal(session) }
     inFlight = task
     defer {
       inFlight = nil
@@ -286,6 +318,67 @@ import Foundation
       throw error
     }
   }
+  func forgetSignIn() throws {
+    guard !isSyncing, !connecting else { throw LibraryError.stale }
+    try writeCredentials(requireSession())
+    automaticSignIn = false
+  }
+
+  private func syncWithRenewal(_ session: JoplinCredentials) async throws {
+    do {
+      try await runSync(session)
+      needsSignIn = false
+      return
+    } catch JoplinFault.http(let status, _) where status == 401 || status == 403 {
+      if status == 403, try await !client.sessionDenied(session) {
+        throw JoplinFault.message("Your session is valid. Joplin Server refused a sync request (HTTP 403). Check server and share access. Your edits are still on this device.")
+      }
+    }
+    try Task.checkCancellation()
+    let signIn = JoplinFault.message("Joplin Server rejected the saved session. Sign in again in Sync Settings. Your edits stay on this device.")
+    guard !needsSignIn, automaticSignIn, let saved = readCredentials(),
+          saved.sessionID == session.sessionID, saved.account == session.account,
+          let password = saved.renewalPassword, !password.isEmpty else {
+      needsSignIn = true
+      throw signIn
+    }
+    // A single renewal inside the shared sync task. Retry the whole pass so
+    // permissions, remote versions and the durable queue are checked anew.
+    let renewed: JoplinCredentials
+    do {
+      renewed = try await client.login(base:session.base,email:session.email,password:password)
+    } catch JoplinFault.http(let code, _) where code == 401 || code == 403 {
+      needsSignIn = true
+      try forgetRejectedPassword(session)
+      throw signIn
+    }
+    try Task.checkCancellation()
+    guard !signingOut, credentials?.sessionID == session.sessionID,
+          renewed.account == session.account, store.syncCursor(for:"mobile-account") == renewed.account else {
+      needsSignIn = true
+      try forgetRejectedPassword(session)
+      throw JoplinFault.message("The renewed session did not match this library. Sign in with the original account.")
+    }
+    var persisted = renewed
+    persisted.renewalPassword = password
+    try writeCredentials(persisted)
+    credentials = renewed
+    do { try await runSync(renewed) }
+    catch JoplinFault.http(let code, _) where code == 401 || code == 403 {
+      if code == 403, try await !client.sessionDenied(renewed) { throw JoplinFault.http(403,"") }
+      needsSignIn = true
+      try forgetRejectedPassword(renewed)
+      throw signIn
+    }
+  }
+
+  private func forgetRejectedPassword(_ session:JoplinCredentials) throws {
+    try Task.checkCancellation()
+    guard !signingOut, credentials?.sessionID == session.sessionID else { throw CancellationError() }
+    try writeCredentials(session)
+    automaticSignIn = false
+  }
+
   func resetUpload(_ change: LibrarySyncChange) async throws {
     _ = try requireSession()
     guard !isSyncing, !connecting, let library = store as? LibraryStore else { throw LibraryError.stale }
@@ -931,6 +1024,9 @@ import Foundation
       }
       return
     } catch JoplinFault.uploadRejected(let code, let reason) {
+      if code == 403, try await client.sessionDenied(session) {
+        throw JoplinFault.http(401,"")
+      }
       // The server can refuse one item and accept others, so keep going.
       if item.type == 1 && !change.deleted && store.isCurrent(change) {
         rejectedTokens[item.id] = change.token

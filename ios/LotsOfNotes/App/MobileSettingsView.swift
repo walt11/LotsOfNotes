@@ -19,6 +19,12 @@ struct MobileSettingsView: View {
     @AppStorage("editorLineHeight") private var spacing = 1.55
     @AppStorage("editorLineWidth") private var lineWidth = "Full"
 
+    @State private var undoDefaults: (() -> Void)?
+    @State private var resetID = UUID()
+    private func rememberReset(_ restore: @escaping () -> Void) {
+        resetID = UUID()
+        undoDefaults = restore
+    }
     var body: some View {
         NavigationStack {
             Form {
@@ -48,8 +54,13 @@ struct MobileSettingsView: View {
                             .foregroundStyle(notebookTree.tint(family:1,accent:.accentColor))
                     }.fontDesign(workspaceTheme.design).frame(minHeight:notebookTree.height)
                     Button("Restore appearance defaults") {
+                        rememberReset { [appearance, accent, workspaceTheme, notebookTree] in
+                            self.appearance = appearance; self.accent = accent
+                            self.workspaceTheme = workspaceTheme; self.notebookTree = notebookTree
+                        }
                         appearance = "System"; accent = "Ocean"; workspaceTheme = .classic; notebookTree = .classic
                     }
+                    Text("Resets theme, notebook tree, brightness and accent.").font(.caption).foregroundStyle(.secondary)
                 }
                 Section("Sync") {
                     NavigationLink { RecoveryPanel() } label: {
@@ -79,8 +90,12 @@ struct MobileSettingsView: View {
                         .lineSpacing(max(0,(spacing - 1.2) * size))
                         .frame(maxWidth:lineWidth == "Full" ? .infinity : 300,alignment:.leading)
                     Button("Restore writing defaults") {
+                        rememberReset { [size, font, spacing, lineWidth] in
+                            self.size = size; self.font = font; self.spacing = spacing; self.lineWidth = lineWidth
+                        }
                         size = 16; font = "System"; spacing = 1.55; lineWidth = "Full"
                     }
+                    Text("Resets font, text size, line spacing and width.").font(.caption).foregroundStyle(.secondary)
                 }
                 Section {
                     Toggle("Require device authentication", isOn: Binding(get: {privacy.appLockEnabled}, set: { choice in
@@ -124,6 +139,19 @@ struct MobileSettingsView: View {
                 }
             }
             .workspaceSurface(workspaceTheme)
+            .safeAreaInset(edge:.bottom) {
+                if let undoDefaults {
+                    HStack {
+                        Text("Defaults restored")
+                        Spacer()
+                        Button("Undo") { undoDefaults(); self.undoDefaults = nil }
+                    }.padding().background(.regularMaterial)
+                    .task(id: resetID) {
+                        do { try await Task.sleep(for:.seconds(12)) } catch { return }
+                        self.undoDefaults = nil
+                    }
+                }
+            }
             .navigationTitle("Settings")
             .onChange(of: retention) { _,_ in upcoming = "" }
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
@@ -172,6 +200,7 @@ private struct ServerSettingsView: View {
     @State private var confirmRemoval = false
     @State private var masterPassword = ""
     @State private var renewSession = false
+    @State private var remember = false
     @State private var address = ""
     @State private var email = ""
     @State private var password = ""
@@ -185,7 +214,15 @@ private struct ServerSettingsView: View {
                     NavigationLink("Sync and recovery") { RecoveryPanel() }
                     LabeledContent("Server", value: sync.serverURL)
                     LabeledContent("Email", value: sync.email)
+                    if sync.automaticSignIn {
+                        Button("Turn off automatic sign-in") {
+                            run { try sync.forgetSignIn(); remember = false }
+                        }.disabled(working || sync.isSyncing)
+                    } else if !renewSession {
+                        Text("To enable automatic sign-in, sign in again and choose Remember on this device.").font(.footnote)
+                    }
                     Button("Sign in again") {
+                        remember = sync.automaticSignIn
                         address = sync.serverURL
                         email = sync.email
                         renewSession = true
@@ -204,12 +241,15 @@ private struct ServerSettingsView: View {
                     TextField("Email", text: $email).textContentType(.username).keyboardType(.emailAddress)
                         .textInputAutocapitalization(.never).autocorrectionDisabled()
                     SecureField("Password", text: $password).textContentType(.password)
+                    Toggle("Remember on this device",isOn:$remember)
+                    Text("Allows automatic sign-in if your session expires. The server password stays in this device’s Keychain until you turn it off or sign out. The encryption password is never saved here.").font(.footnote)
                     Button("Connect") {
                         run {
+                            let secret = password
+                            password = ""
                             try await sync.connect(serverURL: address.trimmingCharacters(in: .whitespacesAndNewlines),
                                                    email: email.trimmingCharacters(in: .whitespacesAndNewlines),
-                                                   password: password)
-                            password = ""
+                                                   password: secret, remember: remember)
                             renewSession = false
                         }
                     }.disabled(working || address.isEmpty || email.isEmpty || password.isEmpty)
@@ -254,7 +294,15 @@ private struct ServerSettingsView: View {
                 Text("Notes are saved on this device. A connected account checks for changes while the app is open.")
             }
         }
-        .navigationTitle("Sync settings").navigationBarTitleDisplayMode(.inline)
+        .navigationTitle("Sync settings")
+        .onAppear {
+            if sync.needsSignIn {
+                address = sync.serverURL
+                email = sync.email
+                remember = sync.automaticSignIn
+                renewSession = true
+            }
+        }.navigationBarTitleDisplayMode(.inline)
         .alert("Sign out?", isPresented: $confirmSignOut) {
             Button("Sign out") { run { try await sync.signOut(removingLibrary: false); renewSession = false } }
             Button("Cancel", role: .cancel) {}
@@ -646,21 +694,22 @@ struct RecoveryPanel: View {
                     Text("No complete sync recorded this session.").font(.caption).foregroundStyle(.secondary)
                 }
                 if let notice = sync.compatibilityNotice { Text(notice).font(.footnote).foregroundStyle(.secondary) }
-                if !sync.isConnected || sync.requiresEncryptionPassword {
+                if sync.needsSignIn {
+                    NavigationLink("Sign in again") { ServerSettingsView() }
+                } else if !sync.isConnected || sync.requiresEncryptionPassword {
                     NavigationLink(sync.isConnected ? "Unlock encrypted sync" : "Connect to Joplin Server") { ServerSettingsView() }
                 } else {
                     Button(sync.lastError == nil ? "Sync now" : "Retry sync") {
+                        errorText = ""; saved = ""
                         retrying = true
                         Task {
                             defer { retrying = false }
                             do { try await sync.sync() } catch {
-                                if sync.lastError != error.localizedDescription { errorText = error.localizedDescription }
+                                errorText = error.localizedDescription
                             }
                         }
                     }.disabled(retrying || sync.isSyncing)
                 }
-                if !errorText.isEmpty { Text(errorText).foregroundStyle(.red) }
-                if !saved.isEmpty { Text(saved).foregroundStyle(.secondary) }
             }
             if !attention.isEmpty {
                 Section("Needs attention") {
@@ -695,12 +744,24 @@ struct RecoveryPanel: View {
                             Button { open(note.id) } label: {
                                 Label(note.title.isEmpty ? "Untitled" : note.title,systemImage:"doc.text")
                             }.buttonStyle(.borderless)
-                            if let change = store.currentUpload(note.id) { resetButton(change) }
                         }
                     }
                 }
             }
         }.navigationTitle("Sync and recovery").navigationBarTitleDisplayMode(.inline)
+        .safeAreaInset(edge:.bottom) {
+            if !errorText.isEmpty || !saved.isEmpty {
+                HStack {
+                    Text(errorText.isEmpty ? saved : errorText)
+                        .foregroundStyle(errorText.isEmpty ? Color.primary : Color.red)
+                    Spacer()
+                    Button("Dismiss") { errorText = ""; saved = "" }
+                }.padding().background(.regularMaterial)
+            }
+        }
+        .onChange(of:errorText.isEmpty ? saved : errorText) { _, result in
+            if !result.isEmpty { AccessibilityNotification.Announcement(result).post() }
+        }
         .alert(recoveryRequest?.syncCopy == true ? "Sync edits as a new note?" : "Keep edits as a local draft?",
                isPresented:Binding(get:{ recoveryRequest != nil },set:{ if !$0 { recoveryRequest = nil } }),
                presenting:recoveryRequest) { request in
@@ -746,8 +807,8 @@ struct RecoveryPanel: View {
         }
     }
 
-    private func showUploadResult(_ id: String) {
-        if store.syncIssues > 0 {
+    private func showUploadResult(_ id: String, previousConflicts: Set<String> = []) {
+        if !store.conflictIDs(for:id).isSubset(of:previousConflicts) {
             saved = "Review Conflicts and failed edits for any changes saved separately."
         } else if store.data.baseline[id] != nil && !store.data.pending.values.contains(where:{ $0.item.id == id }) {
             saved = "Note synced."
@@ -757,19 +818,20 @@ struct RecoveryPanel: View {
     }
 
     private func resetButton(_ change: LibrarySyncChange) -> some View {
-        Button("Clear error and resync") {
+        Button("Rebuild rejected upload and retry") {
             retrying = true
             saved = ""
             errorText = ""
             Task {
                 defer { retrying = false }
                 do {
+                    let previous = store.conflictIDs(for:change.item.id)
                     try await sync.resetUpload(change)
-                    showUploadResult(change.item.id)
+                    showUploadResult(change.item.id, previousConflicts:previous)
                 } catch LibraryError.stale {
                     errorText = "This edit changed. Reopen the note and check your latest changes."
                 } catch {
-                    if sync.lastError != error.localizedDescription { errorText = error.localizedDescription }
+                    errorText = error.localizedDescription
                 }
             }
         }.buttonStyle(.borderedProminent).disabled(retrying || sync.isSyncing || !sync.isConnected)
@@ -789,7 +851,10 @@ struct RecoveryPanel: View {
                  sync.pausedItems[id] ?? "Retry sync").font(.callout).foregroundStyle(.secondary)
                 .fixedSize(horizontal:false, vertical:true).textSelection(.enabled)
             if let note, note.deletedAt == 0 {
-                if let change { resetButton(change) }
+                if let change, !held, sync.rejectedTokens[id] == change.token {
+                    Text("Rebuild this rejected upload with a fresh timestamp and retry. Your note text stays unchanged.").font(.footnote)
+                    resetButton(change)
+                }
                 Button("Open note") { open(id) }.buttonStyle(.bordered)
             }
             if let change, held || sync.rejectedTokens[id] == change.token {

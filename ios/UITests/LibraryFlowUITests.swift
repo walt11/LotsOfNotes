@@ -172,7 +172,15 @@ final class LibraryFlowUITests: XCTestCase {
         let settings = app.buttons["Settings"].firstMatch
         XCTAssertTrue(settings.waitForExistence(timeout:10))
         settings.tap()
-        checkAppearancePicker(app, "settings.theme", ["Journal","Studio","Terminal","Editorial","Blueprint","Classic"])
+        checkAppearancePicker(app, "settings.theme", ["Journal","Studio","Terminal","Editorial","Blueprint"])
+        app.buttons["Restore appearance defaults"].tap()
+        let undo = app.buttons["Undo"].firstMatch
+        XCTAssertTrue(undo.waitForExistence(timeout:5))
+        undo.tap()
+        let theme = app.buttons["settings.theme"].firstMatch
+        let restored = XCTNSPredicateExpectation(predicate:NSPredicate(format:"value CONTAINS 'Blueprint' OR label CONTAINS 'Blueprint'"),object:theme)
+        XCTAssertEqual(XCTWaiter.wait(for:[restored],timeout:10),.completed)
+        checkAppearancePicker(app, "settings.theme", ["Classic"])
         checkAppearancePicker(app, "settings.tree", ["Minimalist","Premium Library","Structured Explorer","Native Apple","Color-coded","Classic"])
     }
 
@@ -197,10 +205,11 @@ final class LibraryFlowUITests: XCTestCase {
             "identifier IN %@ OR label IN %@", ["BackButton", "Back"],
             ["Back", "Library", "All Notes", "Fieldwork", "Equipment", "Quick Access", "Show Sidebar"]
         )).firstMatch
-        if back.exists && back.isHittable { back.tap(); return }
-        let first = buttons.firstMatch
-        XCTAssertTrue(first.exists && first.isHittable, app.debugDescription)
-        first.tap()
+        // A destination sheet can expose the navigation bar before the
+        // dismissal animation releases its hit targets.
+        let target = back.exists ? back : buttons.firstMatch
+        XCTAssertTrue(target.wait(for: \.isHittable, toEqual: true, timeout: 6), app.debugDescription)
+        target.tap()
     }
 
     @MainActor private func showScope(_ id: String, in app: XCUIApplication) {
@@ -599,7 +608,7 @@ final class LibraryFlowUITests: XCTestCase {
         XCTAssertTrue(row.waitForExistence(timeout: 10))
         row.tap()
         app.buttons["library.noteActions"].tap()
-        app.buttons["Move note"].tap()
+        app.buttons["Move home notebook"].tap()
         let target = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Equipment")).firstMatch
         XCTAssertTrue(target.waitForExistence(timeout: 10))
         target.tap()

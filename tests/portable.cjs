@@ -47,6 +47,7 @@ module.exports=async (core,api,withReadOnlyShare)=>{
     assert.equal(all.notes,3);
     assert.equal(all.files,1);
     assert.ok(all.skipped>=2);
+    assert.equal(Object.values(all.exclusions).reduce((a,b)=>a+b,0),all.skipped);
     assert.deepEqual(new Set(manifest.notes.map(r=>r.id)),new Set([target,n,otherNote]));
     assert.ok(!manifest.books.some(r=>[secretBook,secretChild].includes(r.id)));
     assert.ok(!JSON.stringify(manifest).includes(privateNote));

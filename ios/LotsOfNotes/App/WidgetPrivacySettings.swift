@@ -39,14 +39,12 @@ struct WidgetPrivacySettings: View {
                                 Text("#"+tag.title).tag("tag."+tag.id)
                             }
                         }.pickerStyle(.navigationLink)
-                        let choice = Binding(get:{ candidates.contains { $0.id == selected } ? selected : "" },
-                                             set:{ selected = $0 })
-                        Picker("Default note", selection: choice) {
-                            Text("Choose a note").tag("")
-                            ForEach(candidates) { note in
-                                Text(note.title.isEmpty ? "Untitled" : note.title).tag(note.id)
-                            }
-                        }.pickerStyle(.navigationLink)
+                        NavigationLink {
+                            WidgetNoteChoices(choosingDefault:true)
+                        } label: {
+                            let current = candidates.first { $0.id == selected }
+                            LabeledContent("Default note",value:current.map { $0.title.isEmpty ? "Untitled" : $0.title } ?? "Choose a note")
+                        }
                         NavigationLink("Notes available to widgets") {
                             WidgetNoteChoices()
                         }
@@ -61,6 +59,8 @@ struct WidgetPrivacySettings: View {
 }
 
 private struct WidgetNoteChoices: View {
+    var choosingDefault = false
+    @Environment(\.dismiss) private var dismiss
     @EnvironmentObject private var store: LibraryStore
     @EnvironmentObject private var privacy: MobilePrivacy
     @AppStorage("widgets.showTitles") private var allowed = false
@@ -80,6 +80,9 @@ private struct WidgetNoteChoices: View {
                     return (!allowedOnly || included) && (search.isEmpty || name.localizedStandardContains(search)
                         || notebooks[note.notebookID]?.localizedStandardContains(search) == true)
                 }
+                if choosingDefault {
+                    Button("No default note") { selected = ""; dismiss() }
+                }
                 Picker("Show", selection: $allowedOnly) {
                     Text("All notes").tag(false)
                     Text("Allowed").tag(true)
@@ -92,12 +95,13 @@ private struct WidgetNoteChoices: View {
                     ForEach(candidates) { note in
                         let isDefault = note.id == selected
                         Button {
+                            if choosingDefault { selected = note.id; dismiss(); return }
                             var updated = ids
                             if !updated.insert(note.id).inserted { updated.remove(note.id) }
                             additional = updated.sorted().joined(separator: ",")
                         } label: {
                             HStack {
-                                Image(systemName: isDefault || ids.contains(note.id) ? "checkmark.circle.fill" : "circle")
+                                Image(systemName: isDefault || (!choosingDefault && ids.contains(note.id)) ? "checkmark.circle.fill" : "circle")
                                     .accessibilityHidden(true)
                                 VStack(alignment: .leading, spacing: 3) {
                                     Text(note.title.isEmpty ? "Untitled" : note.title).foregroundStyle(.primary)
@@ -112,16 +116,16 @@ private struct WidgetNoteChoices: View {
                             }
                         }
                         .disabled(isDefault)
-                        .accessibilityValue(isDefault || ids.contains(note.id) ? "Allowed" : "Off")
+                        .accessibilityValue(isDefault || (!choosingDefault && ids.contains(note.id)) ? "Allowed" : "Off")
                     }
                 } header: {
-                    Text("Choose notes for Single Note widgets")
+                    Text(choosingDefault ? "Choose the default widget note" : "Choose notes for Single Note widgets")
                 } footer: {
-                    Text("The default note is always available. To remove it, change Default note first. Locked and shared notes stay private.")
+                    Text(choosingDefault ? "Widgets set to use the default will show this note. Locked and shared notes stay private." : "The default note is always available. To remove it, change Default note first. Locked and shared notes stay private.")
                 }
             }
         }
-        .navigationTitle("Widget notes")
+        .navigationTitle(choosingDefault ? "Default note" : "Widget notes")
         .searchable(text: $search, prompt: "Find a note or notebook")
     }
 }

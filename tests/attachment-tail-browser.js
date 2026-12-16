@@ -163,6 +163,16 @@ async function runAttachmentTailBrowserRegression() {
         const moveBody = '<details><summary>Trip</summary><div>Plan</div></details><p>Before' +
             photo.replace(' alt=', ' data-lon-attachment-mode="small" alt=') + 'After</p>';
         await open(moveBody);
+        rich.querySelector('.lon-file-grip').click();
+        rich.querySelector('.lon-file-actions button').click();
+        assert(editor.snapshot().body===moveBody,'Cancelling a move changed the note');
+        rich.querySelector('.lon-file-more').click();
+        rich.querySelector('.lon-file-move').click();
+        Array.from(rich.querySelectorAll('.lon-file-actions button')).find(b=>b.textContent==='Inside · Trip').click();
+        assert(rich.querySelector('details[open] > div [data-lon-image]') &&
+            editor.snapshot().body.split(photoId).length===2,'Section menu failed to move one photo');
+        assert(editor.undo() && editor.snapshot().body===moveBody,'Menu move could not be undone');
+        await open(moveBody);
         const grip = rich.querySelector('.lon-file-grip');
         const heading = rich.querySelector('summary');
         const pointer = (target,type,x,y,kind='touch') =>

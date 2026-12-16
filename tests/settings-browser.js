@@ -78,6 +78,15 @@ function run() {
     assert(!trigger.inert&&!panel.isConnected,'settings dismissed');
     settings.open();
     assert(q('[aria-current=page]').dataset.page==='import','last category retained');
+    page('appearance');
+    const shift=q('[data-pref=horizontalScroll]');
+    shift.value='true';shift.dispatchEvent(new Event('input',{bubbles:true}));
+    q('[data-reset-appearance]').click();
+    assert(prefs.horizontalScroll && prefs.skin==='classic','appearance reset must preserve scrolling');
+    q('[data-undo-reset]').click();
+    assert(prefs.skin==='blueprint' && prefs.tree==='color','undo appearance');
+    page('recovery');q('[data-route=backups]').click();
+    assert(q('[aria-current=page]').dataset.page==='backups','recovery links to backups');
     page('writing');q('[data-reset]').click();
     assert(prefs.autoWidth&&prefs.font==='system'&&prefs.theme==='sage'&&prefs.skin==='blueprint'&&prefs.tree==='color','reset leaves appearance alone');
     page('sync');await settle();

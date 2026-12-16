@@ -66,6 +66,8 @@
     for(const id of tree)include(id);
     const rows=[];
     let skipped=0;
+    // Only aggregate counts leave the planner. Never persist excluded identities.
+    const exclusions={conflict:0,protected:0,membership:0};
     for(const n of snapshot.notes){
       const memberships=org.notebookIds(n);
       if(n.trashed)continue;
@@ -74,7 +76,14 @@
       if(org.noteScope(n)===null||(!backup&&n.shareId)||n.conflict||n.protected||n.privacyLocked||privacy.isNoteProtected(n.id)||
          !privacy.canAccessNote(n.id,n.notebookId,snapshot.notebooks)||
          (library && (!memberships.length||!memberships.every(id=>tree.has(id))))) {
-        if(library){skipped++;continue;}
+        if(library){
+          skipped++;
+          if(n.conflict) exclusions.conflict++;
+          else if(n.protected||n.privacyLocked||privacy.isNoteProtected(n.id)||
+                  !privacy.canAccessNote(n.id,n.notebookId,snapshot.notebooks)) exclusions.protected++;
+          else exclusions.membership++;
+          continue;
+        }
         fail('Resolve locked, shared or conflicting notes before exporting this selection.');
       }
       for(const id of memberships)include(id);
@@ -84,11 +93,11 @@
     if(!rows.length)fail('No eligible notes were found in this selection.');
     // Recheck sharing before publication without storing share IDs in the package.
     const scopes=pkg.books.map(b=>org.scope(b.id));
-    return {pkg,rows,skipped,sharedBooks:scopes.filter(Boolean).length,
+    return {pkg,rows,skipped,exclusions,sharedBooks:scopes.filter(Boolean).length,
       stamp:JSON.stringify([pkg,scopes,rows.map(n=>[n.id,n.shareId,n.updatedAt,n.body])])};
   }
   async function portable(core,scope,markdown,backup){
-    const {path,fs}=core,{pkg,rows,skipped,sharedBooks,stamp}=await planFor(scope,backup);
+    const {path,fs}=core,{pkg,rows,skipped,exclusions,sharedBooks,stamp}=await planFor(scope,backup);
     if(!backup&&!ask('Export '+rows.length+' notes, their notebook paths and original files? Missing attachments will be downloaded. The new folder contains readable, unencrypted copies.'))return false;
     const chosen=backup?[backup.folder]:await core.bridge.showOpenDialog({properties:['openDirectory','createDirectory'],title:'Save Markdown with files and folders'});
     if(!chosen?.length)return false;
@@ -168,7 +177,7 @@
       const dest=path.join(root,prefix+' '+lookupID().slice(0,8));
       await fs.rename(dir,dest);published=true;
       const name=path.basename(dest);
-      return scope.library ? {name,notes:rows.length,files:pkg.files.length,sharedBooks,skipped} : name;
+      return scope.library ? {name,notes:rows.length,files:pkg.files.length,sharedBooks,skipped,exclusions} : name;
     }finally{if(!published)await fs.rm(dir,{force:true,recursive:true})}
   }
   async function choosePortable(core){

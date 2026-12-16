@@ -46,7 +46,7 @@ In **Find and Replace**, enable **Match case** or **Whole words** to narrow matc
 
 ### Library and search
 
-On Mac, pinch the trackpad, hold Shift and scroll a mouse wheel, or press Shift with plus or minus to zoom the workspace. When typing, use Command with plus or minus or Shift with the numeric keypad so you can still enter `+` and `_`. Command–0 restores 100%. Zoom leaves note formatting unchanged.
+On Mac, pinch the trackpad, hold Shift and scroll a mouse wheel, or press Shift with plus or minus to zoom the workspace. When typing, use Command with plus or minus or Shift with the numeric keypad so you can still enter `+` and `_`. Click the zoom percentage or press Command–0 to restore 100%. In **Settings → Appearance → Shift + scroll**, choose **Scroll horizontally** to use wide tables without zooming. Zoom leaves note formatting unchanged.
 
 Toggle the sidebar with the toolbar button or **View → Toggle Sidebar**. It opens over the library in narrow windows. Use the chevrons to collapse sections and expand notebook trees. Drag pane dividers to resize, or choose **View → Reset Pane Widths**. The list’s **Sort and display notes** menu switches between previews and compact rows and sets sorting for the current notebook or tag. Pin a note to group it above others or click its star for **Quick Access**.
 
@@ -83,7 +83,7 @@ Use **… → Save attachment as…** to save a copy of the original file, even 
 
 Click a filename to open the original, except for XPS and OXPS. **Description** reveals long captions and screenshot text separately. If a preview fails, the file stays a text link with any needed download or retry action. Once a preview succeeds, choose **Text**, **Thumbnail**, **Small**, **Medium** or **Large**. Unscaled images can show **Original**. PDFs, XPS and OXPS previews have page controls. Click below a final attachment or press Down Arrow from its controls to continue writing.
 
-Drag a preview or its dotted handle to the blue insertion mark. Hover over a collapsed section title to open it. Drop on the title to append the attachment or point inside the section to choose the position. Press Escape to cancel or ⌘Z to undo.
+Use **Move attachment** in the file menu or activate its handle with the keyboard. Choose a cursor position, section, heading or end of the note. You can also drag a preview or its dotted handle to the blue insertion mark. Hover over a collapsed section title to open it. Drop on the title to append the attachment or point inside the section to choose the position. Press Escape to cancel or ⌘Z to undo.
 
 XPS and OXPS previews render locally. Click the filename to enlarge the preview, show a text-only attachment inline or retry a failed preview. To open the original in another application, use **… → Open original externally…**. Joplin may warn before opening an unfamiliar extension.
 
@@ -117,7 +117,7 @@ Only import packages from trusted sources. Hashes detect unexpected changes to t
 
 ## Automatic backups on Mac
 
-Open **Settings → Backups → Set up backups**. Choose hourly, daily or weekly, and select a private local folder outside cloud storage. Daily, attachments and an immediate first backup are selected initially. Scheduling stays off until you save a destination. To pause it, choose **Off** in **Manage backups**. **Back up now** works independently of the schedule.
+Open **Settings → Backups → Set up backups**. Use **Choose folder** to select a private local folder outside cloud storage. Confirm the displayed path, choose hourly, daily or weekly, then save. Settings shows the last run, exclusions by reason, and a suggested next step if a backup fails. Daily, attachments and an immediate first backup are selected initially. Scheduling stays off until you save a destination. To pause it, choose **Off** in **Manage backups**. **Back up now** works independently of the schedule.
 
 The Mac app checks while open and unlocked and catches up on overdue runs at launch or when you return. Each dated folder includes eligible private and shared notebooks across spaces, including new notebooks and read-only shares, their notes, original source, tags and optionally attachments. Missing files may need to download. Locked, trashed, encrypted and conflicting notes are excluded. Notes with incomplete or inconsistent sharing information are skipped until the notebook and note agree. Restoring a shared notebook creates a private copy without collaborators or sharing permissions. Settings and credentials are excluded. Existing notebook schedules remain separate.
 

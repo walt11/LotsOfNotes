@@ -115,9 +115,10 @@ enum JoplinFault: LocalizedError {
     case .uploadRejected(let status, let reason):
       return "Upload rejected (HTTP \(status)). " + reason
     case .http(let status, let code):
+      if code == "LoginDenied" { return "Joplin Server refused sign-in. Check your email, password and account access." }
       switch status {
       case 401: return "Your server session expired. Connect again."
-      case 403: return "Joplin Server denied access. Check your notebook permissions."
+      case 403: return "Joplin Server denied this request (HTTP 403). Check access to the requested resource or share."
       case 404: return "The requested item is no longer on this server."
       default: return "Joplin Server returned HTTP \(status)" + (code.isEmpty ? "." : " (\(code)).")
       }

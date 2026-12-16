@@ -379,11 +379,11 @@ extension LibraryStore {
       current.tagIDs.contains($0.id) ? ($0.id,$0.title) : nil
     })
   }
-  func manageTag(id:String, replacement:String?, expectedIDs:Set<String>) throws {
+  func manageTag(id:String, expectedTitle:String, replacement:String?, expectedIDs:Set<String>) throws {
     guard var tag = data.items[id], tag.type == 5, !tag.hiddenByEncryption, tag.libraryDeleted == 0,
           tag.fields["is_read_only"] != "1", !expectedIDs.isEmpty else { throw LibraryError.unavailable }
     let joins = data.items.values.filter { $0.type == 6 && $0.fields["tag_id"] == id }
-    guard Set(joins.compactMap { $0.fields["note_id"] }) == expectedIDs,
+    guard tag.title == expectedTitle, Set(joins.compactMap { $0.fields["note_id"] }) == expectedIDs,
           joins.allSatisfy({ !$0.hiddenByEncryption && $0.fields["is_read_only"] != "1" && $0.libraryDeleted == 0 })
     else { throw LibraryError.stale }
     for noteID in expectedIDs { _ = try writableNote(noteID) }
