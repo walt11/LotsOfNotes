@@ -1,0 +1,32 @@
+Privacy Policy
+Effective December 15, 2026
+
+Where your notes live
+Lots of Notes stores your library on your device. You can write and read notes offline without a Lots of Notes account. The app does not operate a developer-hosted notes service, sell your personal data, or use your notes for advertising.
+
+What the app stores
+Your library can include notes, notebook names, tags, attachments, drawings, scanned documents, reminders, and edit history. The app also keeps settings, search indexes, previews, drafts, and records of pending sync changes. Previews of supported files, including XPS documents, are generated on your device.
+
+Optional sync
+If you connect a Joplin Server, the app sends your sign-in details to that server to authenticate. It stores a session credential on your device. Sync transfers library content, files, identifiers, and changes between your devices and the server, including in the background when enabled. The server can receive network information such as your IP address. Its operator controls access, logs, retention, and backups. Ask the operator about these practices before connecting.
+
+Sharing and publishing
+Members of a shared notebook can access its contents according to their permissions. Invitations use the recipient’s email address. Publishing a note makes it accessible to anyone with its public link. You can unpublish a note or change sharing permissions where you have access. People who already saved a copy may keep it.
+
+Device features
+The iOS app, share extension, and widgets use shared storage on your device for captures and widget previews. Widgets may show note content to anyone who can see your screen. Change or remove widgets to limit what appears. Camera access is used for scanning. You choose which photos, files, and clipped web content to import. You can change permissions in system settings.
+
+Locks and encryption
+If you enable an app lock, the operating system checks your identity. Lots of Notes receives the result, not your biometric data. Access locks restrict what the app displays. They do not encrypt exported files or backups. Joplin end-to-end encryption is a separate sync setting. Without it, the server operator may be able to read synced content.
+
+External services
+Opening a web link or playing an embedded video can send your IP address and request details to the site or media provider. A browser clipper sends the content you select to the paired Mac app. Apple or your operating system may process diagnostics and backups according to your settings. GitHub hosts the public version of this page and receives web requests when you visit it. Reading the built-in policy does not load the website.
+
+Retention and deletion
+Local data stays on your device until you delete it or remove the library. To remove a note, move it to Trash and empty Trash. Sync the deletion to update other connected devices. History, cached files, and server backups can outlast a deleted note. Signing out stops sync and keeps local notes. On iOS, Remove notes and sign out removes the local library while leaving the server copy in place.
+
+Backups and exports
+Exports and automatic Mac backups are separate copies in the location you choose. If that folder syncs to a cloud service, the service may receive those files. Delete unneeded backups and exports separately. To request deletion of server data or your account, contact your Joplin Server administrator.
+
+Questions and updates
+We will publish changes here with a new effective date. For privacy questions, use the LotsOfNotes GitHub issue tracker. Issues are public. Do not include note contents, account details, server addresses, or other private information.
