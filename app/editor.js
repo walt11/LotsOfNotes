@@ -10,6 +10,8 @@
   const attachmentStyles = new Set(['row','compact','full','preview']);
   function copyAttachmentMode(source, target, reference) {
     if (!/^:\/[0-9a-f]{32}$/i.test(reference)) return;
+    if ((target.localName === 'img' || target.dataset.lonImage) && window.LotsAttachments?.framing(source.dataset.lonFraming))
+      target.dataset.lonFraming = source.dataset.lonFraming;
     const style = source.dataset?.lonAttachmentStyle;
     if (attachmentStyles.has(style)) target.dataset.lonAttachmentStyle = style;
     const mode = source.dataset?.lonAttachmentMode;
@@ -769,6 +771,24 @@
         selection.removeAllRanges();
         selection.addRange(range);
         remember();
+        updateBody();
+        attachments.refresh();
+        reflect();
+      },
+      nativePhoto: callbacks.editPhoto,
+      async editPhoto(chip, id, choose) {
+        const generation = rev, original = body;
+        const active = () => generation === rev && editable && !guarded && !isComposing &&
+            visual.contains(chip) && chip.dataset.lonImage?.toLowerCase() === ':/' + id;
+        if (!active()) return;
+        const before = chip.dataset.lonFraming || '';
+        const value = await choose();
+        if (value == null || value === before || !active()) return;
+        if (body !== original || (value !== '' && !window.LotsAttachments.framing(value)))
+          throw Error('Photo changed. Please reopen it.');
+        markBody();
+        if (value) chip.dataset.lonFraming = value;
+        else delete chip.dataset.lonFraming;
         updateBody();
         attachments.refresh();
         reflect();

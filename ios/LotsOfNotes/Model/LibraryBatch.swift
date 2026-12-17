@@ -316,7 +316,7 @@ private enum MergeHTML {
         if let id = src["id"], !id.isEmpty { keep["id"] = anchorPrefix + id }
         if let anchor = src["data-lon-anchor"] { keep["data-lon-anchor"] = anchorPrefix + anchor }
         for key in [
-          "data-lon-formula", "data-lon-display", "data-lon-attachment-mode", "data-lon-attachment-style", "data-is-checklist",
+          "data-lon-formula", "data-lon-display", "data-lon-attachment-mode", "data-lon-framing", "data-lon-attachment-style", "data-is-checklist",
           "data-joplin-language", "title",
         ] {
           if let value = src[key] { keep[key] = value }

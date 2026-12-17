@@ -1,0 +1,483 @@
+// Use an explicitly selected disposable emulator. Never clear an app's data.
+import { execFileSync } from 'node:child_process';
+import { strict as assert } from 'node:assert';
+import { setTimeout as wait } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
+const serial = process.env.ANDROID_SERIAL;
+assert.match(serial || '', /^emulator-\d+$/);
+const adb = (...args) => execFileSync('adb', ['-s', serial, ...args], { encoding: 'utf8' }).trim();
+assert.equal(adb('shell', 'getprop', 'ro.kernel.qemu'), '1');
+assert.match(adb('emu', 'avd', 'name'), /^LotsNotesAPI35\b/);
+const pkg = 'net.lotsofnotes.android';
+const apk = fileURLToPath(new URL('../../.build/android/LotsOfNotes-test.apk', import.meta.url));
+const xps = execFileSync('python3', [
+    fileURLToPath(new URL('../../tests/xps_fixture.py', import.meta.url)),
+]).toString('base64');
+adb('install', '--no-incremental', '-r', apk);
+let socket,
+    seq = 0,
+    port,
+    offset;
+async function start() {
+    adb('shell', 'am', 'start', '-S', '-n', pkg + '/.MainActivity');
+    await wait(2000);
+    const pid = adb('shell', 'pidof', pkg);
+    assert.match(pid, /^\d+$/);
+    port = adb('forward', 'tcp:0', 'localabstract:webview_devtools_remote_' + pid);
+    // A cold emulator can publish the process before WebView opens its debugging socket.
+    let page;
+    const expected = 'https://appassets.androidplatform.net/index.html';
+    for (let i = 0; i < 60 && !page; i++) {
+        try {
+            const pages = await (
+                await fetch('http://127.0.0.1:' + port + '/json', { signal: AbortSignal.timeout(1000) })
+            ).json();
+            page = pages.find((p) => p.url === expected);
+        } catch (error) {
+            if (i === 59) throw error;
+        }
+        if (!page) await wait(200);
+    }
+    assert.equal(page?.url, expected);
+    offset = JSON.parse(page.description);
+    socket = new WebSocket(page.webSocketDebuggerUrl);
+    await new Promise((resolve, reject) => {
+        socket.onopen = resolve;
+        socket.onerror = reject;
+    });
+    await until('window.mobile && !!lib.db && !!document.querySelector(".tree")');
+    assert.equal(await js('prefs.connected||!!prefs.base'), false, 'Use a disposable, offline emulator.');
+}
+function stop() {
+    socket?.close();
+    if (port) adb('forward', '--remove', 'tcp:' + port);
+    port = null;
+}
+async function js(expression) {
+    return new Promise((resolve, reject) => {
+        const id = ++seq;
+        const timer = setTimeout(() => reject(Error('WebView timeout')), 14000);
+        socket.onmessage = (e) => {
+            const m = JSON.parse(e.data);
+            if (id !== m.id) return;
+            clearTimeout(timer);
+            if (m.result?.exceptionDetails) reject(Error(m.result.exceptionDetails.exception.description));
+            else if (m.error) reject(Error(m.error.message));
+            else resolve(m.result.result.value);
+        };
+        socket.send(
+            JSON.stringify({
+                id,
+                method: 'Runtime.evaluate',
+                params: { expression, returnByValue: true, userGesture: true, awaitPromise: true },
+            }),
+        );
+    });
+}
+async function until(expression) {
+    for (let i = 0; i < 70; i++) {
+        if (await js(expression)) return;
+        await wait(150);
+    }
+    throw Error('Did not reach ' + expression);
+}
+const run = (body) => js('(async()=>{' + body + '})()');
+try {
+    await start();
+    await run(`
+        const original=server, previous={connected:!!prefs.connected,upload:!!prefs.upload,cursor:prefs.cursor||'',unreadable:prefs.unreadable||[],lastDownloadCheck:prefs.lastDownloadCheck||0,lastSync:prefs.lastSync||0};
+        const book=make(2,'Progressive '+uid().slice(0,5));
+        const note=make(1,'Open while syncing',{parent_id:book.id,markup_language:'2'},'<p>Initial</p>');
+        const extra=make(1,'Later',{parent_id:book.id,markup_language:'2'},'<p>Later</p>');
+        const first=[book,note],second=[extra,edit(note,{body:'<p>Remote edit</p>'})];
+        let page,release,show;
+        const waiting=new Promise(r=>release=r),seen=new Promise(r=>show=r);
+        let pass;
+        try{
+            server=async(op,data)=>{
+                if(op==='info')return {status:200,body:JSON.stringify({version:3,e2ee:{value:false}})};
+                if(op==='delta'){
+                    if(data.cursor==='first'){show();await waiting;page=second}else page=first;
+                    return {status:200,body:JSON.stringify({items:page.map(r=>({item_name:r.id+'.md',type:2})),cursor:page===first?'first':'second',has_more:page===first})};
+                }
+                if(op==='read')return {status:200,body:encode(page.find(r=>r.id===data.id))};
+                throw Error('Unexpected sync call '+op);
+            };
+            Object.assign(prefs,{connected:true,upload:false,cursor:'',unreadable:[],lastDownloadCheck:0,lastSync:0});
+            pass=sync();
+            await Promise.race([seen,pass.then(()=>{throw Error('Missing second page')})]);
+            if(!library.textContent.includes(book.title)||!autoRunning||busy)throw Error('Progressive refresh blocked');
+            if(!initialSync.offsetHeight || !initialSync.textContent.includes('Loading batch 2') || !initialSync.textContent.includes('on device'))throw Error('Missing initial counts');
+            await initialSync.onclick();
+            if(!sheet.querySelector('.syncPhase')?.textContent.includes('batch 2'))throw Error('Missing sync details');
+            close();
+            lib.org['pin.'+note.id]='1';
+            await go(book.id);
+            const entry=library.querySelector('.entry');
+            if(!entry?.querySelector('svg.notePin') || !entry.ariaLabel.startsWith('Pinned, ') || entry.textContent.includes('◆'))throw Error('Missing pin');
+            const wasQuick=prefs.showQuick;
+            prefs.showQuick=true;
+            lib.org['star.'+note.id]='1';
+            refresh();
+            function checkQuickPin(expected){
+                const quickTree=el('section');tree(el('header'),quickTree);
+                const shortcut=[...quickTree.querySelectorAll('.label')].find(b=>b.textContent===note.title);
+                for(const row of [shortcut,library.querySelector('.entry strong')]){
+                    if(!row || row.textContent!==note.title || row.querySelectorAll('svg,img').length!==expected || row.querySelectorAll('svg.notePin').length!==expected)throw Error('Incorrect Quick Access pin');
+                }
+            }
+            checkQuickPin(1);
+            delete lib.org['pin.'+note.id];refresh();checkQuickPin(0);
+            delete lib.org['star.'+note.id];prefs.showQuick=wasQuick;
+            if(!library.textContent.includes(note.title)||!$('.syncStatus')?.textContent.includes('Syncing'))throw Error('First page unavailable');
+            await openNote(lib.get(note.id));
+            const editor=$('.lon-rich');editor.focus();editor.innerHTML='<p>Local text typed during sync</p>';editor.dispatchEvent(new InputEvent('input',{bubbles:true}));
+            await flush();
+            release();await pass;
+            if(!initialSync.hidden)throw Error('Sync panel remained after failure');
+            if(current.note!==note.id||$('.lon-rich')!==editor||!lib.get(note.id).body.includes('Local text typed')||!prefs.unreadable.includes(note.id))throw Error('Open edit was lost');
+            if(!lib.get(extra.id)||prefs.cursor!=='second')throw Error('Second page missing');
+        }finally{
+            release();await pass;clearTimeout(idleTimer);needsSync=false;
+            await lib.configure({...previous,error:'',issues:[]});server=original;
+            await back();await back();
+        }
+    `);
+    console.log(
+        'PASS initial sync progress, details, pinned note, navigation and typing during a simulated second page',
+    );
+    await run(`
+        const original=server,oldRows=lib.rows,oldDB=lib.db,previous={...prefs};
+        const remote=new Map(),click=label=>sheet.querySelector('[aria-label="'+label+'"]').onclick();
+        let saved;
+        try{
+            lib.rows=new Map();lib.index();
+            lib.db={commit:batch=>{for(const [id,raw] of JSON.parse(batch))if(id==='settings')saved=JSON.parse(raw);return true}};
+            Object.assign(prefs,{base:'https://example.invalid',email:'test@example.invalid',upload:false,connected:true,cursor:'',unreadable:[],lastSync:1,error:'',offline:[]});
+            server=async(op,{id,body}={})=>{
+                if(op==='info')return {status:200,body:JSON.stringify({version:3,e2ee:{value:false}})};
+                if(op==='delta')return {status:200,body:JSON.stringify({items:[],cursor:'1'})};
+                if(op==='read')return remote.has(id)?{status:200,body:remote.get(id)}:{status:404};
+                if(op==='write'){remote.set(id,body);return {status:200}}
+                throw Error('Unexpected call '+op);
+            };
+            const note=await lib.note((await lib.notebook('Queued')).id,'Offline','sample');
+            await sync();
+            if(syncLabel()!=='Download only · 2 waiting'||remote.size)throw Error('Misleading sync label '+syncLabel());
+            if(!sheet.querySelector('.syncSummary'))throw Error('Manual sync hid pending changes');
+            close();connection();await click('Enable uploads and sync');await click('Cancel');
+            if(prefs.upload||remote.size)throw Error('Cancellation failed');
+            recovery();await click('Enable uploads and sync');await click('Enable uploads');
+            if(!saved.upload||syncLabel()!=='Synced'||remote.get(note.id)!==encode(lib.get(note.id)))throw Error('Enable failed '+syncLabel());
+            await lib.change(note.id,'Later','auto',2);
+            connection();clearTimeout(idleTimer);await automatic(false);
+            if(!needsSync||!lib.get(note.id).dirty)throw Error('Missing deferred edit');
+            close();
+            for(let i=0;i<60 && (autoRunning||lib.get(note.id).dirty);i++)await new Promise(r=>setTimeout(r,100));
+            if(syncLabel()!=='Synced'||decode(remote.get(note.id),note.id).body!=='auto')throw Error('Deferred upload did not resume');
+            remote.set(note.id,remote.get(note.id).replaceAll(String.fromCharCode(10),String.fromCharCode(13,10)));
+            await lib.change(note.id,'Later','normalized',2);
+            await sync();
+            if(syncLabel()!=='Synced'||decode(remote.get(note.id),note.id).body!=='normalized')throw Error('Equivalent server data caused conflict');
+            remote.set(note.id,encode({...lib.get(note.id),body:'remote version'}));
+            await lib.change(note.id,'Mine','local version',2);
+            await sync();
+            const copy=lib.all(1).find(row=>row.conflict===note.id);
+            if(!copy||copy.body!=='local version')throw Error('Genuine conflict lost');
+            if(!library.querySelector('.conflictShortcut'))throw Error('Missing conflict shortcut');
+            const shortcut=library.querySelector('.conflictShortcut');
+            if(getComputedStyle(shortcut).display!=='flex'||shortcut.offsetHeight<44||shortcut!==library.firstElementChild)throw Error('Conflict shortcut layout');
+            await shortcut.onclick();
+            if(getComputedStyle(sheet.querySelector('.version strong')).display!=='block'||sheet.scrollWidth>sheet.clientWidth+1)throw Error('Conflict comparison layout');
+            const [localCard,serverCard]=sheet.querySelectorAll('.version');
+            if(!localCard.textContent.includes('local version')||!localCard.querySelector('[aria-label="Keep local"]')||!serverCard.textContent.includes('remote version')||!serverCard.querySelector('[aria-label="Keep server"]'))throw Error('Conflict choices separated from note text');
+            await click('Keep local');
+            if(syncLabel()!=='Synced'||decode(remote.get(note.id),note.id).body!=='local version'||lib.get(note.id).history[0].body!=='remote version'||!lib.trash(lib.get(copy.id)))throw Error('Conflict recovery failed '+syncLabel());
+            for(const choice of ['Keep server','Attempt to merge','Delete both']){
+                const n=await lib.note(note.f.parent_id,choice+' example','<p>A</p><p>B</p>',2);
+                await sync();
+                remote.set(n.id,encode({...lib.get(n.id),body:'<p>A</p><p>remote</p>'}));
+                await lib.change(n.id,n.title,'<p>local</p><p>B</p>',2);
+                await sync();recovery();await click(n.title);
+                for(const action of ['Keep local','Keep server','Attempt to merge','Delete both']){
+                    if(!sheet.querySelector('[aria-label="'+action+'"]'))throw Error('Missing '+action);
+                }
+                if(sheet.querySelectorAll('.version mark').length!==2)throw Error('Missing changed line');
+                await click(choice);
+                if(choice==='Attempt to merge'){
+                    if(!sheet.querySelector('.mergePreview')?.textContent.includes('remote'))throw Error('Missing preview');
+                    await click('Save merge');
+                }
+                if(choice==='Delete both'){
+                    await click('Cancel');
+                    if(!lib.syncQueue().conflicts||lib.trash(lib.get(n.id)))throw Error('Cancel lost a version');
+                    recovery();await click(n.title);await click(choice);await click('Move both to Trash');
+                }
+                const result=decode(remote.get(n.id),n.id);
+                if(!!+result.f.deleted_time!==(choice==='Delete both')||!result.body.includes('remote')||result.body.includes('local')!==(choice==='Attempt to merge')||lib.syncQueue().conflicts)throw Error('Choice failed '+choice+' '+sheet.textContent);
+            }
+            remote.set(note.id,encode({...lib.get(note.id),body:'another device'}));
+            await lib.change(note.id,'Keep me','second edit',2);
+            await sync();
+            recovery();await click('Keep me');await click('Keep both');await sync();
+            const kept=lib.all(1).find(r=>r.title==='Keep me (recovered)');
+            if(!kept?.base)throw Error('Keep both did not sync');
+            const originalNote=lib.get(note.id);
+            remote.set(note.id,encode(edit(originalNote)));
+            await moveToTrash([originalNote]);await sync();await sync();
+            if(lib.syncQueue().conflicts||!+decode(remote.get(note.id),note.id).f.deleted_time||decode(remote.get(kept.id),kept.id).body!=='second edit')throw Error('Conflict after Keep both');
+            remote.set(kept.id,encode(edit(kept,{body:'concurrent edit'})));
+            await moveToTrash([kept]);await sync();
+            recovery();await click(kept.title);await click('Delete both');await click('Move both to Trash');
+            const trashed=decode(remote.get(kept.id),kept.id);
+            if(syncLabel()!=='Synced'||!+trashed.f.deleted_time||trashed.body!=='concurrent edit')throw Error('Deletion review failed');
+            const settingsRow=lib.organization('pin.a',1);
+            await lib.save(settingsRow);await sync();
+            const stale=lib.get(settingsRow.id);
+            await lib.save(lib.organization('star.b',1));
+            remote.set(stale.id,encode(edit(stale)));
+            const message='Concurrent changes to '+stale.title;
+            await lib.configure({error:message,issues:[{id:stale.id,message,time:Date.now()}]});
+            recovery();
+            if(sheet.textContent.includes('Protected item')||sheet.querySelectorAll('.organizationIssue').length!==2)throw Error('Missing organization buttons');
+            await click('Organization settings');await click('Back to recovery');
+            await click('Review organization settings');await click('Repair and sync');
+            if(syncLabel()!=='Synced'||lib.org['star.b']!=='1'||lib.org['pin.a']!=='1'||prefs.issues.length||sheet.querySelector('.organizationIssue'))throw Error('Settings repair failed '+syncLabel());
+            if(recoveredTitle('Example (recovered) (recovered)')!=='Example (recovered)'||noteLabel({...note,id:'b',title:'⭐ Example'})!=='Example')throw Error('Repeated recovery or star label');
+            close();connection();await click('Switch to download only');await click('Pause uploads');
+            if(saved.upload||!syncLabel().startsWith('Download only'))throw Error('Pause failed');
+        }finally{
+            clearTimeout(idleTimer);needsSync=false;close();server=original;lib.rows=oldRows;lib.db=oldDB;
+            for(const key of Object.keys(prefs))delete prefs[key];
+            Object.assign(prefs,previous);lib.index();refresh();
+        }
+    `);
+    console.log(
+        'PASS download-only status, cancel, enable queued uploads without login, resume, conflict and organization repair, pause',
+    );
+    const id = await run(`
+        const root=await lib.notebook('Device test '+uid().slice(0,6));
+        const sub=await lib.notebook('Trips',root.id);
+        const leaf=await lib.notebook('Plans',sub.id);
+        await lib.configure({opened:[root.id,sub.id]});render();
+        document.querySelector('[aria-label="Collapse '+root.title+'"]').click();
+        await new Promise(resolve=>setTimeout(resolve,100));
+        if(prefs.opened.includes(sub.id))throw Error('Nested disclosure retained');
+        for(const skin of ['studio','journal','terminal','blueprint','editorial','classic']){
+            await lib.configure({skin});appearance();
+            if(writer.dataset.skin!==skin)throw Error('Writer theme');
+        }
+        for(const tree of ['color','native','premium','minimal','explorer','classic']){
+            await lib.configure({tree});appearance();render();
+            if(document.documentElement.dataset.tree!==tree)throw Error('Tree style');
+        }
+        await go(sub.id);await create('','Golden path','<h2>Trail</h2><ul class="joplin-checklist"><li><input type="checkbox">Pack</li></ul>');
+        $('.lon-rich input').click();await flush();
+        const r=lib.get(current.note);
+        if(!r.body.includes('checked'))throw Error('Checklist lost its state');
+        await lib.tag(r.id,'trips');await setOrg('star.'+r.id,1);
+        await back();current.query='is:starred #trips';render();
+        if(!results().some(row=>row.id===r.id))throw Error('Search failed');
+        return r.id;
+    `);
+    console.log('PASS tree folding, six themes, six tree styles, checklist, tag, save and search');
+    stop();
+    await start();
+    assert.ok(await js("lib.get('" + id + "').body.includes('checked')"));
+    console.log('PASS durable note after process restart');
+    await run(`
+        await openNote(lib.get('${id}'));
+        const canvas=el('canvas');canvas.width=300;canvas.height=200;
+        const photo=await native('drawing',{png:canvas.toDataURL().split(',')[1]});
+        await attach([photo]);await flush();
+        async function action(label) {
+            for(let i=0;i<100;i++) {
+                const card=$('.lon-rich .lon-file');
+                if(card?.querySelector('img')){
+                    card.querySelector('img').click();
+                    card.querySelector('.lon-file-more').click();
+                    card.querySelector('[aria-label="'+label+'"]').click();
+                    return;
+                }
+                await new Promise(resolve=>setTimeout(resolve,30));
+            }
+            throw Error('Missing photo');
+        }
+        await action('Crop & Rotate…');
+        for(let i=0;i<100&&!$('dialog.lon-crop');i++)await new Promise(resolve=>setTimeout(resolve,30));
+        $('dialog.lon-crop [aria-label="Rotate right"]').click();
+        $('dialog.lon-crop [aria-label="Save"]').click();
+        await new Promise(resolve=>setTimeout(resolve,250));await flush();
+        const edited=lib.get(current.note);
+        if(!edited.body.includes('1,0,0,1000000,1000000')||!edited.body.includes(photo.id))throw Error('Missing rotation');
+        if(!(await renderedNoteHTML(edited)).includes('data:image/png'))throw Error('Missing export');
+        await action('Revert to original');
+        await new Promise(resolve=>setTimeout(resolve,250));await flush();
+        if(lib.get(current.note).body.includes('data-lon-framing'))throw Error('Revert failed');
+        await back();
+    `);
+    console.log('PASS non-destructive photo editing, HTML rendering and revert');
+    await run(`
+        const r=lib.get('${id}');
+        await lib.configure({widgets:[r.id]});await snapshots();
+        const device=native;
+        try{
+            let fake={[r.id+'/'+(+r.f.updated_time-10)+'/0']:false};
+            native=(action,data)=>action==='tasks'?Promise.resolve(fake):device(action,data);
+            await applyTasks();
+            if(lib.get(r.id)!==r)throw Error('Stale widget overwrote note');
+            fake={[r.id+'/'+r.f.updated_time+'/0']:false};
+            await applyTasks();
+            if(!lib.get(r.id).body.includes('checkbox')||lib.get(r.id).body.includes('checked'))throw Error('Widget did not toggle task');
+        }finally{native=device}
+        await lib.configure({widgets:[]});await snapshots();
+    `);
+    console.log('PASS widget snapshot, simulated current and stale task updates');
+    await run(`
+        const canvas=el('canvas');canvas.width=600;canvas.height=800;const ctx=canvas.getContext('2d');ctx.fillStyle='#222';ctx.fillRect(0,0,600,800);ctx.fillStyle='#fff';ctx.fillRect(50,50,500,700);ctx.fillStyle='blue';ctx.font='80px sans-serif';ctx.fillText('Test',140,300);const {id}=await native('drawing',{png:canvas.toDataURL().split(',')[1],scan:true});
+const corners=scanBounds(canvas);
+const pdf=await native('scanPdf',{pages:[{id,corners},{id,corners,gray:true,turns:1}]});
+const info=await native('preview',{kind:'pdf',id:pdf.id,page:1,side:500});
+if(info.pageCount!==2||corners[0]===0)throw Error('Scan failed');
+        await native('discardScan',{ids:[id]});
+        await sharedIntent('Test <b>capture</b>',[pdf]);
+        close();
+    `);
+    stop();
+    await start();
+    await run(`
+        const item=prefs.inboxQueue.at(-1);
+        await saveCapture(item);
+        const note=lib.get(current.note);
+        if(!note.body.includes('&lt;b&gt;')||!note.body.includes(item.files[0].id)||prefs.inboxQueue.includes(item))throw Error('Capture recovery failed');
+        await back();await moveToTrash([lib.get(note.id)]);
+        if(!lib.trash(lib.get(note.id)))throw Error('Trash failed');
+        $('#toast button').click();
+    `);
+    await until("$('#toast').hidden&&!lib.all(1).some(n=>n.body.includes('&lt;b&gt;capture')&&lib.trash(n))");
+    console.log('PASS local multipage PDF, crop, capture recovery after restart, Trash undo');
+    await run(`
+        const fence=String.fromCharCode(96).repeat(3);
+        const body=[fence,'- [ ] code',fence,'- [ ] real'].join('\\n');
+        if(!toggleBody({body,f:{}},new Map([[0,true]])).endsWith('- [x] real'))throw Error('Code block task changed');
+        const n=lib.get('${id}');await lib.configure({widgetDefault:n.id,widgets:[n.id]});widgetSettings();
+        if(!sheet.textContent.includes('Default note · Golden path'))throw Error('Widget selection');
+        close();await lib.configure({widgets:[],widgetDefault:''});await snapshots();
+    `);
+    console.log('PASS widget default note and fenced code exclusion');
+    await run(`
+        const row=await lib.note(lib.get('${id}').f.parent_id,'Markdown test','Alpha beta beta',1);
+        await openNote(row);await markdownSource(row);
+        const input=$('.sourceDraft');
+        input.value='Alpha beta beta revised';input.oninput();close();
+        await lib.commitDraft(row,lib.draft(row),false);render();
+        await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+        findInNote();
+        const find=$('#noteFind input');find.value='beta';find.oninput();
+        if($('#noteFind span').textContent!=='1 / 2')throw Error('Editor find');
+        find.value='none';find.oninput();
+        if($('#noteFind span').textContent!=='No match')throw Error('No match');
+        find.value='revised';find.oninput();
+        if($('#noteFind span').textContent!=='1 / 1')throw Error('Stale find result');
+        endFind();await back();
+        if(!(await fileSchedule()).bytes)throw Error('Storage stats failed');
+        const key='search.'+uid(),value={name:'Local search '+uid(),scope:'book:'+row.f.parent_id,query:'beta',spaceId:prefs.space};
+        await saveSearch(key,value);
+        if(savedScope(JSON.parse(lib.org[key]).scope)!==row.f.parent_id)throw Error('Saved book search');
+        let duplicate=false;try{await saveSearch('search.'+uid(),value)}catch{duplicate=true}
+        if(!duplicate)throw Error('Duplicate search');
+        await setOrg(key,null);
+    `);
+    console.log('PASS Markdown source editing, scoped Find, storage and saved searches');
+    await run(`
+        const note=lib.get('${id}'),book=lib.get(note.f.parent_id);
+        const other=await lib.note(book.id,'Hike','**Supplies**',1);
+        await mergeSelected([note,other],'Combined');
+        const merged=lib.get(current.note);
+        if(!merged.body.includes('Pack')||!merged.body.includes('Supplies')||!lib.tags(merged.id).some(t=>t.title==='trips'))throw Error('Merge lost content');
+        await back();
+        await setOrg('muted.'+book.id,'1');
+        if(shown(book))throw Error('Sidebar hidden item');
+        await setOrg('muted.'+book.id,null);
+        if(!shown(book))throw Error('Sidebar visible item');
+        const branches=[book,lib.get(book.f.parent_id)];
+        await setOrg('tree.'+book.id,branches.map(r=>r.id).reverse().join(','));
+        if(ordered(branches,'tree.'+book.id)[0]!==branches[1])throw Error('Sidebar ordering');
+        await setOrg('tree.'+book.id,null);
+    `);
+    console.log('PASS mixed-format note merge, tags and sidebar organization');
+    await run(`
+        const handle=await native('temporary'),id=uid(),chunk='${xps}',size=atob(chunk).length;
+        await native('append',{handle,chunk});await native('commit',{id,handle,size});
+        await create('','Map');await attach([{id,size,title:'Map.xps',mime:'application/oxps'}]);
+    `);
+    await until("$('.lon-file-count')?.textContent.includes('1 / 2')");
+    await js('document.activeElement.blur()');
+    await wait(900);
+    const [x, y] = await js(
+        `(()=>{const r=$('[title="Next XPS page"]').getBoundingClientRect();return [Math.round((r.x+r.width/2)*devicePixelRatio+screenX),Math.round((r.y+r.height/2)*devicePixelRatio+screenY)]})()`,
+    );
+    const viewport = await js('innerHeight');
+    offset = JSON.parse((await (await fetch('http://127.0.0.1:' + port + '/json')).json())[0].description);
+    console.log('Tap', x, y, offset.screenY);
+    adb('shell', 'input', 'tap', String(x + offset.screenX), String(y + offset.screenY));
+    await until("$('.lon-file-count')?.textContent.includes('2 / 2')");
+    await wait(800);
+    assert.equal(await js('innerHeight'), viewport);
+    console.log('PASS local XPS render, page 2 and keyboard suppression');
+    await run(`
+        await flush();const n=lib.get(current.note),h=await pack([n]);
+        const id=uid();await native('commit',{handle:h,id,size:await native('length',{handle:h})});
+        const restored=await restorePackage(id),copy=lib.all(1).find(r=>lib.ancestors(r).includes(restored));
+        if(!copy||copy.id===n.id||links(n)[0]===links(copy)[0]||!await native('exists',{id:links(copy)[0]}))throw Error('ZIP round trip failed');
+        const count=lib.rows.size;
+        let rejected=false;
+        try{await restorePackage(links(n)[0])}catch{rejected=true}
+        if(!rejected||lib.rows.size!==count)throw Error('Invalid archive accepted');
+        await back();current={scope:'home',query:''};stack=[];render();
+    `);
+    console.log('PASS portable restore, fresh IDs and rejection of non-backup ZIP');
+    const checkpoint = await run(`
+        await link('lotsofnotes://action/new-note?title=Travel&text=%3Cb%3Etest');
+        if(!sheet.open||sheet.querySelector('input').value!=='Travel'||sheet.querySelector('textarea').value!=='<b>test')throw Error('Capture route');
+        close();
+        settings();
+        if(!sheet.querySelector('.sampleTree')||!sheet.querySelector('.sampleWriting'))throw Error('Preferences previews');
+        close();
+        await link('lotsofnotes://capture/quick-access');
+        if(current.scope!=='quick')throw Error('Quick Access route');
+        await back();
+        const note=await lib.note(lib.get('${id}').f.parent_id,'Chunk boundary','☕'.repeat(710000),1);
+        return [note.id,prefs.lastJob||0,prefs.client,lib.rows.size];
+    `);
+    stop();
+    adb('shell', 'input', 'keyevent', 'HOME');
+    await wait(1500);
+    adb('shell', 'am', 'kill', pkg);
+    await wait(1200);
+    adb('shell', 'cmd', 'jobscheduler', 'run', '-f', pkg, '5101');
+    await wait(6000);
+    await start();
+    await run(`
+        const [id,last,client,count]=${JSON.stringify(checkpoint)};
+        if(prefs.lastJob<=last||prefs.client!==client||lib.rows.size!==count||lib.get(id)?.body!=='☕'.repeat(710000))throw Error('Background job or multi-chunk restore failed');
+        await lib.save({id,remove:true});
+    `);
+    console.log(
+        'PASS capture routes, settings previews, scheduled background job and multi-chunk SQLite restart',
+    );
+    const originalSize = adb('shell', 'wm', 'size').match(/Override size: (\d+x\d+)/)?.[1] || 'reset';
+    await run(`await link('lotsofnotes://note/${id}');`);
+    try {
+        adb('shell', 'wm', 'size', '2400x1640');
+        await until("document.body.classList.contains('triple')&&!$('#column').hidden");
+        assert.equal(await js('current.note'), id);
+    } finally {
+        adb('shell', 'wm', 'size', originalSize);
+    }
+    await until("!document.body.classList.contains('triple')");
+    assert.equal(await js('current.note'), id);
+    console.log('PASS phone to tablet resize preserves the open note and three-column navigation');
+} finally {
+    stop();
+}

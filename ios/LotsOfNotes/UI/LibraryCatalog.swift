@@ -612,6 +612,10 @@ enum MobileNoteText {
             text = replace(markdownPrefix, replace(links, text, with: "$1"), with: "")
             for mark in ["**", "__", "`", "~~"] { text = text.replacingOccurrences(of: mark, with: "") }
         }
+        return decodeEntities(text).split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    }
+
+    private static func decodeEntities(_ text: String) -> String {
         let raw = text as NSString
         let decoded = NSMutableString(string: text)
         for match in entities.matches(in: text, range: NSRange(location: 0, length: raw.length)).reversed() {
@@ -621,7 +625,75 @@ enum MobileNoteText {
                 decoded.replaceCharacters(in: match.range, with: replacement)
             }
         }
-        return (decoded as String).split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        return decoded as String
+    }
+
+    private static func widgetColor(_ value: String) -> Int? {
+        if value.hasPrefix("#") {
+            let digits = value.dropFirst()
+            if digits.count == 3 { return Int(digits.map { "\($0)\($0)" }.joined(), radix:16) }
+            if digits.count == 6 { return Int(digits,radix:16) }
+        }
+        if (value.hasPrefix("rgb(") || value.hasPrefix("rgba(")), value.hasSuffix(")") {
+            let parts = value.drop(while: { $0 != "(" }).dropFirst().dropLast().split(separator:",")
+                .map { $0.trimmingCharacters(in:.whitespaces) }
+            guard parts.count == 3 || (parts.count == 4 && Double(parts[3]) == 1) else { return nil }
+            let rgb = parts.prefix(3).compactMap { UInt8($0) }
+            if rgb.count == 3 { return rgb.reduce(0) { $0 * 256 + Int($1) } }
+        }
+        return ["red":0xff0000,"orange":0xffa500,"yellow":0xffff00,"green":0x008000,"blue":0x0000ff,
+                "purple":0x800080,"pink":0xffc0cb,"black":0,"white":0xffffff,"gray":0x808080][value]
+    }
+
+    private static func widgetStyle(_ tag: String, _ attrs: [String:String], parent: WidgetStyle,
+                                    intent: inout InlinePresentationIntent) -> WidgetStyle {
+        var style = parent
+        switch tag {
+        case "h1","h2","h3","h4","h5","h6":
+            style.heading = Int(tag.dropFirst())
+            intent.insert(.stronglyEmphasized)
+        case "summary","th","strong","b": intent.insert(.stronglyEmphasized)
+        case "em","i": intent.insert(.emphasized)
+        case "del","strike","s": intent.insert(.strikethrough)
+        case "p": style.paragraph = true
+        case "blockquote": style.quote = true
+        case "pre": style.codeBlock = true; intent.insert(.code)
+        case "code","kbd","tt": intent.insert(.code)
+        case "u","ins": style.underline = true
+        case "mark": style.highlight = 0xffdf84
+        case "font": style.ink = attrs["color"].flatMap(widgetColor) ?? style.ink
+        case "a" where attrs["href"] != nil || attrs["data-lon-href"] != nil:
+            style.link = true
+            style.underline = true
+        default: break
+        }
+        for property in (attrs["style"] ?? "").split(separator:";") {
+            let pair = property.split(separator:":",maxSplits:1).map { $0.trimmingCharacters(in:.whitespaces) }
+            guard pair.count == 2 else { continue }
+            let value = pair[1]
+            switch pair[0] {
+            case "color": style.ink = widgetColor(value) ?? style.ink
+            case "background","background-color": style.highlight = widgetColor(value) ?? style.highlight
+            case "font-weight":
+                if value == "bold" || (Int(value) ?? 0) >= 600 { intent.insert(.stronglyEmphasized) }
+            case "font-style" where value == "italic": intent.insert(.emphasized)
+            case "text-decoration","text-decoration-line":
+                if value.contains("underline") { style.underline = true }
+                if value.contains("line-through") { intent.insert(.strikethrough) }
+            case "text-align" where ["left","right","center","start","end"].contains(value): style.alignment = value
+            case "font-size":
+                let unit = String(value.suffix(2))
+                if let amount = Double(value.dropLast(2)), amount.isFinite, amount > 0,
+                   let factor = ["em":1.0,"px":1.0/16,"pt":1.0/12][unit] {
+                    style.scale = min(2,max(0.75,amount * factor))
+                }
+            case "font-family":
+                if ["monospace","menlo","courier","consolas"].contains(where:value.contains) { style.face = "mono" }
+                else if !value.contains("sans-serif") && ["serif","georgia","times"].contains(where:value.contains) { style.face = "serif" }
+            default: break
+            }
+        }
+        return style
     }
 
     // Use the editor's local Markdown parser, then project only visible text and
@@ -637,6 +709,13 @@ enum MobileNoteText {
     }
 
     @MainActor static func widgetPreview(_ note: LibraryNote, completed: inout [Int], tasks: inout [Int]) -> AttributedString {
+        var spans = [WidgetSpan]()
+        return widgetPreview(note, completed: &completed, tasks: &tasks, spans: &spans)
+    }
+
+    @MainActor static func widgetPreview(_ note: LibraryNote, completed: inout [Int], tasks: inout [Int],
+                                         spans: inout [WidgetSpan]) -> AttributedString {
+        spans = []
         completed = []
         tasks = []
         var line = 0
@@ -663,7 +742,7 @@ enum MobileNoteText {
         let source = html as NSString
         var output = AttributedString()
         var remaining = limit
-        var styles: [(String, InlinePresentationIntent)] = []
+        var styles: [(tag:String, intent:InlinePresentationIntent, style:WidgetStyle)] = []
         var ignored: [String] = []
         var lists: [(number: Int?, task: Bool, checked: String?)] = []
         var marker = "", separator = ""
@@ -680,9 +759,18 @@ enum MobileNoteText {
             }
             if marker == "☑ " { completed.append(line) }
             let piece = String((prefix + marker + text).prefix(remaining))
-            var part = AttributedString(piece)
-            let intent = styles.reduce(InlinePresentationIntent()) { $0.union($1.1) }
+            // Whitespace generated between elements must not inherit the next
+            // element's underline, highlight or other inline decoration.
+            let skip = min(piece.count,prefix.count)
+            var part = AttributedString(String(piece.dropFirst(skip)))
+            let intent = styles.last?.intent ?? []
+            var style = styles.last?.style ?? WidgetStyle()
+            if lists.count > 1 { style.indent = min(4, lists.count - 1) }
+            if style != WidgetStyle(), piece.count > skip {
+                spans.append(WidgetSpan(start:limit - remaining + skip, count:piece.count - skip, style:style))
+            }
             if !intent.isEmpty { part.inlinePresentationIntent = intent }
+            if skip > 0 { output.append(AttributedString(String(piece.prefix(skip)))) }
             output.append(part)
             remaining -= piece.count
             separator = ""
@@ -691,7 +779,17 @@ enum MobileNoteText {
         func emit(_ range: NSRange) {
             guard ignored.isEmpty, range.length > 0 else { return }
             let raw = source.substring(with: range)
-            let preserveLines = note.markupLanguage == 1 || styles.contains { $0.0 == "pre" }
+            if styles.last?.style.codeBlock == true {
+                let lines = decodeEntities(raw).split(omittingEmptySubsequences:false, whereSeparator: \.isNewline)
+                for (i, row) in lines.enumerated() {
+                    if i > 0 { separator = "\n" }
+                    if !row.isEmpty { append(String(row).replacingOccurrences(of:"\t",with:"    ")) }
+                    else if i > 0 && i < lines.count - 1 { append(" ") }
+                    if remaining == 0 { break }
+                }
+                return
+            }
+            let preserveLines = note.markupLanguage == 1
             for (i, line) in raw.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).enumerated() {
                 if i > 0 && preserveLines { separator = "\n" }
                 else if (i > 0 || line.first?.isWhitespace == true) && separator.isEmpty { separator = " " }
@@ -717,27 +815,32 @@ enum MobileNoteText {
                 continue
             }
             guard ignored.isEmpty else { continue }
+            if name == "br", !closing, separator == "\n", marker.isEmpty, !output.characters.isEmpty {
+                append(" ")
+            }
             if blocks.contains(name) || (headings.contains(name) && name != "th") { separator = "\n" }
             if closing {
-                if let i = styles.lastIndex(where: { $0.0 == name }) { styles.remove(at: i) }
+                if let i = styles.lastIndex(where: { $0.tag == name }) { styles.removeSubrange(i...) }
                 if name == "ul" || name == "ol" { _ = lists.popLast() }
                 if name == "li" { marker = "" }
-                if name == "td" || name == "th" { separator = "  " }
+                if name == "td" || name == "th" { separator = "  │  " }
                 continue
             }
             var attrs: [String:String] = [:]
-            if ["input","ul","ol","li"].contains(name) {
+            if raw.contains("=") || name == "input" {
                 for attr in NoteReferences.attributes.matches(in: raw, range: NSRange(location: 0, length: element.length)) {
                     let key = element.substring(with: attr.range(at: 1)).lowercased()
                     let value = (2...4).map { attr.range(at: $0) }.first { $0.location != NSNotFound }
                     attrs[key] = value.map { element.substring(with: $0).lowercased() } ?? ""
                 }
             }
+            if !["br","hr","input","img","meta","link","source","wbr","col","area","embed"].contains(name),
+               !raw.hasSuffix("/>") {
+                var intent = styles.last?.intent ?? []
+                let style = widgetStyle(name, attrs, parent:styles.last?.style ?? WidgetStyle(), intent:&intent)
+                styles.append((name,intent,style))
+            }
             switch name {
-            case "strong","b": styles.append((name, .stronglyEmphasized))
-            case "em","i","blockquote": styles.append((name, .emphasized))
-            case "del","s","strike": styles.append((name, .strikethrough))
-            case "pre","code": styles.append((name, .code))
             case "ul","ol":
                 lists.append((name == "ol" ? Int(attrs["start"] ?? "") ?? 1 : nil,
                               attrs["class"]?.contains("joplin-checklist") == true || attrs["data-is-checklist"] == "1", attrs["data-checked"]))
@@ -753,8 +856,9 @@ enum MobileNoteText {
                     marker = checked == "true" || attrs["data-list"] == "checked" || classes.contains("checked") ? "☑ " : "☐ "
                 }
             case "input" where attrs["type"] == "checkbox": marker = attrs["checked"] == nil ? "☐ " : "☑ "
+            case "hr" where marker.isEmpty: append("────────"); separator = "\n"
             case "img": hasImage = true
-            default: if headings.contains(name) { styles.append((name, .stronglyEmphasized)) }
+            default: break
             }
         }
         emit(NSRange(location: cursor, length: source.length - cursor))

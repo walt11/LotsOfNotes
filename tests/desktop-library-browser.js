@@ -59,7 +59,9 @@ async function runDesktopLibraryRegression(ui, assert) {
   await refresh();
   starred.add(ids(1)); pinned.add(ids(1));
   selectView('book','b4');
-  const row=$('[data-note-id=entry1]');
+  const row=$('.ln-row[data-note-id=entry1]');
+  assert(rows()[0]===row && row.querySelector('strong .ln-i-pinned') && !row.querySelector('.ln-i-starred') &&
+    !results.querySelector('.ln-list-group'),'pinned shortcut leads one continuous notebook list');
   assert(row.clientHeight===29&&row.querySelector('strong').clientWidth>=100&&row.querySelector('[aria-label="Read only"]'),'compact name before status');
   assert($('.ln-listfoot details').textContent.includes('Projects / Lake survey / Planning / Field guides / Inspection checklists'),'full notebook path');
   await act('sidebar');

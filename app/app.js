@@ -180,6 +180,7 @@
   const $ = selector => root.querySelector(selector);
   let prefsKey, prefs = {};
   const pinned = new Set(), starred = new Set();
+  const notePin = id => pinned.has(id) ? '<span class="ln-note-pin" role="img" aria-label="Pinned" title="Pinned">' + icon('pinned') + '</span>' : '';
   const flagUpdates = new Set();
   const stored = () => {
     try {
@@ -229,8 +230,10 @@
       button('filters', 'filter', 'Choose search location and filters') +
       '<div class="ln-title-spacer"></div>' + button('sync', 'sync', 'Set up synchronization') +
       '<button class="ln-sync-status" type="button" data-action="sync-status" aria-live="polite"></button>' +
-      '<button class="ln-compose" data-action="new-note" title="New note (⌘N)">' + icon('compose') + 'New Note</button>' +
-      button('compose-options','down','More ways to create a note') +
+      '<div class="ln-compose-group" role="group" aria-label="Create a note">' +
+      '<button type="button" class="ln-compose" data-action="new-note" title="New note (⌘N)">' + icon('compose') + 'New Note</button>' +
+      '<button type="button" data-action="compose-options" title="More ways to create a note" aria-label="More ways to create a note">' +
+      icon('down') + '</button></div>' +
       button('settings', 'settings', 'Settings (⌘,)') + '</header>' +
       '<aside class="ln-sidebar" aria-label="Library"><div class="ln-space">' +
       '<button class="ln-space-switch" data-action="spaces" aria-label="Switch space (⌘J)" title="Switch space (⌘J)">' +
@@ -703,7 +706,7 @@
         quickLinks.slice(0, 8)
             .map(
                 n => '<button class="ln-nav ln-subnav" data-quick-note="' + escape(n.id) + '" title="' + escape(pretty(n.title)) + '">' +
-                    icon('notes') + '<span class="clip">' + escape(pretty(n.title)) + '</span></button>')
+                    notePin(n.id) + '<span class="clip">' + escape(pretty(n.title)) + '</span></button>')
             .join('');
     const tagLinks = sidebarOrder(tags.filter(t=>sidebarValue('muted.'+tagIds.get(t))!=='1'),'labels.'+state.spaceId,t=>tagIds.get(t)).map(t => '<button class="ln-nav ln-subnav ' +
         (state.view === 'tag' && state.tag === t ? 'selected' : '') + '" data-tag="' + escape(t) + '">' +
@@ -962,7 +965,6 @@
     const created = searches.sort(prefs,state).field === 'created';
     const now = new Date();
     const searching = !!state.query;
-    const hasPinned = batch.length > 0 && pinned.has(batch[0].id);
     observeImages?.disconnect();
     const trash = visibleTrashBooks();
     const empty = $('.ln-empty-trash');
@@ -973,13 +975,10 @@
     results.innerHTML = subnotebooks +
         (emptyBook ? '<div class="ln-first-note"><button class="ln-button" data-action="new-note">Create first note</button><p>⌘N to start writing</p></div>' : '') +
         (trash.length ? '<h2 class="ln-list-group">Notebooks</h2>' +
-        trash.map(trashBookRow).join('') + (batch.length && !hasPinned ? '<h2 class="ln-list-group">Notes</h2>' : '') : '') +
+        trash.map(trashBookRow).join('') + (batch.length ? '<h2 class="ln-list-group">Notes</h2>' : '') : '') +
         (state.listOffset ? '<button class="ln-button" data-action="earlier-notes">Show earlier notes</button>' : '') +
         batch
-            .map((n, index) => {
-              let heading = '';
-              if (hasPinned && index === 0) heading = 'Pinned';
-              else if (state.view !== 'book' && index && pinned.has(batch[index - 1].id) && !pinned.has(n.id)) heading = 'Notes';
+            .map(n => {
               const {text, imageId, labels} = preview(n);
               const file = searching && labels.find(label=>query.words.some(w=>label.toLocaleLowerCase().normalize('NFD').replace(/\p{M}/gu,'').includes(w)));
               const summary = searching ? (file ? 'File · '+file : searches.excerpt(query.words,text,n.tags || [])) :
@@ -999,15 +998,12 @@
               }
               const thumbnail =
                   imageId ? '<img class="ln-thumb" data-resource-id="' + imageId + '" alt="" hidden>' : '';
-              return (heading ? '<h2 class="ln-list-group">' + heading + '</h2>' : '') +
-                  '<button class="ln-row ' + (n.id === state.selected ? 'selected' : '') +
+              return '<button class="ln-row ' + (n.id === state.selected ? 'selected' : '') +
                   '" draggable="' + (!n.readOnly && !n.trashed && !n.privacyLocked) + '" data-note-id="' + escape(n.id) + '" aria-pressed="' + (n.id === state.selected) + '">' +
-                  thumbnail + '<strong title="' + escape(label) + '">' + rowTitle(pretty(n.title),query.words) + '</strong>' +
+                  thumbnail + '<strong title="' + escape(label) + '">' + notePin(n.id) + rowTitle(pretty(n.title),query.words) + '</strong>' +
                   (path ? '<span class="ln-path" title="' + escape(path) + '">' + escape(path) + '</span>' : '') +
                   (summary ? '<div class="excerpt' + (searching ? ' match' : '') + '">' + highlightMatch(summary,query.words) + '</div>' : '') +
                   '<div class="ln-meta">' +
-                  (pinned.has(n.id) ? '<span role="img" aria-label="Pinned" title="Pinned">' + icon('pinned') + '</span>' : '') +
-                  (starred.has(n.id) ? '<span role="img" aria-label="Quick Access" title="Quick Access">' + icon('starred') + '</span>' : '') +
                   (status ? '<span role="img" aria-label="'+status+'" title="'+status+'">' + icon(n.conflict ? 'warning' : 'lock') + '</span>' : '') +
                   dateMarkup(created ? n.createdAt : n.updatedAt, created ? 'Created' : 'Updated', now) +
                   '</div></button>' + tasks;
@@ -1829,6 +1825,8 @@
   function backupAdvice(error) {
     // Translate to fixed text. Native error strings can include personal paths.
     const message = String(error?.message || '');
+    if (error?.code === 'BACKUP_MISSING') return 'Backup folder not found. Reconnect the drive or use Choose folder to set a new location.';
+    if (error?.code === 'BACKUP_ACCESS') return 'Cannot access the backup folder. Check permissions or use Choose folder to set a new location.';
     if (error?.code === 'ENOSPC') return 'Free space on the backup disk and retry.';
     if (['EACCES','EPERM','ENOENT','EROFS'].includes(error?.code) || /destination|folder/i.test(message))
       return 'Reconnect the drive and choose a writable folder again.';
@@ -1922,6 +1920,7 @@
     const scope = library ? 'Private and shared notebooks across all spaces' : escape(notebookPath(id))+' and nested notebooks';
     const close = modal(library ? 'Automatic backups' : 'Local backups','<p>'+scope+'. Copies are unencrypted. Choose a private local folder.</p>'+
       '<p>Last success · '+escape(status)+(existing.failed?' · Latest attempt failed':'')+'</p>'+
+      '<p role="alert" data-folder-error'+(existing.failed && existing.advice?'':' hidden')+'>'+escape(existing.advice||'')+'</p>'+
       '<p data-destination role="status" style="overflow-wrap:anywhere">'+escape(existing.folder||'No destination selected')+'</p>'+
       '<button type="button" class="ln-button" data-folder>Choose folder…</button>'+
       '<label>While open and unlocked<select name="hours">'+[[0,'Off'],[1,'Hourly'],[24,'Daily'],[168,'Weekly']].map(([v,t])=>'<option value="'+v+'" '+(v===(existing.hours ?? (library ? 24 : 0))?'selected':'')+'>'+t+'</option>').join('')+'</select></label>'+
@@ -1942,7 +1941,18 @@
           config.scheduledAt = Date.now();
         prefs.backups ||= {};
         prefs.backups[id]=config; stored(); showBackupStatus();
-        if (values.get('now')) { await runBackup(id,config); notify(library ? 'Library backup saved.' : 'Notebook backup saved.'); }
+        if (values.get('now')) {
+          try { await runBackup(id,config); }
+          catch (error) {
+            if (['BACKUP_MISSING','BACKUP_ACCESS'].includes(error.code)) {
+              const warning=form.querySelector('[data-folder-error]');
+              warning.textContent=config.advice;
+              warning.hidden=false;
+            }
+            throw error;
+          }
+          notify(library ? 'Library backup saved.' : 'Notebook backup saved.');
+        }
       });
     const form = root.querySelector('.ln-dialog');
     form.classList.add('ln-backup-settings');
@@ -1961,6 +1971,7 @@
         if (!dest || !form.isConnected) return;
         destination = dest.device === existing.device && dest.inode === existing.inode ? {...existing,...dest} : dest;
         form.querySelector('[data-destination]').textContent = dest.folder;
+        form.querySelector('[data-folder-error]').hidden=true;
       } catch (error) { report(error); }
       finally { picker.disabled = false; validate(); }
     };
@@ -2889,7 +2900,11 @@
       case 'library-backups': return backupSettings('library');
       case 'backup-now':
         if (!prefs.backups?.library?.folder) return backupSettings('library');
-        await runBackup('library',prefs.backups.library);
+        try { await runBackup('library',prefs.backups.library); }
+        catch (error) {
+          if (['BACKUP_MISSING','BACKUP_ACCESS'].includes(error.code)) return backupSettings('library');
+          throw error;
+        }
         notify('Library backup saved.');
         return;
       case 'backup': return backupSettings(state.book);

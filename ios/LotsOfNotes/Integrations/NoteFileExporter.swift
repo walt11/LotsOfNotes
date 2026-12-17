@@ -58,6 +58,7 @@ enum NoteFileExporter {
                                       injectionTime:.atDocumentStart,forMainFrameOnly:true,in:.defaultClient)
             config.userContentController.addUserScript(script)
         }
+        if html.contains("data-lon-framing") { try loadRenderer("attachments") }
         if format == .markdown { try loadRenderer("markdown") }
         else if markupLanguage == 1 { try loadRenderer("marked.min") }
         if html.contains("data-lon-formula") || html.contains("joplin-editable") || (markupLanguage == 1 && html.contains("$")) {
@@ -231,7 +232,10 @@ enum NoteFileExporter {
         else if(tag==='img' && /^data:image\/(png|jpeg|gif|webp);base64,[a-z0-9+/=\s]+$/i.test(raw))el.src=raw;
         else if(tag==='a' && /^#[\w.-]{1,130}$/.test(raw))el.setAttribute('href',raw);
         else if(tag==='a' && /^(https?:\/\/|mailto:)/i.test(raw)){try{el.href=new URL(raw).href}catch{}}
-        if(tag==='img')el.alt=node.alt||'Image';
+        if(tag==='img'){
+          el.alt=node.alt||'Image';
+          if(window.LotsAttachments?.framing(node.dataset.lonFraming))el.dataset.lonFraming=node.dataset.lonFraming;
+        }
       }
       if(tag==='hr'&&node.hasAttribute('data-page-break'))el.setAttribute('data-page-break','true');
       if(['rtl','ltr'].includes(node.dir))el.dir=node.dir;
@@ -245,7 +249,15 @@ enum NoteFileExporter {
     """#
     private static let fill = #"""
     for(const el of document.querySelectorAll('[data-export-id]'))if(el.dataset.exportId===key) {
-      if(el.localName==='img')el.src=dataURL;
+      if(el.localName==='img'){
+        el.src=dataURL;
+        const box=window.LotsAttachments?.framing(el.dataset.lonFraming);
+        if(box){
+          await el.decode();
+          el.src=window.LotsAttachments.framedCanvas(el,box).toDataURL();
+          delete el.dataset.lonFraming;
+        }
+      }
       else if(typeof originalURL==='string' && originalURL){el.href=originalURL;el.download=el.textContent.trim()||'Attachment'}
     }
     return true;

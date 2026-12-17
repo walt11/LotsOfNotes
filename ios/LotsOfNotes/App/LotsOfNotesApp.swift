@@ -427,7 +427,8 @@ enum WidgetTaskHandler {
             let eligible = store.eligibleWidgetNotes()
             func summary(_ note: LibraryNote, includeText: Bool) -> WidgetNote {
                 var completed: [Int] = [], tasks: [Int] = []
-                let preview = includeText ? MobileNoteText.widgetPreview(note, completed: &completed, tasks: &tasks) : nil
+                var spans: [WidgetSpan] = []
+                let preview = includeText ? MobileNoteText.widgetPreview(note, completed: &completed, tasks: &tasks, spans: &spans) : nil
                 let interactive = !tasks.isEmpty && !note.readOnly && store.data.settings.sourceDrafts?[note.id] == nil
                 let title = note.title.trimmingCharacters(in: .whitespacesAndNewlines)
                 return WidgetNote(id: note.id, title: String((title.isEmpty ? "Untitled" : title).prefix(160)),
@@ -435,7 +436,7 @@ enum WidgetTaskHandler {
                                   edited: includeText ? Date(timeIntervalSince1970: Double(note.updatedAt) / 1000) : nil,
                                   completedLines: completed.isEmpty ? nil : completed,
                                   taskLines: interactive ? tasks : nil,
-                                  revision: interactive ? revision(note) : nil)
+                                  revision: interactive ? revision(note) : nil, spans: spans.isEmpty ? nil : spans)
             }
             let scoped = eligible.filter { note in
                 note.matchesWidgetScope(widgetScope) { store.isProtected(notebookID:$0) }

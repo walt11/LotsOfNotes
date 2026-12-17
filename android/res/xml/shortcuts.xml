@@ -1,0 +1,14 @@
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut android:shortcutId="new" android:shortcutShortLabel="@string/action_new" android:icon="@drawable/logo">
+        <intent android:action="android.intent.action.VIEW" android:targetPackage="net.lotsofnotes.android" android:targetClass="net.lotsofnotes.android.MainActivity" android:data="lotsofnotes://capture/new"/>
+    </shortcut>
+    <shortcut android:shortcutId="checklist" android:shortcutShortLabel="@string/action_checklist" android:icon="@drawable/logo">
+        <intent android:action="android.intent.action.VIEW" android:targetPackage="net.lotsofnotes.android" android:targetClass="net.lotsofnotes.android.MainActivity" android:data="lotsofnotes://capture/checklist"/>
+    </shortcut>
+    <shortcut android:shortcutId="search" android:shortcutShortLabel="@string/action_search" android:icon="@drawable/logo">
+        <intent android:action="android.intent.action.VIEW" android:targetPackage="net.lotsofnotes.android" android:targetClass="net.lotsofnotes.android.MainActivity" android:data="lotsofnotes://capture/search"/>
+    </shortcut>
+    <shortcut android:shortcutId="scan" android:shortcutShortLabel="@string/action_scan" android:icon="@drawable/logo">
+        <intent android:action="android.intent.action.VIEW" android:targetPackage="net.lotsofnotes.android" android:targetClass="net.lotsofnotes.android.MainActivity" android:data="lotsofnotes://capture/scan"/>
+    </shortcut>
+</shortcuts>

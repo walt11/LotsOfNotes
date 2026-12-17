@@ -269,9 +269,17 @@ def exercise(app, profile):
         driver.wait("getSelection().toString() === 'matches'",
                     "Find in note did not select text in the writing surface")
         driver.click('[data-action="close-find"]')
+        driver.click('[data-action="pin"]')
+        driver.wait("document.querySelector('.ln-row strong .ln-i-pinned') && !document.querySelector('.ln-list-group')",
+                    "Pinned note should have a title pin and no separate section")
         driver.click('[data-action="star"]')
         driver.click('[data-action="quick"]')
         driver.wait(note_visible, "The starred note did not appear in Quick Access")
+        driver.wait("document.querySelector('.ln-row strong .ln-i-pinned') && !document.querySelector('.ln-row .ln-i-starred')",
+                    "Quick Access should preserve only the pin")
+        driver.click('.ln-row')
+        driver.click('[data-action="pin"]')
+        driver.wait("!document.querySelector('.ln-row .ln-i-pinned')", "Unpin left a pin on the note")
         driver.click('[data-action="shelf"]')
         driver.wait("document.querySelector('.ln-shelf .ln-book-grid [data-book-id]')?.getClientRects().length",
                     "The notebook gallery did not open")
@@ -331,6 +339,47 @@ def exercise(app, profile):
                     notebooks.filter(b => b.title === 'My Notebook').length === 1 &&
                     !!inbox && notes.some(n => n.title === {json.dumps(title)} && n.notebookId === inbox.id);
             }})()""", "All Notes should reuse one private Inbox")
+
+
+def check_compose_button(driver):
+    print(driver.js("""(() => {
+        const root = document.querySelector('#lots-app');
+        const group = root.querySelector('.ln-compose-group');
+        const create = group.querySelector('[data-action=new-note]');
+        const more = group.querySelector('[data-action=compose-options]');
+        const {skin, appearance, theme, night} = root.dataset;
+        const original = {skin, appearance, theme, night};
+        try {
+            for (const skin of ['classic','studio','editorial','terminal','blueprint','journal']) {
+                root.dataset.skin = skin;
+                for (const appearance of ['light', 'dark']) {
+                    for (const theme of ['blue', 'sage', 'plum', 'graphite']) {
+                        Object.assign(root.dataset, {appearance, theme, night:String(appearance === 'dark')});
+                        if (getComputedStyle(group).backgroundColor !== 'rgb(66, 117, 173)' ||
+                            [create, more, ...group.querySelectorAll('.ln-i')].some(el =>
+                                getComputedStyle(el).color !== 'rgb(255, 255, 255)'))
+                            throw Error('New Note color changed in ' + [skin, appearance, theme].join('/'));
+                    }
+                }
+                const style = getComputedStyle(group);
+                const left = create.getBoundingClientRect(), right = more.getBoundingClientRect();
+                const pencil = create.querySelector('.ln-i').getBoundingClientRect();
+                if (pencil.width !== 21 || pencil.height !== 21 || left.height !== 29 ||
+                    getComputedStyle(create).fontSize !== '15px' || create.scrollWidth > create.clientWidth ||
+                    Math.abs(pencil.y + pencil.height/2 - left.y - left.height/2) > 0.5)
+                    throw Error('New Note icon or label sizing changed in ' + skin);
+                const arrow = more.querySelector('.ln-i').getBoundingClientRect();
+                if (!left.width || !right.width || left.right !== right.left ||
+                    left.top !== right.top || left.bottom !== right.bottom ||
+                    !parseFloat(style.borderTopLeftRadius) || style.borderTopLeftRadius !== style.borderTopRightRadius ||
+                    style.overflow !== 'hidden' || Math.abs(arrow.y + arrow.height/2 - right.y - right.height/2) > 0.5)
+                    throw Error('New Note split button misaligned in ' + skin);
+            }
+        } finally {
+            Object.assign(root.dataset, original);
+        }
+        return 'Verified New Note alignment in six styles and fixed colors in all 48 appearance combinations.';
+    })()"""))
 
 
 def exercise_zoom(driver):
@@ -463,7 +512,13 @@ def exercise_backup_schedule(exe, profile):
         driver.click('[data-page="backups"]')
         driver.click('[data-open="backup-now"]')
         driver.wait(prefs+".backups.library.history.length===3","Manual backup failed",20)
-        driver.click('[data-open="library-backups"]')
+        moved=dest.rename(dest.with_name('moved destination'))
+        driver.click('[data-open="backup-now"]')
+        driver.wait("document.querySelector('.ln-backup-settings [role=alert]')?.innerText.includes('Backup folder not found')",
+                    "Missing backup folder should open the folder picker settings",20)
+        assert not dest.exists()
+        assert driver.js("document.querySelector('.ln-dialog [data-folder]').disabled === false")
+        moved.rename(dest)
         driver.js("window.LotsExport={...window.LotsExport,chooseBackupFolder:async()=>("+json.dumps(selector)+")}")
         driver.click('.ln-dialog [data-folder]')
         driver.js("document.querySelector('.ln-dialog select[name=hours]').value='0'")
@@ -492,6 +547,7 @@ def main():
         (profile / ".lotsofnotes-test-home").touch()
         with launch(exe, profile) as driver:
             assert_workspace(driver)
+            check_compose_button(driver)
             exercise_zoom(driver)
             code = (ROOT / "tests/code-block-browser.js").read_text()
             print(driver.js(code + "\nrunCodeBlockBrowserRegression(false)", timeout=60))

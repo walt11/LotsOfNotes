@@ -5,10 +5,10 @@ const path = require('node:path');
 const {execFile,execFileSync} = require('node:child_process');
 let helper, visibleNote, pdfId, blockNext;
 
-function render(kind,page,side,bytes) {
+function render(kind,page,side,bytes,frame) {
   if (blockNext) {const barrier=blockNext;blockNext=null;return barrier.then(()=>render(kind,page,side,bytes));}
   return new Promise((resolve,reject)=>{
-    const child=execFile(helper,[kind,String(page),String(side)],{encoding:null,timeout:9000,maxBuffer:12*1024*1024},(err,out)=>err?reject(err):resolve(out));
+    const child=execFile(helper,[kind,String(page),String(side),...(frame?[frame]:[])],{encoding:null,timeout:9000,maxBuffer:12*1024*1024},(err,out)=>err?reject(err):resolve(out));
     child.stdin.on('error',()=>{});child.stdin.end(bytes);
   });
 }
@@ -84,6 +84,12 @@ async function verifyAttachments(core,api) {
     const second=await api.previewAttachment(resource.id,visibleNote,2,side);
     assert.equal(first.pageCount,2);assert.equal(second.page,2);
     await checkPagePixels(tmp,first,side,side,[red,red,red,red,red]);
+    if (side===128) {
+      const rotated = await render('image',1,128,png(second),'1,0,0,500000,1000000');
+      assert.equal(rotated.readUInt32BE(20),64);
+      assert.equal(rotated.readUInt32BE(24),64);
+      await assert.rejects(render('image',1,128,png(second),'2,200,100,10,1000000'));
+    }
     // The crop's top-left marker moves to the top right at 90° clockwise.
     // No green from outside its nonzero crop box or white margin may remain.
     await checkPagePixels(tmp,second,side/2,side,[blue,red,blue,blue,blue]);

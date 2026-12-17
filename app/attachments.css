@@ -215,3 +215,24 @@
 @container (max-width:240px) {
   #lots-app .lon-file[data-layout] .lon-file-badge:not([hidden]) {display:none}
 }
+
+/* Outside the editable document so controls cannot leak into note HTML. */
+dialog.lon-crop { padding:0; border:none; border-radius:18px; color:#fff; background:#202125; width:min(94vw,820px); max-width:98vw; }
+.lon-crop::backdrop { background:#000a; }
+.lon-crop > div { display:flex; align-items:center; justify-content:space-between; padding:6px; }
+.lon-crop button { color:#99ceff; font:600 15px system-ui; background:transparent; border:none; min-height:44px; padding:0 9px; cursor:pointer; }
+.lon-crop button:disabled { opacity:.4; }
+.lon-crop .lon-crop-stage { justify-content:center; background:#101114; padding:24px; }
+.lon-crop-surface { position:relative; touch-action:none; user-select:none; }
+.lon-crop-surface canvas { display:block; max-height:min(65dvh,calc(90dvh - 160px)); max-width:min(calc(94vw - 48px),772px); }
+.lon-crop-selection { position:absolute; box-sizing:border-box; border:2px solid white; cursor:move; touch-action:none;
+  background:linear-gradient(90deg,#fff7 1px,transparent 1px),linear-gradient(#fff7 1px,transparent 1px);
+  background-size:33.333% 33.333%; box-shadow:0 0 0 2000px #0008; clip-path:inset(-2000px); }
+.lon-crop-surface { clip-path:inset(-21px); }
+.lon-crop-handle { width:44px; height:44px; position:absolute; display:grid; place-items:center; cursor:nwse-resize; }
+.lon-crop-handle::after { content:""; background:white; border-radius:50%; width:16px; height:16px; box-shadow:0 1px 4px #0008; }
+.lon-crop-handle[data-corner^=t] { top:-22px; }
+.lon-crop-handle[data-corner^=b] { bottom:-22px; }
+.lon-crop-handle[data-corner$=l] { left:-22px; }
+.lon-crop-handle[data-corner$=r] { right:-22px; }
+.lon-crop-handle:is([data-corner=tr],[data-corner=bl]) { cursor:nesw-resize; }

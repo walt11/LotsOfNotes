@@ -159,7 +159,12 @@
         textWith(node, '');
       } else if (image && available && raster.test(item?.mime)) {
         const img = document.createElement('img');
-        img.src = 'data:' + item.mime.toLowerCase() + ';base64,' + data;
+        const box = window.LotsAttachments?.framing(node.dataset.lonFraming);
+        if (box) {
+          const png = await core.runAttachmentPreview('image',1,1600,Buffer.from(data,'base64'),node.dataset.lonFraming);
+          checkPrivacy(note);
+          img.src = 'data:image/png;base64,' + png.subarray(4).toString('base64');
+        } else img.src = 'data:' + item.mime.toLowerCase() + ';base64,' + data;
         img.alt = node.getAttribute('data-lon-alt') || item.title || 'Image';
         if (node.title) img.title = node.title;
         for (const attr of ['width','height']) {

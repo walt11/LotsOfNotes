@@ -7,6 +7,165 @@ import XCTest
 /// These tests use the HTML, CSS and JavaScript from the built application.
 @MainActor
 final class AttachmentWritingTests: XCTestCase {
+    private func samplePhoto(_ folder: URL) throws -> URL {
+        let url = folder.appendingPathComponent("Example.png")
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let image = UIGraphicsImageRenderer(size:CGSize(width:120,height:80),format:format).pngData { context in
+            UIColor.red.setFill()
+            context.fill(CGRect(x:0,y:0,width:60,height:80))
+            UIColor.blue.setFill()
+            context.fill(CGRect(x:60,y:0,width:60,height:80))
+        }
+        try image.write(to:url)
+        return url
+    }
+
+    func testPhotoRotationAndCrop() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at:root,withIntermediateDirectories:true)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let source = try samplePhoto(root)
+        let original = try Data(contentsOf:source)
+        let preview = try PhotoFraming.preview(source)
+        XCTAssertEqual(preview.width,120)
+        XCTAssertEqual(preview.height,80)
+        var frame = PhotoFraming()
+        frame.rect = frame.adjusted(handle:CGPoint(x:1,y:1),delta:CGSize(width:-0.5,height:2),minimum:CGSize(width:0.1,height:0.1))
+        XCTAssertEqual(frame.rect,CGRect(x:0,y:0,width:0.5,height:1))
+        frame.rotate(clockwise:true)
+        XCTAssertEqual(frame.rect,CGRect(x:0,y:0,width:1,height:0.5))
+        let output = try frame.write(source)
+        defer { output.discardStaging() }
+        let image = try PhotoFraming.preview(output.url)
+        XCTAssertEqual(image.width,80)
+        XCTAssertEqual(image.height,60)
+        let ctx = try XCTUnwrap(CGContext(data:nil,width:1,height:1,bitsPerComponent:8,bytesPerRow:4,
+            space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:CGImageAlphaInfo.premultipliedLast.rawValue))
+        ctx.draw(image,in:CGRect(x:0,y:0,width:1,height:1))
+        let pixel = try XCTUnwrap(ctx.data).assumingMemoryBound(to:UInt8.self)
+        XCTAssertGreaterThan(pixel[0],240)
+        XCTAssertLessThan(pixel[2],15)
+        frame.rotate(clockwise:false)
+        XCTAssertEqual(frame.turns,0)
+        XCTAssertEqual(frame.rect,CGRect(x:0,y:0,width:0.5,height:1))
+        XCTAssertEqual(try Data(contentsOf:source),original)
+    }
+
+    func testFramedPhotoHTMLExport() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)
+        defer { try? FileManager.default.removeItem(at:folder) }
+        let source = try samplePhoto(folder)
+        let id = String(repeating:"a",count:32)
+        let html = #"<img src=":/\#(id)" data-lon-framing="1,0,0,1000000,500000">"#
+        let file = try await NoteFileExporter.export(title:"Example",html:html,format:.html) { _ in source }
+        defer { NoteFileExporter.discard(file) }
+        let result = try String(contentsOf:file,encoding:.utf8)
+        let payload = try XCTUnwrap(result.components(separatedBy:"data:image/png;base64,").last?.split(separator:"\"").first)
+        let bytes = try XCTUnwrap(Data(base64Encoded:String(payload)))
+        let image = try XCTUnwrap(UIImage(data:bytes))
+        XCTAssertEqual(image.size,CGSize(width:80,height:60))
+        XCTAssertFalse(result.contains("data-lon-framing"))
+    }
+
+    func testEditPhotoInPlaceAndUndo() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at:root,withIntermediateDirectories:true)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let suite = "photo." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName:suite))
+        defer { defaults.removePersistentDomain(forName:suite) }
+        let store = try LibraryStore(directory:root.appendingPathComponent("store"))
+        let folder = try store.createNotebook(title:"Example")
+        let original = try store.createNote(notebookID:folder.id,title:"Images",body:"")
+        let source = try samplePhoto(root)
+        let item = try store.attachFile(source,to:original.id)
+        let image = "<img src=\":/\(item.id)\" alt=\"Trail\" data-lon-attachment-mode=\"small\">"
+        let body = "<p>Before\(image)Between\(image)After</p>"
+        let note = try store.saveNote(id:original.id,title:original.title,body:body,expectedUpdatedAt:original.updatedAt,markupLanguage:2)
+        let privacy = MobilePrivacy(store:store,defaults:defaults)
+        let sync = JoplinSync(store:store,defaults:defaults,readCredentials:{nil},writeCredentials:{ _ in },deleteCredentials:{})
+        let writer = MobileWriter()
+        writer.store = store
+        writer.privacy = privacy
+        writer.sync = sync
+        let web = writer.makeWebView()
+        let window = WriterPage(scene:try await hostScene(),web:web)
+        defer { writer.detach(web); window.close(); withExtendedLifetime((privacy,sync)) {} }
+        writer.update(note:note,settings:[:])
+        func open() async throws -> MobileWriter.PhotoRequest {
+            let deadline = Date().addingTimeInterval(15)
+            while Date() < deadline {
+                if let request = writer.photoRequest { return request }
+                _ = try? await web.evaluateJavaScript("""
+                    (() => {
+                        const card = document.querySelector('.lon-file')
+                        if (!card?.querySelector('img') || card.querySelector('.lon-file-actions')) return
+                        card.querySelector('img').click()
+                        card.querySelector('.lon-file-more').click()
+                        card.querySelector('[aria-label="Crop & Rotate…"]').click()
+                    })()
+                    """)
+                try await Task.sleep(for:.milliseconds(100))
+            }
+            return try XCTUnwrap(writer.photoRequest)
+        }
+        let cancelled = try await open()
+        writer.finishPhoto(cancelled,framing:nil)
+        XCTAssertEqual(store.note(id:note.id)?.body,body)
+        let request = try await open()
+        var edit = PhotoFraming()
+        edit.rotate(clockwise:false)
+        XCTAssertEqual(PhotoFraming(wire:edit.wire),edit)
+        XCTAssertNil(PhotoFraming(wire:"0,1,0,0,1"))
+        writer.finishPhoto(request,framing:edit)
+        for _ in 0..<100 {
+            if store.note(id:note.id)?.body != body { break }
+            try await Task.sleep(for:.milliseconds(50))
+        }
+        let changed = try XCTUnwrap(store.note(id:note.id)?.body)
+        XCTAssertEqual(changed.components(separatedBy:item.id).count,3)
+        XCTAssertEqual(changed.components(separatedBy:"data-lon-framing").count,2)
+        XCTAssertTrue(changed.contains(edit.wire))
+        XCTAssertEqual(try Data(contentsOf:request.url),try Data(contentsOf:source))
+        let reopened = try await open()
+        XCTAssertEqual(reopened.initial,edit)
+        writer.finishPhoto(reopened,framing:nil)
+        _ = try await web.evaluateJavaScript("""
+            (() => {
+              const first=document.querySelector('.lon-file');
+              first.querySelector('img').click();
+              first.querySelector('.lon-file-more').click();
+              first.querySelector('[aria-label="Save edited copy…"]').click();
+            })()
+            """)
+        for _ in 0..<100 {
+            if writer.exported != nil { break }
+            try await Task.sleep(for:.milliseconds(50))
+        }
+        let copy = try XCTUnwrap(writer.exported)
+        XCTAssertEqual(try PhotoFraming.preview(copy).width,80)
+        XCTAssertEqual(try PhotoFraming.preview(copy).height,120)
+        NoteFileExporter.discard(copy)
+        writer.exported = nil
+        writer.sheet = nil
+        XCTAssertEqual(changed.components(separatedBy:"Trail").count,3)
+        XCTAssertEqual(changed.components(separatedBy:"data-lon-attachment-mode").count,3)
+        XCTAssertTrue(changed.components(separatedBy:"Between").last?.contains(item.id) == true)
+        XCTAssertFalse(changed.contains("lon-file"))
+        _ = try await web.evaluateJavaScript("document.querySelector('[data-writer-action=undo]').click()")
+        for _ in 0..<100 {
+            if store.note(id:note.id)?.body == body { break }
+            try await Task.sleep(for:.milliseconds(50))
+        }
+        XCTAssertEqual(store.note(id:note.id)?.body,body)
+        let stale = try await open()
+        writer.clear()
+        writer.finishPhoto(stale,framing:edit)
+        XCTAssertEqual(store.note(id:note.id)?.body,body)
+    }
+
     func testLocalXPSPreviewInput() throws {
         XCTAssertEqual(AttachmentThumbnail.kind("application/vnd.ms-xpsdocument"), "xps")
         XCTAssertEqual(AttachmentThumbnail.kind("application/oxps"), "xps")

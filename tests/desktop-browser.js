@@ -13,7 +13,9 @@ function run(){
  const css=read('style.css').replace(/@import[^;]+;/g,'')+read('writing-settings.css')
  view.mainFrame.loadHTMLStringBaseURL('<!doctype html><style>'+css+'</style><body>Test</body>',$())
  function wait(ms){const start=Date.now();while(Date.now()-start<ms)$.NSRunLoop.currentRunLoop.runUntilDate($.NSDate.dateWithTimeIntervalSinceNow(.03))}
- wait(140)
+ const readyBy=Date.now()+15000
+ while(execute('document.body?.textContent')!=='Test' && Date.now()<readyBy) wait(50)
+ if(execute('document.body?.textContent')!=='Test') throw Error('WebKit did not load the test document')
  execute(`window.results=[];window.onerror=(msg,url,line)=>{results.push('err '+msg+' '+line)};
  console.warn=(...args)=>results.push(args.join(' '));
  Object.defineProperty(window,'localStorage',{value:{length:0,setItem(){},getItem(){return null},removeItem(){}}});

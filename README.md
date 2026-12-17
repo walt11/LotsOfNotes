@@ -1,6 +1,6 @@
 # Lots of Notes
 
-[Privacy Policy](https://walt11.github.io/LotsOfNotes/privacy/) · [Mac downloads](https://github.com/walt11/LotsOfNotes/releases)
+[Privacy Policy](https://walt11.github.io/LotsOfNotes/privacy/) · [Downloads](https://github.com/walt11/LotsOfNotes/releases)
 
 Read the policy offline in **Settings → Privacy → Privacy Policy** on iPhone, iPad, or Mac. The apps share `app/privacy-policy.txt`. Run `python3 scripts/privacy_page.py` after editing it to update the public page.
 
@@ -8,9 +8,21 @@ Lots of Notes is an offline rich-text notebook for Apple Silicon Macs. Its deskt
 
 For the native iPhone and iPad application, open `ios/LotsOfNotes.xcodeproj`. The mobile setup guide includes device signing, attachment downloads and sync instructions. [iPhone and iPad guide](ios/README.md)
 
+The [Android development build](android/README.md) supports Android 10 and later with a current Android System WebView. It uses a development signing key and is intended for testing.
+
+## Edit photos on Mac, iOS and Android
+
+Select a downloaded photo in a writable note and choose **… → Crop & Rotate**. Drag a corner to crop or drag inside the frame to reposition it. Rotate in quarter turns. **Save** applies the framing to this placement only. Reopen the editor to adjust it, or choose **Revert to original** from the photo menu. **Save edited copy** exports the visible area and **Save original** exports the unchanged attachment.
+
+The note stores the framing alongside its original photo reference. The full attachment stays available to everyone with access to the note. Older clients and Markdown exports may show the entire picture. For sensitive photos, use an edited copy in a separate note before sharing. Previously flattened edits cannot recover pixels missing from the attached file.
+
 ## Open the Mac app
 
 Open `dist/LotsOfNotes.app` in Finder. To build from source, extract the entire source kit and double-click **Build and Open.command**. The build requires Apple Silicon Joplin Desktop 3.7.24 in Applications, Python 3 and Apple's Command Line Tools with Swift. It verifies the upstream archive, builds the native macOS authentication helper and signs the bundle locally. Local builds reuse the previous app’s signing certificate and store its public fingerprint in the project’s local build cache so clean builds keep the same identity. For a first build with multiple Apple Development certificates, choose a fingerprint from `security find-identity -v -p codesigning` and set `LOTSOFNOTES_SIGN_IDENTITY` before building. Use `-` for an ad hoc build, which may prompt for Keychain access again after updates.
+
+### Developer ID signing
+
+Use `python3 scripts/build_mac.py --developer-id` for a separate distribution build at `dist/developer-id/LotsOfNotes.app`. This requires a valid Developer ID Application certificate and its private key in the build Mac’s Keychain for the project team. The build requests secure timestamps, enables the hardened runtime and checks the signed bundle. Run `python3 scripts/verify_bundle.py --developer-id` to verify the team, signing certificate type, hardened runtime, timestamp and bundled assets. The development build and its cached signing identity remain intact. Notarization and distribution require separate approval for the exact build.
 
 ## Write and navigate on Mac · Build 25
 

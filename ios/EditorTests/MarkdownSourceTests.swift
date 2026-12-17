@@ -1,4 +1,5 @@
 import UIKit
+import SwiftUI
 import WebKit
 import Combine
 import XCTest
@@ -6,15 +7,158 @@ import XCTest
 
 @MainActor
 final class MarkdownSourceTests: XCTestCase {
+    private func widgetSample(_ body: String, markup: Int = 2) throws -> WidgetNote {
+        let sample = LibraryNote(id:String(repeating:"a",count:32),title:"Weekend",body:body,notebookID:"test",
+            shareID:"",createdAt:1,updatedAt:1,deletedAt:0,markupLanguage:markup,tagIDs:[],notebookIDs:[],
+            pinned:false,shortcut:false,locked:false,readOnly:false,isConflict:false)
+        var completed = [Int](), tasks = [Int](), spans = [WidgetSpan]()
+        let formatted = MobileNoteText.widgetPreview(sample,completed:&completed,tasks:&tasks,spans:&spans)
+        let note = WidgetNote(id:sample.id,title:sample.title,excerpt:"",formatted:formatted,
+                              completedLines:completed,taskLines:tasks,revision:"sample",spans:spans)
+        let data = try JSONEncoder().encode(note)
+        XCTAssertFalse(String(decoding:data,as:UTF8.self).contains("private.example"))
+        return try JSONDecoder().decode(WidgetNote.self,from:data)
+    }
+
+    func testWidgetFormatting() throws {
+        let note = try widgetSample("""
+        <h1>Lake weekend</h1><p>Meet at <mark>8:30 AM</mark> by <a href="https://private.example">the dock</a>.</p>
+        <blockquote>Bring <em>waterproof</em> shoes.</blockquote>
+        <ul><li>Gear<ul><li><u>Paddles</u> and <strong>life jackets</strong></li></ul></li></ul>
+        <p style="text-align:center"><span style="color:rgb(21, 106, 92);font-weight:700">Saturday</span></p>
+        <ul><li><input type="checkbox" checked>Book the cabin</li><li><input type="checkbox">Pack <mark>snacks</mark> for everyone</li></ul>
+        <pre><code>if ready {\n    go()\n}</code></pre>
+        """)
+        let doc = WidgetDocument(note:note,hideCompleted:false,points:15,compact:false)
+        let bounds = CGSize(width:320,height:360)
+        let rows = doc.rows(in:bounds,dark:false)
+        XCTAssertEqual(rows.count,11)
+        guard rows.count == 11 else { return }
+        XCTAssertGreaterThan(rows[0].height,rows[1].height)
+        XCTAssertEqual(rows[0].style.heading,1)
+        let highlight = try XCTUnwrap(rows[1].text.runs.first { $0.backgroundColor != nil })
+        XCTAssertEqual(String(rows[1].text[highlight.range].characters),"8:30 AM")
+        XCTAssertTrue(rows[1].text.runs.contains { $0.underlineStyle != nil })
+        XCTAssertEqual(rows[2].style.quote,true)
+        XCTAssertGreaterThan(rows[4].inset,rows[3].inset)
+        XCTAssertEqual(rows[5].alignment,.center)
+        XCTAssertEqual(rows[5].style.ink,0x156a5c)
+        XCTAssertEqual(rows[6].checked,true)
+        XCTAssertTrue(rows[6].text.runs.contains { $0.strikethroughStyle != nil })
+        XCTAssertEqual(rows[7].checked,false)
+        XCTAssertEqual(String(rows[9].text.characters),"    go()")
+        XCTAssertEqual(rows[9].style.codeBlock,true)
+        let filtered = WidgetDocument(note:note,hideCompleted:true,points:15,compact:false).rows(in:bounds,dark:true)
+        XCTAssertEqual(filtered.filter { $0.checked != nil }.map(\.id),[7])
+        let openTask = try XCTUnwrap(filtered.first { $0.id == 7 })
+        XCTAssertTrue(openTask.text.runs.contains { $0.backgroundColor != nil })
+        for dark in [false,true] {
+            let renderer = ImageRenderer(content:doc.frame(width:bounds.width,height:bounds.height)
+                .padding(12).background(dark ? Color.black : Color.white).environment(\.colorScheme,dark ? .dark : .light))
+            renderer.scale = 2
+            let image = try XCTUnwrap(renderer.uiImage)
+            let attachment = XCTAttachment(image:image)
+            attachment.name = dark ? "Widget-night" : "Widget-day"
+            attachment.lifetime = .keepAlways
+            add(attachment)
+        }
+    }
+
+    func testWidgetLineBreaksAndWrapping() throws {
+        let note = try widgetSample("<p>A<br><br>B</p><table><tr><th>Day</th><th>Time</th></tr></table><ul><li><input type='checkbox'>Open</li></ul>")
+        XCTAssertEqual(String(note.preview.characters),"A\n \nB\nDay  │  Time\n☐ Open")
+        XCTAssertEqual(note.taskLines,[4])
+        let long = try widgetSample("<p>First paragraph with several words that wrap across lines.</p><ul><li><input type='checkbox'>Open</li></ul>")
+        let doc = WidgetDocument(note:long,hideCompleted:false,points:15,compact:false)
+        let narrow = doc.rows(in:CGSize(width:130,height:300),dark:false)
+        let wide = doc.rows(in:CGSize(width:320,height:300),dark:false)
+        XCTAssertGreaterThan(try XCTUnwrap(narrow.first).height,try XCTUnwrap(wide.first).height)
+        XCTAssertEqual(narrow.last?.checked,false)
+    }
+
+    func testWidgetChecklistDensity() throws {
+        let note = try widgetSample("""
+        <p>To Dos</p><ul><li><input type="checkbox">Pack towels</li>
+        <li><input type="checkbox">Take photos of the lake house</li>
+        <li><input type="checkbox">Bring keys</li><li><input type="checkbox">Get milk</li></ul>
+        """)
+        for compact in [true,false] {
+            let document = WidgetDocument(note:note,hideCompleted:false,points:compact ? 12 : 13,compact:compact)
+            let bounds = CGSize(width:142,height:124)
+            let rows = document.rows(in:bounds,dark:true)
+            XCTAssertEqual(rows.filter { $0.checked != nil }.map(\.id),[1,2,3])
+            let short = try XCTUnwrap(rows.first { $0.id == 1 })
+            let wrapped = try XCTUnwrap(rows.first { $0.id == 2 })
+            XCTAssertEqual(short.height,compact ? 26 : 28)
+            XCTAssertGreaterThan(wrapped.height,short.height)
+            XCTAssertLessThanOrEqual(rows.reduce(CGFloat.zero) { $0 + $1.height },bounds.height)
+            let renderer = ImageRenderer(content:VStack(alignment:.leading,spacing:2) {
+                Text("Weekend").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                document.frame(width:bounds.width,height:bounds.height)
+            }.padding(.horizontal,10).padding(.vertical,8).background(Color(white:0.18))
+                .environment(\.colorScheme,.dark))
+            renderer.scale = 3
+            let attachment = XCTAttachment(image:try XCTUnwrap(renderer.uiImage))
+            attachment.name = compact ? "Checklist-compact" : "Checklist-standard"
+            attachment.lifetime = .keepAlways
+            add(attachment)
+        }
+    }
+
+    func testWidgetMarkdownLayout() throws {
+        let note = try widgetSample("## Plan\n\n> Check [directions](https://private.example)\n\n- [ ] Bring **boots**\n- [x] Pack `GPS`\n\n```\n    test\n```",markup:1)
+        let doc = WidgetDocument(note:note,hideCompleted:false,points:13,compact:false)
+        let full = doc.rows(in:CGSize(width:300,height:360),dark:false)
+        XCTAssertEqual(full.first?.style.heading,2)
+        XCTAssertTrue(full.contains { $0.style.quote == true })
+        XCTAssertEqual(full.compactMap(\.checked),[false,true])
+        XCTAssertEqual(full.last.map { String($0.text.characters) },"    test")
+        for points: CGFloat in [12,13,15,17,20,28] {
+            let body = WidgetDocument(note:note,hideCompleted:false,points:points,compact:points == 12)
+            let rows = body.rows(in:CGSize(width:135,height:120),dark:false)
+            XCTAssertFalse(rows.isEmpty)
+            XCTAssertLessThanOrEqual(rows.reduce(CGFloat.zero) { $0 + $1.height },120)
+            XCTAssertTrue(rows.filter { $0.checked != nil }.allSatisfy { $0.height >= (points == 12 ? 26 : 28) })
+        }
+    }
+
+    func testWidgetTransientReadRecovery() async {
+        let visible = WidgetNotes(list: [], selected: WidgetNote(id:"one",title:"Example",excerpt:"Visible"))
+        for expected in [visible, .locked, .empty] {
+            var attempts = 0
+            let recovered = await WidgetNotes.readForDisplay {
+                attempts += 1
+                return attempts == 1 ? nil : expected
+            }
+            XCTAssertEqual(recovered, expected)
+            XCTAssertEqual(attempts, 2)
+            XCTAssertNil(WidgetNotes.retryDelay(for: recovered))
+            let immediate = await WidgetNotes.readForDisplay {
+                attempts += 1
+                return expected
+            }
+            XCTAssertEqual(immediate, expected)
+            XCTAssertEqual(attempts, 3)
+        }
+        var failures = 0
+        let unavailable = await WidgetNotes.readForDisplay {
+            failures += 1
+            return nil
+        }
+        XCTAssertNil(unavailable)
+        XCTAssertEqual(failures, 3)
+        XCTAssertEqual(WidgetNotes.retryDelay(for: unavailable), 60)
+    }
+
     func testWidgetRecovery() throws {
         let snapshot = WidgetNotes(list: [], selected: WidgetNote(id: "test", title: "Home", excerpt: "Sample"))
         let data = try JSONEncoder().encode(snapshot)
         let denied = WidgetNotes.read { throw CocoaError(.fileReadNoPermission) }
         XCTAssertNil(denied)
-        XCTAssertEqual(WidgetNotes.refreshInterval(for: denied), 300)
+        XCTAssertEqual(WidgetNotes.retryDelay(for: denied), 60)
         let restored = WidgetNotes.read { data }
         XCTAssertEqual(restored, snapshot)
-        XCTAssertEqual(WidgetNotes.refreshInterval(for: restored), 1800)
+        XCTAssertNil(WidgetNotes.retryDelay(for: restored))
 
         var reloads: [String] = []
         WidgetTaskHandler.publish(recovering: false, write: { restored != snapshot }) { reloads.append($0) }

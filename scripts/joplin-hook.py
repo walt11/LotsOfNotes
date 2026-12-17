@@ -25,10 +25,10 @@ def patch_renderer(bundle: bytes) -> bytes:
             fs:Qe('fs').promises, path:Qe('path'), crypto:Qe('crypto'),
             MarkdownIt:tMt(), MarkdownTasks:Tcr().default.plugin, MarkdownMark:qpr(), HtmlParser:sWe().Parser,
             Katex:Ccr(), MarkdownMath:zcr().default.plugin,
-            runAttachmentPreview:(kind,page,side,bytes)=>new Promise((resolve,reject)=>{
+            runAttachmentPreview:(kind,page,side,bytes,frame)=>new Promise((resolve,reject)=>{
                 const executable=Qe('path').join(process.resourcesPath,'..','MacOS',kind==='xps'?'LotsXPSPreview':'LotsAttachmentPreview');
-                const child=Qe('child_process').execFile(executable,[kind,String(page),String(side)],
-                    {encoding:'buffer',timeout:9000,killSignal:'SIGKILL',maxBuffer:12*1024*1024},
+                const child=Qe('child_process').execFile(executable,[kind,String(page),String(side),...(frame?[frame]:[])],
+                    {encoding:'buffer',timeout:frame?30000:9000,killSignal:'SIGKILL',maxBuffer:(frame?257:12)*1024*1024},
                     (error,result)=>error?reject(new Error('Preview unavailable')):resolve(result));
                 child.stdin.on('error',()=>{});
                 child.stdin.end(bytes);

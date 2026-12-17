@@ -1,0 +1,6 @@
+<resources>
+    <string name="action_new">New note</string>
+    <string name="action_checklist">Checklist</string>
+    <string name="action_search">Search notes</string>
+    <string name="action_scan">Scan document</string>
+</resources>

@@ -33,8 +33,8 @@ struct LibraryBatchView: View {
           case .arrange:
             List {
               let pinned = selected.filter(\.pinned)
-              if !pinned.isEmpty { Section("Pinned") { arrangeRows(pinned) } }
-              Section(pinned.isEmpty ? "" : "Notes") { arrangeRows(selected.filter { !$0.pinned }) }
+              arrangeRows(pinned)
+              arrangeRows(selected.filter { !$0.pinned })
             }
           case .merge:
             List {
@@ -150,7 +150,11 @@ struct LibraryBatchView: View {
   }
 
   @ViewBuilder private func arrangeRows(_ group: [LibraryNote]) -> some View {
-    ForEach(group) { note in Text(name(note)).accessibilityIdentifier("library.arrange." + note.id)
+    ForEach(group) { note in
+      HStack {
+        if note.pinned { NotePin() }
+        Text(name(note))
+      }.accessibilityIdentifier("library.arrange." + note.id)
     }
     .onMove { from, to in
       var moved = group.map(\.id)

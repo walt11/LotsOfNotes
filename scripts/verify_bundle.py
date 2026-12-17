@@ -29,9 +29,26 @@ def sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def desktop_assets():
-    app = ROOT / 'dist/LotsOfNotes.app'
+def check_developer_id(app):
+    # Check the signing policy separately from notarization. These builds
+    # remain local until a specific release has been approved.
+    requirement = ('anchor apple generic and certificate leaf[subject.OU] = "76BJCJ4Q7X" '
+                   'and certificate leaf[field.1.2.840.113635.100.6.1.13] exists')
+    subprocess.run(['/usr/bin/codesign', '--verify', '--strict', '-R', '=' + requirement, app], check=True)
+    details = subprocess.check_output(['/usr/bin/codesign', '-dvvv', app],
+                                      stderr=subprocess.STDOUT, text=True)
+    if 'Timestamp=' not in details or '(runtime)' not in details:
+        raise ValueError('Missing secure timestamp or hardened runtime.')
+
+
+def desktop_assets(developer_id=False):
+    directory = ROOT / 'dist'
+    if developer_id:
+        directory /= 'developer-id'
+    app = directory / 'LotsOfNotes.app'
     info = check_app(app, BUNDLE_ID, APP_VERSION, APP_BUILD, desktop=True)
+    if developer_id:
+        check_developer_id(app)
     paths = [p for p in (ROOT / 'app').rglob('*') if p.is_file() and not p.name.startswith('.')]
     paths.extend((ROOT / 'scripts/runtime').glob('*.js'))
     hashes = {}
@@ -98,10 +115,12 @@ def mobile_assets(app):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--developer-id', action='store_true',
+                        help='Verify the separate Developer ID build and its distribution signature.')
     parser.add_argument('--ios-app', type=Path, help='Also verify a signed iOS release app and both extensions.')
     parser.add_argument('--manifest', type=Path, help='Create a JSON file of verified versions and asset hashes.')
     args = parser.parse_args()
-    release = {'macOS': desktop_assets()}
+    release = {'macOS': desktop_assets(args.developer_id)}
     if args.ios_app:
         release['iOS'] = mobile_assets(args.ios_app)
     for platform, data in release.items():

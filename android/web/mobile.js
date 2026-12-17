@@ -1,0 +1,3394 @@
+'use strict';
+const lib = new Library(),
+    prefs = lib.prefs;
+const $ = (s) => document.querySelector(s);
+const nav = $('#nav'),
+    library = $('#library'),
+    writer = $('#lots-app'),
+    sheet = $('#sheet');
+let current = { scope: 'home', query: '' },
+    generation = '',
+    stack = [],
+    busy = false,
+    locked = false,
+    sequence = 0,
+    noticeTimer,
+    delayed,
+    position;
+const callbacks = new Map();
+function native(action, data = {}) {
+    return new Promise((resolve, reject) => {
+        const key = ++sequence;
+        callbacks.set(key, { resolve, reject });
+        Device.call(key, action, JSON.stringify(data));
+    });
+}
+const requestServer = (action, data) => native('server', { action, ...data, wifiOnly: !!prefs.wifiOnly });
+function toast(text) {
+    const el = $('#toast');
+    el.hidden = false;
+    el.textContent = text;
+    clearTimeout(noticeTimer);
+    noticeTimer = setTimeout(() => (el.hidden = true), 3500);
+}
+function safe(fn) {
+    return (...args) =>
+        Promise.resolve()
+            .then(() => fn(...args))
+            .catch((error) => problem(error.message));
+}
+function el(tag, cls, ...kids) {
+    const n = document.createElement(tag);
+    if (cls) n.className = cls;
+    for (const child of kids.flat()) if (child != null && child !== false) n.append(child);
+    return n;
+}
+const paths = {
+    phone: 'M7 2h10a1 1 0 0 1 1 1v18a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1V3a1 1 0 0 1 1-1 M11 19h2',
+    cloud: 'M7 19a5 5 0 0 1-1-10 7 7 0 0 1 13 1 4.5 4.5 0 0 1-1 9Z',
+    pin: 'M7 3H17V5L15.5 6V11L19 14V15H5V14L8.5 11V6L7 5Z M12 15V22',
+    back: 'M15 4l-8 8 8 8',
+    right: 'M9 5l7 7-7 7',
+    down: 'M5 9l7 7 7-7',
+    plus: 'M12 4v16M4 12h16',
+    sync: 'M21 10A9 9 0 0 0 5 6L3 9m0-6v6h6M3 14a9 9 0 0 0 16 4l2-3m0 6v-6h-6',
+    search: 'M17 17l5 5M18 10a8 8 0 1 1-16 0 8 8 0 1 1 16 0',
+    gear: 'M9 3l1-2h4l1 3 3 1 2-1 2 4-2 2v4l2 2-2 4-3-1-2 1-1 3h-4l-1-3-3-1-2 1-2-4 2-2v-4L2 8l2-4 3 1z M16 12a4 4 0 1 1-8 0 4 4 0 1 1 8 0',
+    info: 'M12 11v6m0-10v.5M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0',
+    menu: 'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0 M7 12h.6m4 0h.6m4 0h.6',
+    more: 'M4 12h1m6 0h1m6 0h1',
+    compose: 'M13 4H5a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h13a2 2 0 0 0 2-2v-9M9 15l4-1 9-10-3-2-9 10z',
+    note: 'M5 2h9l5 5v15H5zM14 2v6h5M8 12h8m-8 4h6',
+    all: 'M7 6h14v16H7zM3 17V2h13',
+    tasks: 'M3 6l2 2 4-5M3 16l2 2 4-5M12 6h9m-9 10h9',
+    quick: 'M12 2l3 7 7 1-5 5 1 7-6-4-6 4 1-7-5-5 7-1z',
+    shelf: 'M3 4h5v16H3zM9 4h4v16H9zM14 5l4-1 4 15-4 1z',
+    folder: 'M2 5h7l3 3h10v12H2zM2 10h20',
+    shared: 'M11 8a4 4 0 1 1-8 0 4 4 0 1 1 8 0M1 20q1-7 7-7t7 7M15 4a4 4 0 0 1 0 8m2 2q5 0 6 6',
+    tags: 'M9 3L5 21m13-18-4 18M3 9h19M2 15h19',
+    templates: 'M3 3h13v13H3zM9 17v4h12V9h-4',
+    trash: 'M3 6h18M9 6V3h6v3M5 7l1 14h12l1-14M10 10v7m4-7v7',
+    lock: 'M5 10h14v12H5zM8 10V7a4 4 0 0 1 8 0v3',
+    clip: 'M6 12l9-9a5 5 0 0 1 7 7L11 21a6 6 0 0 1-8-9l10-9m4 4L7 17a1.5 1.5 0 0 0 2 2L19 9',
+};
+function icon(name) {
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    for (const [k, v] of Object.entries({
+        viewBox: '0 0 24 24',
+        fill: 'none',
+        stroke: 'currentColor',
+        'stroke-linecap': 'round',
+        'stroke-linejoin': 'round',
+        'aria-hidden': 'true',
+    }))
+        svg.setAttribute(k, v);
+    const path = document.createElementNS(svg.namespaceURI, 'path');
+    path.setAttribute('d', paths[name] || paths.note);
+    svg.append(path);
+    return svg;
+}
+function button(label, fn, cls = '', ...kids) {
+    const b = el('button', cls, ...(kids.length ? kids : [label]));
+    b.type = 'button';
+    b.setAttribute('aria-label', label);
+    b.onclick = safe(fn);
+    return b;
+}
+const tool = (name, label, fn) => button(label, fn, '', icon(name));
+const cluster = (...kids) => el('div', 'cluster', ...kids);
+const text = (t) => el('p', '', t);
+const card = (...kids) => el('div', 'card', ...kids);
+function close() {
+    if (sheet.open) sheet.close();
+    sheet.replaceChildren();
+}
+function modal(title, ...kids) {
+    if (locked) return;
+    const heading = el('h1', '', title);
+    const bar = el('div', 'sheetTop', button('Done', close, 'done'));
+    sheet.replaceChildren(bar, heading, ...kids.flat().filter(Boolean));
+    if (sheet.querySelector('.versionGrid, .mergePreview')) bar.prepend(heading);
+    if (!sheet.open) sheet.showModal();
+    sheet.scrollTop = 0;
+}
+function problem(message) {
+    if (locked) return toast('Unlock with device credentials to continue.');
+    modal('Lots of Notes', text(message || 'Please try again.'));
+}
+function menu(title, entries) {
+    modal(
+        title,
+        card(
+            ...entries.filter(Boolean).map(([name, fn, danger]) =>
+                button(
+                    name,
+                    () => {
+                        close();
+                        return fn();
+                    },
+                    danger ? 'danger' : '',
+                ),
+            ),
+        ),
+    );
+}
+function field(label, value = '', type = 'text') {
+    const input = el(type === 'textarea' ? 'textarea' : 'input');
+    if (type !== 'textarea') input.type = type;
+    input.placeholder = label;
+    input.setAttribute('aria-label', label);
+    input.value = value;
+    return input;
+}
+function ask(title, label, fn, value = '', multi = false) {
+    const input = field(label, value, multi ? 'textarea' : 'text');
+    const submit = async () => {
+        if (!multi && !input.value.trim()) return;
+        close();
+        await fn(multi ? input.value : input.value.trim());
+    };
+    modal(title, input, card(button('Save', submit)));
+    input.onkeydown = (e) => {
+        if (!multi && e.key === 'Enter') safe(submit)();
+    };
+    input.focus();
+    input.select();
+}
+function confirmAction(title, message, action, fn) {
+    modal(
+        title,
+        text(message),
+        card(
+            button(
+                action,
+                () => {
+                    close();
+                    return fn();
+                },
+                'danger',
+            ),
+            button('Cancel', close),
+        ),
+    );
+}
+function context(node, fn) {
+    let x, y;
+    node.addEventListener(
+        'touchstart',
+        (e) => {
+            x = e.touches[0].clientX;
+            y = e.touches[0].clientY;
+        },
+        { passive: true },
+    );
+    node.addEventListener('touchend', (e) => {
+        if (
+            Math.abs(e.changedTouches[0].clientX - x) > 85 &&
+            Math.abs(e.changedTouches[0].clientY - y) < 40
+        ) {
+            e.preventDefault();
+            safe(fn)();
+        }
+    });
+    node.oncontextmenu = (e) => {
+        e.preventDefault();
+        safe(fn)();
+    };
+    return node;
+}
+const scopeTitles = {
+    all: 'All Notes',
+    tasks: 'To-do',
+    quick: 'Quick Access',
+    shelf: 'Notebooks',
+    shared: 'Shared Notebooks',
+    tags: 'Tags',
+    templates: 'Templates',
+    trash: 'Trash',
+    conflicts: 'Local conflicts',
+};
+const nameOf = (r) => r?.title || 'Untitled';
+const spaceTitle = () => lib.org['space.' + prefs.space] || 'Personal';
+const title = () => scopeTitles[current.scope] || nameOf(lib.get(current.scope));
+const shared = (r) => lib.ancestors(r).some((x) => x.f.share_id || +x.f.is_shared);
+const notes = () =>
+    lib
+        .all(1)
+        .filter(
+            (n) =>
+                lib.visible(n) &&
+                lib.space(n) === prefs.space &&
+                !lib.trash(n) &&
+                !templates(lib.get(n.f.parent_id)) &&
+                !n.conflict,
+        );
+const members = (n, id) => n.f.parent_id === id || lib.org['member.' + n.id + '.' + id] != null;
+const books = () =>
+    lib
+        .all(2)
+        .filter((b) => lib.visible(b) && lib.space(b) === prefs.space && !lib.trash(b))
+        .sort((a, b) => a.title.localeCompare(b.title));
+const starred = (r) => lib.org['star.' + r.id] === '1';
+// A star can also be part of a synced title. Hide that prefix in Quick
+// Access labels without renaming the note or changing its searchable text.
+const noteLabel = (r) =>
+    r.type === 1 && starred(r) ? nameOf(r).replace(/^[⭐★]\uFE0F?\s*/u, '') || nameOf(r) : nameOf(r);
+const pinned = (r) => lib.org['pin.' + r.id] === '1';
+function pinIcon(r) {
+    if (!pinned(r)) return null;
+    const pin = icon('pin');
+    pin.classList.add('notePin');
+    return pin;
+}
+function cover(r) {
+    const value = lib.org['cover.' + r.id];
+    const img = el('img');
+    img.alt = '';
+    img.src = /^data:image\/(png|jpeg);base64,/.test(value)
+        ? value
+        : 'covers/' +
+          (covers.includes(value) ? value : covers[parseInt(r.id.slice(0, 4), 16) % covers.length]) +
+          '.png';
+    return img;
+}
+const previewCache = new WeakMap();
+function plain(n) {
+    if (!previewCache.has(n))
+        previewCache.set(n, phoneWriter.revisionText({ body: n.body, format: +n.f.markup_language || 1 }));
+    return previewCache.get(n);
+}
+const date = (ms) =>
+    new Date(+ms).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+const shortDate = (ms) =>
+    date(ms) === date(Date.now())
+        ? new Date(+ms).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })
+        : date(ms);
+async function go(scope, query = '') {
+    if (busy) return toast('Finishing sync…');
+    await flush();
+    stack.push({ ...current, scroll: library.scrollTop });
+    current = { scope, query };
+    render();
+}
+async function flush() {
+    if (current.note) await phoneWriter.flush();
+}
+async function back() {
+    const crop = $("dialog.lon-crop[open]");
+    if (crop) return crop.querySelector('[aria-label="Cancel"]').click();
+    if (endFind && !sheet.open) return endFind();
+    if (sheet.open) {
+        close();
+        return;
+    }
+    if (current.note && nav.hidden) {
+        nav.hidden = false;
+        return;
+    }
+    if (locked) return native('home');
+    if (current.query && !current.note) {
+        current.query = '';
+        render();
+        return;
+    }
+    if (!stack.length) return native('home');
+    await flush();
+    current = stack.pop();
+    render();
+    if (prefs.unreadable?.length || needsSync) scheduleSync();
+}
+const wide = matchMedia('(min-width:760px)'),
+    large = matchMedia('(min-width:1060px)');
+function split() {
+    const panes = wide.matches && !locked;
+    const detail = panes && current.note && current.scope !== 'home';
+    const rail = panes && current.scope !== 'home' && (!detail || large.matches);
+    document.body.classList.toggle('split', !!(rail || detail));
+    document.body.classList.toggle('listOnly', !!(detail && !rail));
+    document.body.classList.toggle('triple', !!(detail && rail));
+    $('#rail').hidden = !rail;
+    $('#column').hidden = !detail;
+    $('.railRows').replaceChildren();
+    $('.listRows').replaceChildren();
+    $('.railNav').replaceChildren();
+    $('.listNav').replaceChildren();
+    if (rail) tree($('.railNav'), $('.railRows'));
+    if (detail) list($('.listNav'), $('.listRows'));
+}
+wide.onchange = large.onchange = split;
+function render() {
+    endFind?.();
+    split();
+    if (locked) return lockScreen();
+    const editing = !!current.note;
+    writer.hidden = !editing;
+    library.hidden = editing;
+    if (editing) return renderNote();
+    phoneWriter.clear();
+    generation = '';
+    library.replaceChildren();
+    nav.hidden = false;
+    if (current.scope === 'home') tree();
+    else list();
+    library.scrollTop = current.scroll || 0;
+}
+function tree(nav = $('#nav'), library = $('#library')) {
+    nav.replaceChildren(
+        cluster(tool('sync', 'Synchronize', sync)),
+        button(
+            'Switch space, ' + spaceTitle(),
+            spaces,
+            'title space',
+            el('span', '', spaceTitle()),
+            icon('down'),
+        ),
+        cluster(
+            tool('menu', 'Library actions', () =>
+                menu('Library actions', [
+                    ['Organize sidebar', organize],
+                    ['Manage tags', manageTags],
+                    ['Sync and recovery', recovery],
+                    ['New notebook', () => newBook()],
+                    ['Import Markdown', importMarkdown],
+                    ['Import portable ZIP', importZip],
+                    ['Import portable folder', () => importPortable(true)],
+                ]),
+            ),
+            tool('gear', 'Settings', settings),
+        ),
+    );
+    const all = notes(),
+        folders = books(),
+        tints = ['#147de0', '#b174c0', '#158568', '#d48921', '#df5769'];
+    function row(id, key, label, count, depth = 0, fold, fn, extra, tint) {
+        const book = lib.get(id);
+        const image =
+            book?.type === 1
+                ? pinIcon(book)
+                : book?.type === 2 && ['classic', 'premium'].includes(prefs.tree)
+                  ? cover(book)
+                  : key && icon(key);
+        const tap = button(
+            label,
+            fn || (() => go(id)),
+            'label',
+            image,
+            el('span', '', label),
+            count == null ? null : el('small', '', String(count)),
+        );
+        if (book) context(tap, () => actions(book));
+        const line = el('div', 'tree' + (!depth ? ' head' : ' branch'), tap);
+        if (id === current.scope) line.classList.add('activeRow');
+        line.style.setProperty('--depth', String(Math.min(7, depth)));
+        if (tint) line.style.setProperty('--tint', tint);
+        if (fold) {
+            const b = button(
+                (fold.open ? 'Collapse ' : 'Expand ') + label,
+                fold.fn,
+                'fold',
+                icon(fold.open ? 'down' : 'right'),
+            );
+            b.setAttribute('aria-expanded', String(fold.open));
+            line.append(b);
+        }
+        if (extra) line.append(extra);
+        library.append(line);
+        return tap;
+    }
+    function fold(key) {
+        return {
+            open: !!prefs[key],
+            fn: async () => {
+                await lib.configure({ [key]: !prefs[key] });
+                refresh();
+            },
+        };
+    }
+    const count = lib.syncQueue().conflicts;
+    if (count) {
+        const label = count === 1 ? 'Review conflict' : 'Review ' + count + ' conflicts';
+        library.append(
+            button(label, reviewConflicts, 'conflictShortcut', el('strong', '', label), icon('right')),
+        );
+    }
+    row('all', 'all', 'All Notes', all.length);
+    row('tasks', 'tasks', 'To-do', null, 0, null, null, null, '#e44843');
+    row('quick', 'quick', 'Quick Access', null, 0, fold('showQuick'), null, null, '#eb951a');
+    if (prefs.showQuick) {
+        for (const [k, v] of Object.entries(lib.org))
+            if (k.startsWith('search.')) {
+                const search = parseJSON(v);
+                if (search.spaceId === prefs.space && typeof search.query === 'string')
+                    context(
+                        row(k, 'search', search.name, null, 1, null, () =>
+                            savedScope(search.scope)
+                                ? go(savedScope(search.scope), search.query)
+                                : problem('Search scope unavailable.'),
+                        ),
+                        () =>
+                            menu(search.name, [
+                                [
+                                    'Rename saved search',
+                                    () =>
+                                        ask(
+                                            'Rename saved search',
+                                            'Name',
+                                            (name) => saveSearch(k, { ...search, name }),
+                                            search.name,
+                                        ),
+                                ],
+                                ['Remove saved search', () => setOrg(k, null), true],
+                            ]),
+                    );
+            }
+        for (const r of [...folders, ...all].filter(starred))
+            row(
+                r.id,
+                r.type === 1 ? null : 'folder',
+                noteLabel(r),
+                null,
+                1,
+                null,
+                r.type === 1 ? () => openNote(r) : null,
+            );
+    }
+    const plus = tool('plus', 'New notebook', () => newBook());
+    plus.className = 'extra';
+    row('shelf', 'shelf', 'Notebooks', null, 0, null, null, plus);
+    function children(parent, depth, branch) {
+        const list = ordered(
+            folders.filter((r) => (r.f.parent_id || '') === parent && shown(r)),
+            'tree.' + (parent || prefs.space),
+        );
+        list.forEach((r, i) => {
+            const open = prefs.opened.includes(r.id),
+                tint = branch || tints[i % tints.length];
+            const expand = async () => {
+                const opened = open
+                    ? prefs.opened.filter((id) => !lib.ancestors(lib.get(id)).includes(r))
+                    : [...prefs.opened, r.id];
+                await lib.configure({ opened });
+                refresh();
+            };
+            row(
+                r.id,
+                'folder',
+                nameOf(r),
+                all.filter((n) => members(n, r.id)).length,
+                depth,
+                folders.some((b) => b.f.parent_id === r.id) ? { open, fn: expand } : null,
+                null,
+                null,
+                prefs.tree === 'color' ? tint : null,
+            );
+            if (open) children(r.id, depth + 1, tint);
+        });
+    }
+    children('', 1);
+    row('shared', 'shared', 'Shared Notebooks');
+    row('tags', 'tags', 'Tags', null, 0, fold('showTags'), fold('showTags').fn);
+    if (prefs.showTags) {
+        const tags = ordered(
+            lib.all(5).filter((t) => shown(t) && all.some((n) => lib.tags(n.id).includes(t))),
+            'labels.' + prefs.space,
+        );
+        if (!tags.length) library.append(text('No tags in this space'));
+        for (const t of tags) row(t.id, 'tags', nameOf(t), null, 1);
+    }
+    row('templates', 'templates', 'Templates');
+    row('trash', 'trash', 'Trash');
+    if (prefs.locked.length && !lib.unlocked)
+        row('unlock', 'lock', 'Unlock protected items', null, 0, null, unlock);
+    if (prefs.connected && !prefs.upload) library.append(button('Download only · Manage uploads', recovery));
+    else if (prefs.error && !autoRunning) library.append(button('Sync needs attention', recovery));
+    library.append(
+        el(
+            'div',
+            'dock',
+            tool('search', 'Search', async () => {
+                await go('all');
+                $('.search input')?.focus();
+            }),
+            button('Capture', capture, '', icon('clip'), 'Capture'),
+            button('New Note', () => create(), 'new', icon('compose'), 'New Note'),
+        ),
+    );
+}
+function refresh() {
+    if (!current.note) {
+        current.scroll = library.scrollTop;
+        render();
+    } else split();
+}
+async function setOrg(key, value) {
+    await lib.save(lib.organization(key, value));
+    refresh();
+}
+function spaces() {
+    const entries = [
+        ['personal', 'Personal'],
+        ...Object.entries(lib.org)
+            .filter(([k]) => k.startsWith('space.'))
+            .map(([k, v]) => [k.slice(6), v]),
+    ];
+    menu('Spaces', [
+        ...entries.map(([id, name]) => [
+            name,
+            async () => {
+                await flush();
+                await lib.configure({ space: id });
+                current = { scope: 'home', query: '' };
+                stack = [];
+                render();
+            },
+        ]),
+        [
+            'New space',
+            () =>
+                ask('New space', 'Name', async (name) => {
+                    const id = uid();
+                    await setOrg('space.' + id, name);
+                    await lib.configure({ space: id });
+                    refresh();
+                }),
+        ],
+    ]);
+}
+function shown(r) {
+    const key = 'muted.' + r.id;
+    return lib.times[key] ? lib.org[key] !== '1' : !prefs.hidden?.includes(r.id);
+}
+function ordered(rows, key) {
+    const order = lib.times[key] ? (lib.org[key] || '').split(',') : prefs.sidebar || [];
+    const ranks = new Map(order.map((id, i) => [id, i]));
+    return [...rows].sort((a, b) => (ranks.get(a.id) ?? Infinity) - (ranks.get(b.id) ?? Infinity));
+}
+function organize(query = '') {
+    const input = field('Find a notebook or tag', query, 'search'),
+        list = el('div');
+    function draw() {
+        list.replaceChildren();
+        const folders = books(),
+            seen = new Set();
+        function group(title, key, rows) {
+            const full = ordered(rows, key);
+            const section = card();
+            full.forEach((r, i) => {
+                if (!nameOf(r).toLowerCase().includes(input.value.toLowerCase())) return;
+                async function shift(delta) {
+                    if (!full[i + delta]) return;
+                    const ids = full.map((row) => row.id);
+                    ids.splice(i + delta, 0, ...ids.splice(i, 1));
+                    const missing = (lib.org[key] || '').split(',').filter((id) => id && !ids.includes(id));
+                    await setOrg(key, [...ids, ...missing].join(','));
+                    draw();
+                }
+                section.append(
+                    el(
+                        'div',
+                        'setting',
+                        button((shown(r) ? 'Hide ' : 'Show ') + nameOf(r), async () => {
+                            await setOrg('muted.' + r.id, shown(r) ? '1' : null);
+                            draw();
+                        }),
+                        i > 0 && button('Move earlier', () => shift(-1), '', '↑'),
+                        i < full.length - 1 && button('Move later', () => shift(1), '', '↓'),
+                    ),
+                );
+            });
+            if (section.children.length) list.append(el('h3', '', title), section);
+            return full;
+        }
+        function walk(parent) {
+            if (seen.has(parent)) return;
+            seen.add(parent);
+            const children = folders.filter((b) => (b.f.parent_id || '') === parent);
+            if (!children.length) return;
+            for (const r of group(
+                parent ? nameOf(lib.get(parent)) : 'Notebooks',
+                'tree.' + (parent || prefs.space),
+                children,
+            ))
+                walk(r.id);
+        }
+        walk('');
+        group('Tags', 'labels.' + prefs.space, lib.all(5));
+    }
+    input.oninput = draw;
+    draw();
+    modal('Organize sidebar', input, list);
+}
+function manageTags() {
+    menu('Manage tags', [
+        [
+            'New tag',
+            () =>
+                ask('New tag', 'Name', async (title) => {
+                    await lib.save(make(5, title.toLowerCase()));
+                    refresh();
+                }),
+        ],
+        ...lib.all(5).map((t) => [
+            nameOf(t),
+            () =>
+                ask(
+                    'Rename tag',
+                    'Name',
+                    async (title) => {
+                        await lib.save(edit(t, { title }));
+                        refresh();
+                    },
+                    t.title,
+                ),
+        ]),
+    ]);
+}
+function newBook(parent = '') {
+    ask(parent ? 'New subnotebook' : 'New notebook', 'Notebook name', async (name) => {
+        await lib.notebook(name, parent);
+        if (parent)
+            await lib.configure({
+                opened: [...new Set([...prefs.opened, ...lib.ancestors(lib.get(parent)).map((x) => x.id)])],
+            });
+        refresh();
+    });
+}
+function sortKey() {
+    const r = lib.get(current.scope);
+    return (
+        'sort.' +
+        (r?.type === 2 ? 'book:' + r.id : r?.type === 5 ? 'tag:' + prefs.space + ':' + r.id : 'default')
+    );
+}
+function results() {
+    const id = current.scope,
+        query = (current.query || '').toLowerCase(),
+        r = lib.get(id);
+    let rows = notes();
+    if (query.includes('is:conflict'))
+        rows = lib.all(1).filter((n) => n.conflict && lib.visible(n) && lib.space(n) === prefs.space);
+    if (id === 'trash')
+        rows = [...lib.all(2), ...lib.all(1)].filter(
+            (n) => lib.visible(n) && lib.space(n) === prefs.space && +n.f.deleted_time,
+        );
+    if (id === 'templates')
+        rows = lib.all(1).filter((n) => lib.visible(n) && !lib.trash(n) && templates(lib.get(n.f.parent_id)));
+    if (id === 'tasks') rows = rows.filter((n) => pendingTasks(n).length);
+    if (id === 'quick') rows = rows.filter(starred);
+    if (r?.type === 2) rows = rows.filter((n) => members(n, id));
+    if (r?.type === 5) rows = rows.filter((n) => lib.tags(n.id).includes(r));
+    if (query)
+        rows = rows.filter((n) => {
+            const words = (
+                n.title +
+                ' ' +
+                plain(n) +
+                ' ' +
+                links(n)
+                    .map((id) => lib.get(id))
+                    .filter((item) => item?.type === 4 && (item.f.share_id || '') === (n.f.share_id || ''))
+                    .map(nameOf)
+                    .join(' ') +
+                ' ' +
+                lib
+                    .tags(n.id)
+                    .map((t) => '#' + t.title)
+                    .join(' ')
+            ).toLowerCase();
+            return query
+                .split(/\s+/)
+                .every((term) => (Object.hasOwn(filters, term) ? filters[term][1](n) : words.includes(term)));
+        });
+    const [key, dir] = (lib.org[sortKey()] || lib.org['sort.default'] || 'updated:desc').split(':');
+    const manual = (lib.org['order.' + id] || '').split(',');
+    const index = (n) => (manual.includes(n.id) ? manual.indexOf(n.id) : Infinity);
+    return rows.sort(
+        (a, b) =>
+            Number(pinned(b)) - Number(pinned(a)) ||
+            (!lib.org[sortKey()] && index(a) - index(b)) ||
+            (dir === 'asc' ? 1 : -1) *
+                (key === 'title' ? a.title.localeCompare(b.title) : +a.f[key + '_time'] - b.f[key + '_time']),
+    );
+}
+function list(nav = $('#nav'), library = $('#library')) {
+    const id = current.scope;
+    const plus =
+        id === 'shelf'
+            ? tool('plus', 'New notebook', () => newBook())
+            : !['trash', 'shared'].includes(id) &&
+              tool('compose', 'New Note', () => create(id === 'tasks' ? 'check' : ''));
+    nav.replaceChildren(
+        cluster(tool('back', 'Back', back)),
+        button(title(), recovery, 'title', el('span', '', title()), el('small', 'syncStatus', syncLabel())),
+        cluster(tool('menu', 'List options', listOptions), plus),
+    );
+    const input = field('Search ' + title() + ' · ' + spaceTitle(), current.query, 'search');
+    const content = el('div', 'results');
+    library.append(el('label', 'search', icon('search'), input), content);
+    function draw() {
+        content.replaceChildren();
+        if (id === 'shelf' || id === 'shared') {
+            const subset = books().filter(
+                (b) =>
+                    (id !== 'shared' || shared(b)) &&
+                    b.title.toLowerCase().includes(current.query.toLowerCase()),
+            );
+            content.append(
+                el(
+                    'div',
+                    'grid',
+                    ...subset.map((r) =>
+                        context(
+                            button(r.title, () => go(r.id), '', cover(r), r.title),
+                            () => actions(r),
+                        ),
+                    ),
+                ),
+            );
+            if (!subset.length)
+                content.append(empty(id === 'shared' ? 'No shared notebooks' : 'No notebooks', 'folder'));
+            return;
+        }
+        const children = ordered(
+            books().filter((b) => b.f.parent_id === id && shown(b)),
+            'tree.' + id,
+        );
+        if (!current.query && children.length && !prefs.noChildren) {
+            const all = notes();
+            content.append(
+                el(
+                    'div',
+                    'children',
+                    ...children.map((b) =>
+                        context(
+                            button(
+                                b.title,
+                                () => go(b.id),
+                                'child',
+                                cover(b),
+                                b.title,
+                                el('small', '', String(all.filter((n) => members(n, b.id)).length)),
+                                icon('right'),
+                            ),
+                            () => actions(b),
+                        ),
+                    ),
+                ),
+            );
+        }
+        const rows = results();
+        if (!rows.length && !content.childElementCount)
+            content.append(
+                empty(current.query ? 'No results' : id === 'trash' ? 'Trash is empty' : 'No notes', 'note'),
+            );
+        for (const n of rows) {
+            const book = id === n.f.parent_id ? '' : lib.get(n.f.parent_id)?.title;
+            const preview =
+                !prefs.compact && n.type === 1
+                    ? el('div', 'preview', [book, plain(n).slice(0, 180)].filter(Boolean).join(' · '))
+                    : null;
+            const pin = pinIcon(n);
+            const line = el(
+                'div',
+                'line',
+                el('strong', '', pin, noteLabel(n)),
+                el('small', '', shortDate(n.f.updated_time)),
+            );
+            const entry = button(
+                (pinned(n) ? 'Pinned, ' : '') + nameOf(n),
+                () => (n.type === 1 ? openNote(n) : actions(n)),
+                'entry',
+                line,
+                preview,
+            );
+            if (current.note === n.id) entry.classList.add('activeRow');
+            context(entry, () => actions(n));
+            content.append(entry);
+            if (id === 'tasks')
+                for (const task of pendingTasks(n)) {
+                    const check = button(task.text, () => finishTask(n, task.index), 'task', '☐', task.text);
+                    check.disabled = !lib.writable(n);
+                    content.append(check);
+                }
+        }
+    }
+    input.oninput = () => {
+        current.query = input.value;
+        draw();
+    };
+    draw();
+}
+function empty(label, image) {
+    return el(
+        'div',
+        'empty',
+        icon(image),
+        el('h2', '', label),
+        !current.query &&
+            !['shared', 'trash'].includes(current.scope) &&
+            button(current.scope === 'shelf' ? 'New notebook' : 'New Note', () =>
+                current.scope === 'shelf' ? newBook() : create(),
+            ),
+    );
+}
+function listOptions() {
+    const book = lib.get(current.scope);
+    menu('List options', [
+        book?.type === 2 && ['Notebook actions', () => actions(book)],
+        ['Search filters', searchFilters],
+        current.scope === 'trash' && !current.query && ['Empty Trash', emptyTrash, true],
+        !['shelf', 'shared', 'trash'].includes(current.scope) && ['Select notes', batch],
+        [
+            'Sort notes',
+            () =>
+                menu('Sort notes', [
+                    ...['updated', 'created', 'title'].flatMap((key) =>
+                        ['desc', 'asc'].map((dir) => [
+                            key + ' · ' + (dir === 'asc' ? 'ascending' : 'descending'),
+                            () => setOrg(sortKey(), key + ':' + dir),
+                        ]),
+                    ),
+                    ['Use default sort', () => setOrg(sortKey(), null)],
+                ]),
+        ],
+        book?.type === 2 && ['Arrange manually', arrange],
+        [
+            prefs.compact ? 'Show note previews' : 'Use compact list',
+            async () => {
+                await lib.configure({ compact: !prefs.compact });
+                refresh();
+            },
+        ],
+        [
+            prefs.noChildren ? 'Show subnotebooks' : 'Hide subnotebooks',
+            async () => {
+                await lib.configure({ noChildren: !prefs.noChildren });
+                refresh();
+            },
+        ],
+        current.query &&
+            !['shelf', 'shared'].includes(current.scope) && [
+                'Search all notes in ' + spaceTitle(),
+                () => go('all', current.query),
+            ],
+        current.query &&
+            !['shelf', 'shared'].includes(current.scope) && [
+                'Save search',
+                () =>
+                    ask(
+                        'Save search',
+                        'Name',
+                        (name) => {
+                            const id = uid();
+                            return saveSearch('search.' + id, {
+                                id,
+                                name,
+                                scope: searchScope(),
+                                spaceId: prefs.space,
+                                query: current.query,
+                            });
+                        },
+                        current.query,
+                    ),
+            ],
+        !['shared', 'shelf', 'trash'].includes(current.scope) && [
+            'Export notes…',
+            () => exportSelection(results(), !current.query && lib.get(current.scope)?.type === 2),
+        ],
+        ['New checklist', () => create('check')],
+        ['New from template', chooseTemplate],
+        ['Import Markdown', importMarkdown],
+        ['Import portable ZIP', importZip],
+        ['Import portable folder', () => importPortable(true)],
+        ['Sync and recovery', recovery],
+        ['Settings', settings],
+    ]);
+}
+function arrange() {
+    const rows = results();
+    modal(
+        'Arrange manually',
+        text('Tap a title to move it up.'),
+        card(
+            ...rows.map((r, i) =>
+                button('↑  ' + nameOf(r), async () => {
+                    if (!i) return;
+                    rows.splice(i - 1, 0, ...rows.splice(i, 1));
+                    await setOrg(sortKey(), null);
+                    await setOrg('order.' + current.scope, rows.map((r) => r.id).join(','));
+                    arrange();
+                }),
+            ),
+        ),
+    );
+}
+function captureSettings() {
+    const key = 'inbox.' + prefs.space;
+    menu('Capture destination', [
+        ['Default Inbox', () => lib.configure({ [key]: null })],
+        ...books()
+            .filter((r) => lib.writable(r) && !lib.protected(r) && !shared(r))
+            .map((r) => [r.title, () => lib.configure({ [key]: r.id })]),
+    ]);
+}
+async function destination() {
+    if (current.scope === 'templates') {
+        let folder = lib.all(2).find(templates);
+        if (!folder) {
+            folder = make(2, 'Lots of Notes Templates', {
+                parent_id: '',
+                user_data: JSON.stringify({
+                    'net.lotsofnotes.mac-desktop': { templateCatalog: { v: 1, t: Date.now() } },
+                }),
+            });
+            await lib.save(folder);
+        }
+        return folder.id;
+    }
+    const book = lib.get(current.scope);
+    if (book?.type === 2 && lib.writable(book)) return book.id;
+    if (book?.type === 2) throw Error('This notebook is read-only.');
+    return privateDestination();
+}
+async function privateDestination() {
+    const selected = prefs['inbox.' + prefs.space];
+    if (
+        selected &&
+        books().some((r) => r.id === selected && lib.writable(r) && !lib.protected(r) && !shared(r))
+    )
+        return selected;
+    return (
+        books().find(
+            (b) =>
+                b.title === 'Inbox' && !b.f.parent_id && lib.writable(b) && !shared(b) && !lib.protected(b),
+        ) || (await lib.notebook('Inbox'))
+    ).id;
+}
+async function create(kind = '', title = '', body = '', format = 2) {
+    if (busy) throw Error('Finish syncing first.');
+    if (body && lib.get(current.scope) && shared(lib.get(current.scope)) && body.includes(':/'))
+        throw Error('Choose a private notebook for a template containing links or files.');
+    if (kind === 'check') body = '<ul class="joplin-checklist"><li><input type="checkbox"> </li></ul>';
+    const r = await lib.note(await destination(), title, body, format);
+    if (lib.get(current.scope)?.type === 5) await lib.tag(r.id, lib.get(current.scope).title);
+    await openNote(r);
+    if (!body && !title) requestAnimationFrame(() => $('.lon-title')?.focus());
+}
+async function openNote(r, anchor = '') {
+    if (busy) return toast('Finishing sync…');
+    if (!lib.visible(r)) return toast('Note unavailable');
+    if (r.conflict) return conflict(r);
+    await flush();
+    stack.push({ ...current, scroll: library.scrollTop });
+    current = {
+        scope: current.scope === 'home' ? 'all' : current.scope,
+        query: current.query || '',
+        note: r.id,
+        anchor,
+    };
+    render();
+}
+// Keep find confined to the current editor, including in a three-column window.
+// CSS Highlights leave the editable DOM and undo stack untouched.
+let endFind = null;
+function findInNote() {
+    if (!CSS.highlights || !window.Highlight) return native('find');
+    if (endFind) {
+        $('#noteFind input')?.focus();
+        return;
+    }
+    const original = [...nav.childNodes],
+        hidden = nav.hidden;
+    const input = field('Find in note', '', 'search'),
+        status = el('span', '');
+    status.setAttribute('aria-live', 'polite');
+    let hits = [],
+        at = 0;
+    function show(direction) {
+        if (!hits.length) {
+            status.textContent = input.value ? 'No match' : '';
+            CSS.highlights.delete('note-hit');
+            return;
+        }
+        at = (at + direction + hits.length) % hits.length;
+        status.textContent = at + 1 + ' / ' + hits.length;
+        const range = hits[at];
+        CSS.highlights.set('note-hit', new Highlight(range));
+        const element = range.startContainer.parentElement;
+        let parent = element;
+        while (parent && parent !== writer) {
+            if (
+                parent.scrollHeight > parent.clientHeight &&
+                /scroll|auto/.test(getComputedStyle(parent).overflowY)
+            ) {
+                const bounds = parent.getBoundingClientRect();
+                parent.scrollTop += range.getBoundingClientRect().top - bounds.top - bounds.height * 0.4;
+                break;
+            }
+            parent = parent.parentElement;
+        }
+    }
+    function find() {
+        hits = [];
+        at = 0;
+        if (input.value) {
+            const pattern = new RegExp(input.value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'giu');
+            for (const root of writer.querySelectorAll('.lon-rich,.lon-title')) {
+                const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+                while (walker.nextNode()) {
+                    const node = walker.currentNode;
+                    if (
+                        !node.parentElement.getClientRects().length ||
+                        node.parentElement.closest('button,[hidden],script,style')
+                    )
+                        continue;
+                    for (const m of node.data.matchAll(pattern)) {
+                        const range = new Range();
+                        range.setStart(node, m.index);
+                        range.setEnd(node, m.index + m[0].length);
+                        hits.push(range);
+                    }
+                }
+            }
+        }
+        show(0);
+    }
+    const observer = new MutationObserver(() => {
+        if (input.value) find();
+    });
+    observer.observe(writer, { childList: true, characterData: true, subtree: true });
+    endFind = () => {
+        observer.disconnect();
+        CSS.highlights.delete('note-hit');
+        nav.replaceChildren(...original);
+        nav.hidden = hidden;
+        endFind = null;
+    };
+    input.oninput = find;
+    input.onkeydown = (e) => {
+        if (e.key === 'Escape') {
+            e.preventDefault();
+            e.stopPropagation();
+            endFind();
+        }
+        if (e.key === 'Enter') {
+            e.preventDefault();
+            show(e.shiftKey ? -1 : 1);
+        }
+    };
+    nav.hidden = false;
+    const bar = el(
+        'div',
+        '',
+        input,
+        status,
+        button('Previous match', () => show(-1), '', '↑'),
+        button('Next match', () => show(1), '', '↓'),
+        button('Close find', endFind, '', '×'),
+    );
+    bar.id = 'noteFind';
+    nav.replaceChildren(bar);
+    input.focus();
+}
+function renderNote() {
+    const r = lib.get(current.note);
+    if (!lib.visible(r)) {
+        current = stack.pop() || { scope: 'home' };
+        return render();
+    }
+    nav.hidden = false;
+    nav.replaceChildren(
+        cluster(tool('back', 'Back', back)),
+        el('span'),
+        cluster(
+            tool('search', 'Find', findInNote),
+            tool('info', 'Note information', information),
+            tool('more', 'Note actions', async () => {
+                await flush();
+                actions(lib.get(current.note));
+            }),
+        ),
+    );
+    generation = uid();
+    phoneWriter.open({
+        id: r.id,
+        title: r.title,
+        body: r.body,
+        markupLanguage: +r.f.markup_language || 1,
+        notebookId: r.f.parent_id,
+        generation,
+        anchor: current.anchor || '',
+        readOnly: !lib.writable(r),
+        readOnlyLabel: 'Read only',
+        typewriter: prefs.typewriter,
+        readFirst: prefs.readFirst,
+        trackPosition: true,
+        position: position?.id === r.id ? position : null,
+    });
+}
+function capture() {
+    menu('Capture', [
+        ['New note', () => create()],
+        ['Capture inbox (' + (prefs.inboxQueue?.length || 0) + ')', captureInbox],
+        ['Checklist', () => create('check')],
+        ['From template', chooseTemplate],
+        ['Import Markdown', importMarkdown],
+        ['Import portable ZIP', importZip],
+        ['Import portable folder', () => importPortable(true)],
+        ['Import files', () => pick('file', true)],
+        ['Photos', () => pick('photo', true)],
+        ['Take a photo', () => camera(false, true)],
+        ['Scan document', () => camera(true, true)],
+        ['Drawing', () => drawing(true)],
+    ]);
+}
+function chooseTemplate() {
+    const list = lib
+        .all(1)
+        .filter((r) => templates(lib.get(r.f.parent_id)) && lib.visible(r) && !lib.trash(r));
+    if (!list.length) return problem('Save a note as a template from Note actions first.');
+    menu(
+        'Templates',
+        list.map((r) => [nameOf(r), () => create('', r.title, r.body, +r.f.markup_language || 1)]),
+    );
+}
+async function importMarkdown() {
+    const files = await native('pick');
+    if (!files) return;
+    if (files.some((f) => f.markdown == null) || files.reduce((sum, f) => sum + f.size, 0) > 67108864)
+        throw Error('Choose Markdown files up to 16 MB each and 64 MB total.');
+    const parent = await destination();
+    for (const f of files) await lib.note(parent, f.title.replace(/\.m(arkdown|d)$/i, ''), f.markdown, 1);
+    refresh();
+    toast('Imported ' + files.length);
+}
+async function attach(files, newNote = false) {
+    if (!files?.length) return;
+    if (newNote) await create('', files[0].title);
+    const noteID = current.note,
+        session = generation;
+    if (!noteID || !lib.writable(lib.get(noteID))) throw Error('Choose a writable note.');
+    for (const f of files) {
+        const fields = {
+            mime: f.mime,
+            size: String(f.size),
+            file_extension: f.title.includes('.') ? f.title.split('.').pop() : '',
+            encryption_blob_encrypted: '0',
+        };
+        const item = make(4, f.title, fields, '', f.id);
+        if (lib.get(noteID).f.share_id) {
+            item.f.share_id = lib.get(noteID).f.share_id;
+            item.writableShare = true;
+        }
+        await lib.save(item);
+        if (session !== generation) throw Error('The note changed. Please add the file again.');
+        phoneWriter.insert({
+            id: f.id,
+            title: f.title,
+            isImage: f.mime.startsWith('image/'),
+            noteID,
+            generation,
+        });
+    }
+}
+async function pick(kind, newNote = false) {
+    const session = generation,
+        files = await native('pick', { mime: kind === 'photo' ? 'image/*' : '*/*' });
+    if (session === generation) await attach(files, newNote);
+}
+async function camera(scan, newNote = false) {
+    if (scan) return scanner(newNote);
+    const session = generation,
+        result = await native('camera', { scan });
+    if (result && session === generation) await attach([result], newNote);
+}
+function kindOf(r) {
+    const mime = r.f.mime || '';
+    if (/\.o?xps$/i.test(r.title) || /xps/i.test(mime)) return 'xps';
+    if (mime === 'application/pdf' || /\.pdf$/i.test(r.title)) return 'pdf';
+    if (/^image\/(?!svg)/.test(mime)) return 'image';
+    if (/^text\/|^application\/json/.test(mime)) return 'text';
+    return 'file';
+}
+async function attachment(name, p, r, session) {
+    const resource = lib.get(p.id);
+    if (
+        !resource ||
+        resource.type !== 4 ||
+        (resource.f.share_id || '') !== (r.f.share_id || '') ||
+        (!r.body.includes(':/' + p.id) && !$('.lon-rich')?.innerHTML.includes(p.id))
+    )
+        return null;
+    const id = p.id,
+        kind = kindOf(resource),
+        size = +resource.f.size;
+    let local = await native('exists', { id, touch: true });
+    if (!local && ['download', 'saveAttachment', 'reference', 'openResource'].includes(name)) {
+        if (!prefs.connected) throw Error('Connect to download this attachment.');
+        checked(await server('binary', { id, size }));
+        local = true;
+    }
+    if (generation !== session) throw Error('The note changed.');
+    const title = resource.title,
+        mime = resource.f.mime || 'application/octet-stream',
+        supported = kind !== 'file';
+    if (name === 'saveAttachment') {
+        if (!p.framing) return native('save', { id, title, mime });
+        if (kind !== 'image' || !window.LotsAttachments.framing(p.framing)) throw Error('Invalid crop.');
+        return native('save', { id, title: 'Edited photo.png', mime: 'image/png', framing: p.framing });
+    }
+    if (name === 'reference' || name === 'openResource') {
+        if (supported) {
+            const data = await native('preview', { id, kind, page: 1, side: 1600 });
+            const img = el('img');
+            img.style.width = '100%';
+            if (data.dataUrl) img.src = data.dataUrl;
+            modal(
+                title,
+                data.dataUrl ? img : text(data.text || 'Use the inline preview to read this document.'),
+                card(button('Save to Files…', () => native('save', { id, title, mime }))),
+            );
+        } else await native('save', { id, title, mime });
+        return;
+    }
+    if (name === 'xpsRange') return native('range', p);
+    const meta = {
+        id,
+        title,
+        mime,
+        kind,
+        size,
+        local,
+        previewSupported: supported,
+        canPreview: local && supported,
+        state: !local ? 'missing' : supported ? 'ready' : 'unsupported',
+    };
+    if (name === 'preview' && meta.canPreview) Object.assign(meta, await native('preview', { ...p, kind }));
+    return meta;
+}
+async function message({ name, noteID, generation: session, payload: p }) {
+    if (name === 'ready') return;
+    if (!noteID || session !== generation || current.note !== noteID || locked)
+        throw Error('Note unavailable');
+    const r = lib.get(noteID);
+    switch (name) {
+        case 'change':
+            return lib.change(noteID, p.title, p.body, p.markupLanguage);
+        case 'position':
+            position = { ...p, id: noteID };
+            return;
+        case 'preference':
+            if (['typewriter', 'readFirst'].includes(p.key)) await lib.configure({ [p.key]: !!p.value });
+            return;
+        case 'suggest':
+            return (p.prefix === '#' ? lib.all(5) : notes())
+                .filter((n) => n.id !== r.id)
+                .map((n) => ({ id: n.id, title: n.title, notebook: lib.get(n.f.parent_id)?.title || '' }));
+        case 'addTag':
+            if (shared(r)) throw Error('Tags are private.');
+            return lib.tag(noteID, p.title);
+        case 'newLinkedNote':
+            return (await lib.note(r.f.parent_id, p.title)).id;
+        case 'copyHeading':
+            return native('copy', { text: p.link });
+        case 'pickNote':
+            return new Promise((resolve) => {
+                const cancel = () => resolve(null);
+                sheet.addEventListener('close', cancel, { once: true });
+                modal(
+                    'Link to a note',
+                    card(
+                        ...notes()
+                            .filter((n) => n.id !== noteID)
+                            .map((n) =>
+                                button(nameOf(n), () => {
+                                    resolve({ id: n.id, title: n.title });
+                                    close();
+                                }),
+                            ),
+                    ),
+                );
+            });
+        case 'protectSource':
+            await lib.save({
+                ...r,
+                history: [
+                    { time: Date.now(), title: r.title, body: r.body, format: +r.f.markup_language || 1 },
+                    ...(r.history || []),
+                ],
+            });
+            return true;
+        case 'attach':
+            return menu('Insert', [
+                ['Choose file', () => pick('file')],
+                ['Photo library', () => pick('photo')],
+                ['Take a photo', () => camera(false)],
+                ['Scan document', () => camera(true)],
+                ['Drawing', () => drawing()],
+            ]);
+        case 'external':
+        case 'video':
+            return p.url?.startsWith('lotsofnotes://') ? link(p.url) : native('external', { url: p.url });
+        case 'keyboard':
+            if (p.action === 'find') return findInNote();
+            nav.hidden = p.action === 'focus';
+            return;
+        case 'reference':
+            if (lib.get(p.id)?.type === 1) return openNote(lib.get(p.id), p.anchor);
+    }
+    return attachment(name, p, r, session);
+}
+function information() {
+    const r = lib.get(current.note),
+        data = phoneWriter.info();
+    const links = notes().filter((n) => n.body.includes(':/' + r.id));
+    modal(
+        'Note information',
+        text(
+            data.words +
+                ' words · ' +
+                plain(r).length +
+                ' characters\n' +
+                nameOf(lib.get(r.f.parent_id)) +
+                '\nCreated ' +
+                date(r.f.created_time) +
+                '\nUpdated ' +
+                date(r.f.updated_time),
+        ),
+        card(button('Tags · ' + lib.tags(r.id).map(nameOf).join(', '), () => tags(r))),
+        data.outline.length ? el('h3', '', 'Outline') : null,
+        card(
+            ...data.outline.map((s, i) =>
+                button(s, () => {
+                    close();
+                    phoneWriter.jump(i);
+                }),
+            ),
+        ),
+        links.length ? el('h3', '', 'Backlinks') : null,
+        card(
+            ...links.map((n) =>
+                button(nameOf(n), () => {
+                    close();
+                    return openNote(n);
+                }),
+            ),
+        ),
+    );
+}
+function tags(r) {
+    modal(
+        'Tags',
+        text(lib.tags(r.id).map(nameOf).join(', ') || 'No tags'),
+        card(
+            button('Add tag', () =>
+                ask('Add tag', 'Name', async (name) => {
+                    await lib.tag(r.id, name);
+                    refresh();
+                }),
+            ),
+            ...lib.tags(r.id).map((t) =>
+                button(
+                    'Remove ' + t.title,
+                    async () => {
+                        const joins = lib.all(6).filter((j) => j.f.tag_id === t.id && j.f.note_id === r.id);
+                        await lib.save(
+                            ...joins.map((j) =>
+                                j.base ? { ...j, dirty: true, removed: true } : { id: j.id, remove: true },
+                            ),
+                        );
+                        tags(r);
+                        refresh();
+                    },
+                    'danger',
+                ),
+            ),
+            ...lib
+                .all(5)
+                .filter((t) => !lib.tags(r.id).includes(t))
+                .map((t) =>
+                    button(t.title, async () => {
+                        await lib.tag(r.id, t.title);
+                        tags(r);
+                    }),
+                ),
+        ),
+    );
+}
+async function move(rows, parent_id) {
+    if (parent_id && (!lib.writable(lib.get(parent_id)) || shared(lib.get(parent_id))))
+        throw Error('Choose a private notebook.');
+    const moved = rows.map((r) => {
+        if (!lib.writable(r) || shared(r) || lib.ancestors(lib.get(parent_id)).includes(r))
+            throw Error('This move is unavailable.');
+        const next = edit(r, {}, { parent_id });
+        if (lib.protected(r) && !lib.protected(next)) prefs.locked.push(r.id);
+        return next;
+    });
+    await lib.save(prefs, ...moved);
+}
+function chooseBook(label, fn, r) {
+    const dest = books().filter((b) => lib.writable(b) && !shared(b) && !lib.ancestors(b).includes(r));
+    menu(label, [
+        ...(r?.type === 2 ? [['Top level', () => fn('')]] : []),
+        ...dest.map((b) => [lib.ancestors(b).reverse().map(nameOf).join(' › '), () => fn(b.id)]),
+    ]);
+}
+async function markdownSource(r) {
+    const digest = await hash(r.body);
+    if (lib.get(r.id) !== r || !lib.writable(r)) throw Error('Review the current note first.');
+    const key = 'draft.' + r.id;
+    let saved = lib.draft(r);
+    if (prefs[key] && !saved) throw Error('Draft belongs to a different sharing context.');
+    const base = saved || { time: r.f.updated_time, share: r.f.share_id || '', digest, body: r.body };
+    const stale = base.digest !== digest || base.time !== r.f.updated_time || +r.f.markup_language === 2;
+    const input = field('Markdown source', base.body, 'textarea');
+    input.className = 'sourceDraft';
+    input.spellcheck = false;
+    function record() {
+        if (lib.get(r.id) !== r || lib.draft(r) !== saved || locked || !lib.writable(r))
+            throw Error('The note changed. Review the saved draft.');
+        const next = { ...base, body: input.value };
+        lib.configure({ [key]: next });
+        saved = next;
+    }
+    input.oninput = () => {
+        try {
+            record();
+            status.textContent = 'Draft saved on this device';
+        } catch (e) {
+            status.textContent = e.message;
+        }
+    };
+    const status = text('Drafts stay on this device until applied.');
+    async function commit(copy) {
+        record();
+        const result = await lib.commitDraft(r, saved, copy);
+        close();
+        if (current.note === result.id) render();
+        else await openNote(result);
+    }
+    modal(
+        'Markdown source',
+        stale && text('The original changed. Keep both versions to avoid overwriting it.'),
+        input,
+        status,
+        card(
+            !stale && button('Apply changes', () => commit(false)),
+            button('Keep both versions', () => commit(true)),
+            button(
+                'Discard draft',
+                () =>
+                    confirmAction(
+                        'Discard draft?',
+                        'This leaves the note unchanged.',
+                        'Discard',
+                        async () => {
+                            if (lib.draft(r) !== saved) throw Error('The draft changed.');
+                            await lib.configure({ [key]: null });
+                            refresh();
+                        },
+                    ),
+                'danger',
+            ),
+        ),
+    );
+}
+function historyMenu(r) {
+    const saveNow = async () => {
+        if (lib.get(r.id) !== r || !lib.writable(r)) throw Error('Review the latest version before saving.');
+        await lib.save({
+            ...r,
+            history: [
+                { title: r.title, body: r.body, format: +r.f.markup_language || 1, time: Date.now() },
+                ...(r.history || []),
+            ].slice(0, 25),
+        });
+        toast('Version saved on this device');
+    };
+    menu('Version history', [
+        ['Save current version', saveNow],
+        ...(r.history || []).map((v) => [
+            new Date(v.time).toLocaleString(),
+            () =>
+                modal(
+                    v.title || 'Untitled',
+                    text(phoneWriter.revisionText(v)),
+                    card(
+                        button('Restore as a copy', async () => {
+                            close();
+                            await openNote(await lib.note(r.f.parent_id, v.title, v.body, v.format));
+                        }),
+                        button('Restore this version', async () => {
+                            close();
+                            if (lib.get(r.id) !== r)
+                                throw Error('The note changed. Review the latest version.');
+                            await lib.change(r.id, v.title, v.body, v.format, true);
+                            render();
+                        }),
+                    ),
+                ),
+        ]),
+    ]);
+}
+async function customCover(r, url) {
+    const img = new Image();
+    img.src = url;
+    await img.decode();
+    const canvas = el('canvas');
+    canvas.width = img.width;
+    canvas.height = img.height;
+    canvas.style.aspectRatio = img.width + '/' + img.height;
+    canvas.style.width = '50%';
+    canvas.style.background = 'var(--panel)';
+    const ctx = canvas.getContext('2d'),
+        check = field('Remove white background', '', 'checkbox');
+    function update() {
+        ctx.clearRect(0, 0, img.width, img.height);
+        ctx.drawImage(img, 0, 0);
+        if (!check.checked) return;
+        const pixels = ctx.getImageData(0, 0, img.width, img.height),
+            data = pixels.data;
+        const pending = [];
+        function visit(i) {
+            if (!data[i + 3] || Math.min(data[i], data[i + 1], data[i + 2]) < 235) return;
+            data[i + 3] = 0;
+            pending.push(i / 4);
+        }
+        const w = img.width,
+            h = img.height;
+        for (let i = 0; i < w; i++) {
+            visit(i * 4);
+            visit(((h - 1) * w + i) * 4);
+        }
+        for (let i = 0; i < h; i++) {
+            visit(i * w * 4);
+            visit((i * w + w - 1) * 4);
+        }
+        while (pending.length) {
+            const i = pending.pop();
+            if (i >= w) visit((i - w) * 4);
+            if (i < (h - 1) * w) visit((i + w) * 4);
+            if (i % w > 0) visit((i - 1) * 4);
+            if (i % w < w - 1) visit((i + 1) * 4);
+        }
+        ctx.putImageData(pixels, 0, 0);
+    }
+    check.onchange = update;
+    update();
+    modal(
+        'Notebook cover',
+        canvas,
+        card(
+            el('label', 'setting', 'Remove white background', check),
+            button('Save cover', async () => {
+                if (!lib.writable(lib.get(r.id))) throw Error('Notebook unavailable.');
+                await setOrg('cover.' + r.id, canvas.toDataURL());
+                close();
+            }),
+        ),
+    );
+}
+function trashReview(r) {
+    const nested = lib
+        .all(1)
+        .concat(lib.all(2))
+        .filter((item) => lib.ancestors(item).includes(r) && !lib.trash(item));
+    const eligible = (item) =>
+        lib.writable(item) && !lib.protected(item) && !item.conflict && !shared(item) && !lib.draft(item);
+    const ready = nested.filter((item) => item.type === 1 && eligible(item));
+    const blocked = nested.some((item) => !eligible(item));
+    if (blocked) {
+        return modal(
+            'Review deletion',
+            text(
+                'This notebook includes protected, shared or read-only items, conflicts or Markdown drafts. Resolve these before moving the notebook to Trash.',
+            ),
+            ready.length &&
+                card(
+                    button('Move eligible notes (' + ready.length + ')', () =>
+                        chooseBook(
+                            'Move eligible notes',
+                            async (id) => {
+                                if (
+                                    !id ||
+                                    lib.ancestors(lib.get(id)).includes(r) ||
+                                    ready.some((item) => lib.get(item.id) !== item || !eligible(item))
+                                )
+                                    throw Error(
+                                        'Choose a destination outside this notebook and review the selection.',
+                                    );
+                                await move(ready, id);
+                                refresh();
+                            },
+                            r,
+                        ),
+                    ),
+                ),
+        );
+    }
+    return confirmAction(
+        'Move to Trash?',
+        nameOf(r) + ' · ' + ready.length + ' notes including subnotebooks',
+        'Move to Trash',
+        async () => {
+            const latest = lib
+                .all(1)
+                .concat(lib.all(2))
+                .filter((item) => lib.ancestors(item).includes(r) && !lib.trash(item));
+            if (
+                latest.length !== nested.length ||
+                nested.some((item) => lib.get(item.id) !== item || !eligible(item))
+            )
+                throw Error('Notebook changed. Review deletion again.');
+            await moveToTrash([r]);
+            if (current.scope === r.id) await back();
+            else refresh();
+        },
+    );
+}
+function coversMenu(r) {
+    modal(
+        'Change cover',
+        card(
+            button('Reset cover', async () => {
+                await setOrg('cover.' + r.id, null);
+                close();
+            }),
+            button('Choose a photo', async () => {
+                const files = await native('pick', { mime: 'image/*' });
+                if (!files?.length) return;
+                const value = await native('preview', { id: files[0].id, kind: 'image', side: 380 });
+                return customCover(r, value.dataUrl);
+            }),
+        ),
+        el(
+            'div',
+            'grid',
+            ...covers.map((key) => {
+                const img = el('img');
+                img.src = 'covers/' + key + '.png';
+                img.alt = key;
+                return button(
+                    key,
+                    async () => {
+                        close();
+                        await setOrg('cover.' + r.id, key);
+                    },
+                    '',
+                    img,
+                );
+            }),
+        ),
+    );
+}
+function actions(r) {
+    const note = r.type === 1,
+        trash = lib.trash(r),
+        writable = lib.writable(r),
+        active = current.note === r.id;
+    if (r.conflict) return conflict(r);
+    if (r.type === 5) return manageTags();
+    menu(nameOf(r), [
+        !trash && [
+            starred(r) ? 'Remove from Quick Access' : 'Add to Quick Access',
+            () => setOrg('star.' + r.id, starred(r) ? null : 1),
+        ],
+        !trash && note && [pinned(r) ? 'Unpin' : 'Pin', () => setOrg('pin.' + r.id, pinned(r) ? null : 1)],
+        writable &&
+            !note &&
+            !shared(r) &&
+            !r.f.parent_id &&
+            prefs.connected &&
+            !prefs['detaching.' + r.id] && ['Share notebook', () => prepareSharing(r)],
+        !note &&
+            prefs.connected &&
+            prefs['detaching.' + r.id] && [
+                'Retry Stop sharing',
+                () => stopSharing(r, prefs['detaching.' + r.id].share),
+            ],
+        !note && r.f.share_id && prefs.connected && ['Manage sharing', () => manageShare(r)],
+        writable && !note && ['New subnotebook', () => newBook(r.id)],
+        writable && !note && ['Change cover', () => coversMenu(r)],
+        writable &&
+            !note &&
+            !shared(r) &&
+            !r.f.parent_id && [
+                'Move to space',
+                () =>
+                    menu('Move to space', [
+                        ['Personal', () => setOrg('place.' + r.id, 'personal')],
+                        ...Object.entries(lib.org)
+                            .filter(([k]) => k.startsWith('space.'))
+                            .map(([k, name]) => [name, () => setOrg('place.' + r.id, k.slice(6))]),
+                    ]),
+            ],
+        writable &&
+            !note && [
+                'Rename',
+                () =>
+                    ask(
+                        'Rename notebook',
+                        'Name',
+                        async (title) => {
+                            await lib.save(edit(r, { title }));
+                            refresh();
+                        },
+                        r.title,
+                    ),
+            ],
+        writable &&
+            !shared(r) && [
+                'Move to notebook',
+                () =>
+                    chooseBook(
+                        'Move to notebook',
+                        async (parent_id) => {
+                            await move([lib.get(r.id)], parent_id);
+                            refresh();
+                        },
+                        r,
+                    ),
+            ],
+        writable &&
+            !shared(r) &&
+            note && [
+                'Also show in notebook',
+                () =>
+                    menu(
+                        'Show in notebook',
+                        books()
+                            .filter((b) => b.id !== r.f.parent_id && lib.writable(b) && !shared(b))
+                            .map((b) => [
+                                (members(r, b.id) ? 'Remove from ' : 'Add to ') +
+                                    lib.ancestors(b).reverse().map(nameOf).join(' › '),
+                                () => setOrg('member.' + r.id + '.' + b.id, members(r, b.id) ? null : ''),
+                            ]),
+                    ),
+            ],
+        !trash &&
+            !r.conflict &&
+            (prefs.offline?.includes(r.id)
+                ? [
+                      'Stop keeping offline',
+                      async () => {
+                          await lib.configure({ offline: prefs.offline.filter((id) => id !== r.id) });
+                          toast('Downloads now follow storage settings');
+                      },
+                  ]
+                : ['Keep offline', () => keepOffline(r)]),
+        writable && !shared(r) && note && ['Tags', () => tags(r)],
+        writable &&
+            note && [
+                +r.f.is_todo ? 'Convert to note' : 'Convert to to-do',
+                async () => {
+                    await lib.save(edit(r, {}, { is_todo: +r.f.is_todo ? '0' : '1', todo_completed: '0' }));
+                    refresh();
+                },
+            ],
+        writable &&
+            !shared(r) &&
+            note && [
+                'Duplicate',
+                async () =>
+                    openNote(
+                        await lib.note(r.f.parent_id, r.title + ' copy', r.body, +r.f.markup_language || 1),
+                    ),
+            ],
+        writable &&
+            !shared(r) &&
+            note && [
+                'Save as template',
+                async () => {
+                    const scope = current.scope;
+                    try {
+                        current.scope = 'templates';
+                        await lib.save(
+                            make(
+                                1,
+                                r.title,
+                                {
+                                    parent_id: await destination(),
+                                    markup_language: r.f.markup_language || '1',
+                                },
+                                r.body,
+                            ),
+                        );
+                        toast('Template saved');
+                    } finally {
+                        current.scope = scope;
+                    }
+                },
+            ],
+        active && ['Note information', information],
+        active && ['Focus mode', () => (nav.hidden = true)],
+        writable &&
+            note &&
+            (+r.f.markup_language !== 2 || lib.draft(r)) && [
+                lib.draft(r) ? 'Review Markdown draft' : 'Edit Markdown source',
+                () => markdownSource(r),
+            ],
+        writable && note && ['Version history', () => historyMenu(r)],
+        note && ['Export', () => exportNote(r)],
+        [
+            'Copy App Link',
+            async () => {
+                await native('copy', { text: 'lotsofnotes://' + (note ? 'note' : 'notebook') + '/' + r.id });
+                toast('Link copied');
+            },
+        ],
+        !trash && [
+            prefs.locked.includes(r.id) ? 'Remove protection' : 'Protect ' + (note ? 'note' : 'notebook'),
+            async () => {
+                if (!(await native('unlock'))) return;
+                lib.unlocked = true;
+                await lib.configure({
+                    locked: prefs.locked.includes(r.id)
+                        ? prefs.locked.filter((x) => x !== r.id)
+                        : [...prefs.locked, r.id],
+                });
+                await snapshots();
+                appearance();
+                refresh();
+            },
+        ],
+        trash &&
+            +r.f.deleted_time &&
+            !readOnly(r) && [
+                'Restore',
+                async () => {
+                    await lib.save(edit(r, {}, { deleted_time: '0' }));
+                    render();
+                },
+            ],
+        !note && writable && ['Move to Trash', () => trashReview(r), true],
+        note &&
+            writable && [
+                'Move to Trash',
+                () =>
+                    confirmAction('Move to Trash?', nameOf(r), 'Move to Trash', async () => {
+                        await moveToTrash([lib.get(r.id)]);
+                        if (active || current.scope === r.id) await back();
+                        else refresh();
+                    }),
+                true,
+            ],
+    ]);
+}
+function exportNote(r) {
+    const title = (r.title || 'Note').replace(/[\\/]/g, '-');
+    menu('Export', [
+        ['Markdown with files and folders (ZIP)', () => portableExport([r])],
+        prefs.connected &&
+            !prefs.encrypted &&
+            !shared(r) &&
+            !lib.protected(r) && ['Publish to web', () => publishing(r)],
+        ['Share text', () => native('share', { text: r.title + '\n\n' + plain(r) })],
+        [
+            'Save as text',
+            () =>
+                native('save', {
+                    title: title + '.txt',
+                    mime: 'text/plain',
+                    text: r.title + '\n\n' + plain(r),
+                }),
+        ],
+        [
+            'Markdown only',
+            () =>
+                native('save', {
+                    title: title + '.md',
+                    mime: 'text/markdown',
+                    text: +r.f.markup_language === 2 ? LotsMarkdown.fromHTML(r.body) : r.body,
+                }),
+        ],
+        current.note && [
+            'HTML',
+            async () =>
+                native('save', {
+                    title: title + '.html',
+                    mime: 'text/html',
+                    text: '<!doctype html><meta charset="utf-8">' + (await renderedNoteHTML(r)),
+                }),
+        ],
+        current.note && ['Print or save PDF', () => native('print')],
+    ]);
+}
+async function renderedNoteHTML(note) {
+    const doc = document.implementation.createHTMLDocument('');
+    const content = doc.createElement('div');
+    content.innerHTML = phoneWriter.exportHTML();
+    const session = generation;
+    for (const img of content.querySelectorAll('img[data-lon-framing]')) {
+        const box = LotsAttachments.framing(img.dataset.lonFraming);
+        const id = img.getAttribute('src').slice(2);
+        if (!box || !/^[a-f0-9]{32}$/i.test(id)) throw Error('Invalid photo.');
+        const data = await attachment('preview', { id, page: 1, side: 1600 }, note, session);
+        if (!data?.dataUrl) throw Error('Download the photo before exporting.');
+        const source = new Image();
+        source.src = data.dataUrl;
+        await source.decode();
+        img.src = LotsAttachments.framedCanvas(source, box).toDataURL();
+        delete img.dataset.lonFraming;
+    }
+    if (session !== generation || locked || current.note !== note.id) throw Error('The note changed.');
+    return content.innerHTML;
+}
+function appearance() {
+    const root = document.documentElement;
+    const dark =
+        prefs.brightness === 'Dark' ||
+        (prefs.brightness === 'System' && matchMedia('(prefers-color-scheme: dark)').matches);
+    root.classList.toggle('night', dark);
+    root.dataset.skin = prefs.skin;
+    root.dataset.tree = prefs.tree;
+    root.style.setProperty('--blue', dark && prefs.accent === '#1462ae' ? '#63b0ff' : prefs.accent);
+    phoneWriter.preferences({ ...prefs, isDark: dark });
+    native('privacy', { secure: prefs.locked.length > 0 || prefs.appLock, dark });
+}
+function settings() {
+    const sample = el(
+        'div',
+        'setting sampleTree',
+        icon('note'),
+        'Trips',
+        icon('right'),
+        icon('folder'),
+        'Hiking',
+    );
+    const writing = el(
+        'div',
+        'sampleWriting',
+        el('strong', '', 'Field notes'),
+        el('div', '', 'Observations from the trail'),
+    );
+    function preview() {
+        writing.style.fontFamily =
+            { Serif: 'Georgia,serif', Monospaced: 'monospace' }[prefs.font] || 'system-ui';
+        writing.style.fontSize = prefs.size + 'px';
+        writing.style.lineHeight = String(prefs.leading);
+        writing.style.width = prefs.width === 'Full' ? '100%' : '85%';
+        sample.style.color = 'var(--blue)';
+        sample.style.minHeight = 'var(--row)';
+    }
+    function shortcut(label, fn, key) {
+        return button(label, fn, 'prefLink', icon(key), el('span', '', label), icon('right'));
+    }
+    async function defaults(values) {
+        const prior = Object.fromEntries(Object.keys(values).map((key) => [key, prefs[key]]));
+        const offset = sheet.scrollTop;
+        await lib.configure(values);
+        appearance();
+        refresh();
+        settings();
+        const notice = el(
+            'div',
+            'undoDefaults',
+            'Defaults restored',
+            button('Undo', async () => {
+                const untouched = Object.fromEntries(
+                    Object.entries(prior).filter(([key]) => prefs[key] === values[key]),
+                );
+                await lib.configure(untouched);
+                appearance();
+                refresh();
+                settings();
+                sheet.scrollTop = offset;
+            }),
+        );
+        $('.sheetTop').prepend(notice);
+        setTimeout(() => notice.remove(), 9000);
+        sheet.scrollTop = offset;
+    }
+    preview();
+
+    function setting(key, title, values) {
+        const input = el(values ? 'select' : 'input');
+        if (values) {
+            for (const [value, label] of Object.entries(values)) input.append(new Option(label, value));
+            input.value = prefs[key];
+        } else {
+            input.type = 'checkbox';
+            input.checked = !!prefs[key];
+        }
+        input.setAttribute('aria-label', title);
+        input.onchange = safe(async () => {
+            let value = values ? input.value : input.checked;
+            if (key === 'appLock' && !(await native('unlock'))) {
+                input.checked = !value;
+                return;
+            }
+            if (['size', 'leading'].includes(key)) value = +value;
+            await lib.configure({ [key]: value });
+            if (key === 'appLock') await snapshots();
+            if (key === 'backgroundSync') await native('schedule', { enabled: value });
+            appearance();
+            preview();
+            refresh();
+        });
+        return el('label', 'setting', title, input);
+    }
+    const options = (...items) => Object.fromEntries(items.map((x) => [x, x]));
+    const group = (name) => el('h3', '', name);
+    modal(
+        'Settings',
+        group('Appearance'),
+        card(
+            setting('skin', 'Theme', {
+                classic: 'Classic',
+                journal: 'Journal',
+                studio: 'Studio',
+                terminal: 'Terminal',
+                editorial: 'Editorial',
+                blueprint: 'Blueprint',
+            }),
+            setting('tree', 'Notebook tree', {
+                classic: 'Classic',
+                minimal: 'Minimalist',
+                premium: 'Premium Library',
+                explorer: 'Structured Explorer',
+                native: 'Native Apple',
+                color: 'Color-coded',
+            }),
+            setting('brightness', 'Brightness', options('System', 'Light', 'Dark')),
+            setting('accent', 'Accent', {
+                '#1462ae': 'Ocean',
+                '#7844be': 'Violet',
+                '#1a795c': 'Forest',
+                '#bf4a2e': 'Coral',
+                '#b73570': 'Rose',
+            }),
+            sample,
+            button('Restore appearance defaults', () =>
+                defaults({ skin: 'classic', tree: 'classic', brightness: 'System', accent: '#1462ae' }),
+            ),
+        ),
+        group('Sync'),
+        card(
+            shortcut('Sync and recovery', recovery, 'sync'),
+            shortcut(prefs.connected ? 'Joplin Server' : 'Connect to Joplin Server', connection, 'sync'),
+        ),
+        group('Writing'),
+        card(
+            setting('font', 'Font', options('System', 'Serif', 'Monospaced')),
+            setting(
+                'size',
+                'Text size',
+                Object.fromEntries(Array.from({ length: 29 }, (_, i) => [i + 12, i + 12 + ' pt'])),
+            ),
+            setting('leading', 'Line spacing', {
+                1.2: '1.2',
+                1.3: 'Compact',
+                1.4: '1.4',
+                1.55: 'Regular',
+                1.75: 'Relaxed',
+                2: '2',
+            }),
+            setting('width', 'Line width', options('Comfortable', 'Full')),
+            setting('typewriter', 'Typewriter mode'),
+            setting('readFirst', 'Read first'),
+            writing,
+            button('Restore writing defaults', () =>
+                defaults({ font: 'System', size: 16, leading: 1.55, width: 'Comfortable' }),
+            ),
+        ),
+        group('Downloads and background sync'),
+        card(
+            setting('auto', 'Download attachments on open'),
+            setting('wifiOnly', 'Wi-Fi only for attachments'),
+            setting('backgroundSync', 'Background sync'),
+            setting('retention', 'Keep downloaded files', {
+                0: 'Always',
+                ...Object.fromEntries(
+                    Array.from({ length: 90 }, (_, i) => [i + 1, i + 1 + (i ? ' days' : ' day')]),
+                ),
+            }),
+            button('Downloads and storage', () => storagePanel()),
+        ),
+        prefs.connected && group('Sharing'),
+        prefs.connected && card(button('Invitations', invitations)),
+        group('Capture and Home Screen'),
+        card(
+            button('Capture inbox (' + (prefs.inboxQueue?.length || 0) + ')', captureInbox),
+            button('Capture destination', captureSettings),
+            button('Widgets', widgetSettings),
+        ),
+        group('Privacy'),
+        card(
+            setting('appLock', 'Require device unlock'),
+            prefs.appLock &&
+                button('Lock now', () => {
+                    close();
+                    leave();
+                }),
+            button('Privacy policy', () =>
+                modal(
+                    'Privacy policy',
+                    text(
+                        'Android stores notes and files in private app storage. Android Keystore protects your saved server session and optional remembered password. Background sync can be disabled in settings. Widget previews are opt-in and visible on your Home Screen.',
+                    ),
+                    text(policy),
+                ),
+            ),
+        ),
+    );
+}
+function uploadControl() {
+    const enable = !prefs.upload;
+    return button(enable ? 'Enable uploads and sync' : 'Switch to download only', () =>
+        confirmAction(
+            enable ? 'Enable uploads?' : 'Pause uploads?',
+            enable
+                ? 'Send pending and future changes, including local notes, attachments and deletions, to ' +
+                      prefs.base +
+                      ' for ' +
+                      prefs.email +
+                      '?'
+                : 'Changes will stay on this device until you enable uploads again. Downloads will continue.',
+            enable ? 'Enable uploads' : 'Pause uploads',
+            async () => {
+                if (busy || autoRunning || !prefs.connected || locked)
+                    throw Error('Wait for the current sync to finish and try again.');
+                await lib.configure({ upload: enable });
+                refresh();
+                if (enable) await sync();
+                else recovery();
+            },
+        ),
+    );
+}
+function connection() {
+    if (busy) return toast('Sync in progress');
+    const base = field('https://server.example.com', prefs.base || '', 'url'),
+        email = field('Email', prefs.email || '', 'email'),
+        password = field('Password', '', 'password');
+    const remember = field('Renew session', '', 'checkbox'),
+        upload = field('Upload local changes', '', 'checkbox');
+    upload.checked = !!prefs.upload;
+    const submit = button(prefs.connected ? 'Sign in again' : 'Connect to server', async () => {
+        if (autoRunning || busy) throw Error('Wait for the current sync to finish.');
+        submit.disabled = true;
+        await server('login', {
+            base: base.value,
+            email: email.value,
+            password: password.value,
+            remember: remember.checked,
+        });
+        password.value = '';
+        await lib.configure({
+            base: base.value,
+            email: email.value,
+            connected: true,
+            upload: prefs.connected ? !!prefs.upload : upload.checked,
+        });
+        close();
+        await sync();
+    });
+    modal(
+        'Joplin Server',
+        text(
+            'Use a Joplin v3 account. Personal encryption keys stay in memory until you lock or close the app. The library stays linked to its original account. Shared notebooks require confirmed edit access.',
+        ),
+        prefs.connected &&
+            card(
+                text(prefs.upload ? 'Two-way sync' : 'Download only · Local changes stay on this device'),
+                uploadControl(),
+            ),
+        card(
+            base,
+            email,
+            password,
+            el('label', 'setting', 'Remember password for session renewal', remember),
+            !prefs.connected && el('label', 'setting', 'Upload local changes and files', upload),
+        ),
+        !prefs.connected &&
+            text(
+                'Enabling upload sends your local notes, organization and attachments to this server. Leave off for download only.',
+            ),
+        card(
+            prefs.base &&
+                !prefs.connected &&
+                button(
+                    'Remove local library…',
+                    () =>
+                        confirmAction(
+                            'Open Android storage settings?',
+                            'Clearing app storage permanently removes local notes, files, widget settings, drafts, history and unsynced edits. Back up first. This does not delete server notes.',
+                            'Open app settings',
+                            () => native('appSettings'),
+                        ),
+                    'danger',
+                ),
+            submit,
+            prefs.connected &&
+                button('Forget saved password', async () => {
+                    await server('forget');
+                    remember.checked = false;
+                    toast('Automatic sign-in disabled. Current session retained.');
+                }),
+            prefs.connected &&
+                button(
+                    'Sign out',
+                    () =>
+                        confirmAction(
+                            'Sign out?',
+                            'Your local notes, drafts and pending edits will stay on this device. Reconnect with the same account to resume sync.',
+                            'Sign out',
+                            async () => {
+                                if (autoRunning || busy) throw Error('Wait for sync to finish.');
+                                keyring = null;
+                                if (!(await server('logout'))) throw Error('Sign out failed.');
+                                await lib.configure({ connected: false, upload: false });
+                                close();
+                                refresh();
+                            },
+                        ),
+                    'danger',
+                ),
+        ),
+    );
+}
+async function moveToTrash(rows) {
+    if (!rows.length || rows.some((r) => lib.get(r.id) !== r || !lib.writable(r)))
+        throw Error('Review this selection before moving it to Trash.');
+    const deleted_time = String(Date.now());
+    await lib.save(...rows.map((r) => edit(r, {}, { deleted_time })));
+    toast(rows.length === 1 ? 'Moved to Trash' : rows.length + ' moved to Trash');
+    const notice = $('#toast');
+    clearTimeout(noticeTimer);
+    noticeTimer = setTimeout(() => (notice.hidden = true), 8500);
+    notice.append(
+        button('Undo', async () => {
+            const now = rows.map((r) => lib.get(r.id));
+            if (
+                locked ||
+                now.some(
+                    (r) =>
+                        !lib.visible(r) ||
+                        r.f.deleted_time !== deleted_time ||
+                        lib.ancestors(r).some(readOnly),
+                )
+            )
+                throw Error('An item changed. Review Trash before restoring.');
+            await lib.save(...now.map((r) => edit(r, {}, { deleted_time: '0' })));
+            notice.hidden = true;
+            refresh();
+        }),
+    );
+}
+function emptyTrash() {
+    const selected = lib.trashSelection();
+    if (!selected.length) return toast('Trash is empty');
+    confirmAction(
+        'Empty Trash in ' + spaceTitle() + '?',
+        'Permanently remove ' +
+            selected.length +
+            ' items, including nested items. This cannot be undone and will sync when uploads are enabled.',
+        'Delete permanently',
+        async () => {
+            await lib.eraseTrash(selected);
+            refresh();
+        },
+    );
+}
+function mergeSections(rows) {
+    const files = new Set();
+    const sections = rows.map((r) => {
+        const fragment = LotsEditor.previewFragment(
+            +r.f.markup_language === 2 ? r.body : marked.parse(r.body),
+        );
+        for (const node of fragment.querySelectorAll('[data-lon-image]')) {
+            const image = el('img'),
+                src = node.dataset.lonImage;
+            if (!/^:\/[a-f0-9]{32}$/i.test(src)) throw Error('Review external images before merging.');
+            image.setAttribute('src', src);
+            image.alt = node.dataset.lonAlt || '';
+            for (const key of ['width', 'height', 'attachmentMode', 'attachmentStyle', 'framing']) {
+                const value = node.dataset['lon' + key[0].toUpperCase() + key.slice(1)];
+                if (value) image.dataset['lon' + key[0].toUpperCase() + key.slice(1)] = value;
+            }
+            node.replaceWith(image);
+        }
+        for (const node of fragment.querySelectorAll('[data-lon-href]')) {
+            node.setAttribute('href', node.dataset.lonHref);
+            node.removeAttribute('data-lon-href');
+        }
+        for (const node of fragment.querySelectorAll('[data-lon-anchor]'))
+            node.dataset.lonAnchor = 'note-' + r.id + '-' + node.dataset.lonAnchor;
+        const html = el('div', '', el('h2', '', nameOf(r)), fragment).innerHTML;
+        for (const fid of links(r)) {
+            const item = lib.get(fid);
+            if (item?.type === 1) continue;
+            if (item?.type !== 4 || !html.includes(fid)) throw Error('Review missing files before merging.');
+            files.add(item);
+        }
+        return html;
+    });
+    return { sections, files };
+}
+async function mergeSelected(rows, title) {
+    const { sections, files } = mergeSections(rows);
+    const copy = await lib.mergeNotes(rows, title, sections.join('<hr>'), [...files]);
+    close();
+    await openNote(copy);
+}
+function reviewConflicts() {
+    const conflicts = lib.all(1).filter((r) => r.conflict);
+    if (conflicts.length === 1 && lib.visible(conflicts[0])) return conflict(conflicts[0]);
+    recovery();
+}
+function conflict(copy) {
+    if (lib.get(copy.id) !== copy || !lib.visible(copy)) return recovery();
+    const original = lib.get(copy.conflict);
+    const choices = lib.conflictChoices(original, copy);
+    const label = nameOf(copy);
+    const canSee = original && lib.visible(original);
+    const localText = plain(copy);
+    const serverText = canSee ? plain(original) : '';
+    const sameTitle = canSee && label === nameOf(original);
+    // Start near the first change, even for a long note. Keep the complete text available.
+    let start = 0;
+    if (canSee && localText !== serverText) {
+        while (
+            start < Math.min(localText.length, serverText.length) &&
+            localText[start] === serverText[start]
+        )
+            start++;
+    }
+    function comparison(value) {
+        const from = Math.max(0, start - 55);
+        const end = Math.min(value.length, from + 220);
+        // Emphasize the first changed line without inserting note HTML.
+        const changed = canSee && localText !== serverText && start < value.length;
+        const lineStart = Math.max(from, value.lastIndexOf('\n', start - 1) + 1);
+        const newline = value.indexOf('\n', start);
+        const lineEnd = newline < 0 ? end : Math.min(end, newline);
+        const excerpt = () => [
+            from ? '…' : '',
+            ...(changed && lineEnd > lineStart
+                ? [
+                      value.slice(from, lineStart),
+                      el('mark', '', value.slice(lineStart, lineEnd)),
+                      value.slice(lineEnd, end),
+                  ]
+                : [value.slice(from, end)]),
+            end < value.length ? '…' : '',
+        ];
+        const body = el('div', 'versionBody');
+        function render(expanded) {
+            body.replaceChildren(...(expanded ? [value] : excerpt()));
+            if (value.length > end || from) {
+                const more = button(
+                    expanded ? 'Show less' : 'Show full text',
+                    () => render(!expanded),
+                    'moreText',
+                );
+                more.setAttribute('aria-expanded', String(expanded));
+                body.append(more);
+            }
+        }
+        render(false);
+        return body;
+    }
+    function version(local) {
+        const r = local ? copy : canSee ? original : null;
+        const value = local ? localText : serverText;
+        const key = local ? 'local' : 'server';
+        const action = local ? 'Keep local' : 'Keep server';
+        const hint = local
+            ? original
+                ? 'Saves the server text in history.'
+                : 'Restores the deleted note.'
+            : original
+              ? 'Moves your local copy to Trash.'
+              : 'Leaves the note deleted. Your copy moves to Trash.';
+        return el(
+            'section',
+            'version',
+            el(
+                'div',
+                'versionSource',
+                icon(local ? 'phone' : 'cloud'),
+                el('strong', '', local ? 'This device' : 'Server'),
+                r && +r.f.updated_time > 0 && el('small', '', shortDate(r.f.updated_time)),
+            ),
+            r
+                ? [
+                      !sameTitle && el('b', '', nameOf(r)),
+                      +r.f.deleted_time > 0 && text('Moved to Trash'),
+                      +r.f.is_todo > 0 && text(+r.f.todo_completed ? 'Completed' : 'To-do'),
+                      value
+                          ? comparison(value)
+                          : text(links(r).length ? 'Contains linked items' : 'Empty note'),
+                  ]
+                : text(original ? 'Server version unavailable' : 'Deleted on the server'),
+            choices.includes(key) &&
+                el(
+                    'div',
+                    'versionAction',
+                    button(action, () => choose(key)),
+                    el('small', '', hint),
+                ),
+        );
+    }
+    async function choose(choice, preview) {
+        if (busy || autoRunning || locked) throw Error('Wait for sync to finish, then review again.');
+        await lib.resolveConflict(original, copy, choice, preview);
+        close();
+        refresh();
+        if (choice !== 'server' && prefs.upload && prefs.connected) await sync();
+        if (!sheet.open && !locked && !document.hidden) {
+            if (lib.syncQueue().conflicts || prefs.error) recovery();
+            else
+                toast(
+                    choice === 'delete'
+                        ? 'Both versions moved to Trash'
+                        : 'Conflict resolved · ' + syncLabel(),
+                );
+        }
+    }
+    function previewMerge() {
+        let merged = mergePreview(original, copy);
+        if (!merged) {
+            const { sections } = mergeSections([copy, original]);
+            merged = {
+                title: copy.title,
+                body: sections.join('<hr>'),
+                f: { markup_language: '2' },
+                overlap: true,
+            };
+        }
+        const title = field('Merged title', merged.title);
+        modal(
+            'Review merge',
+            text(
+                merged.overlap
+                    ? 'These edits overlap. Both versions are included in one note for review.'
+                    : 'The changes fit together. Review the combined text before saving.',
+            ),
+            title,
+            ['is_todo', 'todo_due', 'todo_completed'].some(
+                (key) =>
+                    copy.f[key] !== original.f[key] &&
+                    (!copy.ancestor || copy.ancestor.f[key] !== original.f[key]),
+            ) && text('Server task details are kept when both versions changed them.'),
+            el(
+                'div',
+                'mergePreview',
+                plain(merged) || (links(merged).length ? 'Contains linked items' : 'Empty note'),
+            ),
+            card(
+                button('Save merge', () => choose('merge', { ...merged, title: title.value })),
+                button('Back to versions', () => conflict(copy)),
+            ),
+        );
+    }
+    modal(
+        'Resolve conflict',
+        sameTitle && el('h2', 'conflictTitle', label),
+        canSee &&
+            localText === serverText &&
+            text('The visible text matches. Check the title, formatting and note details.'),
+        copy.merge && text('Waiting for the previous merge to finish syncing.'),
+        copy.merge &&
+            button('Open merged note', () => {
+                close();
+                return openNote(lib.get(copy.merge.id));
+            }),
+        !copy.merge &&
+            !choices.length &&
+            text('Close the note and finish syncing before choosing a version.'),
+        el('div', 'versionGrid', version(true), version(false)),
+        choices.includes('merge') &&
+            card(
+                button(
+                    'Attempt to merge',
+                    previewMerge,
+                    'mergeAction',
+                    el(
+                        'span',
+                        '',
+                        el('strong', '', 'Attempt to merge'),
+                        el('small', '', 'Preview the combined note before saving'),
+                    ),
+                    icon('right'),
+                ),
+            ),
+        card(
+            !copy.merge &&
+                !shared(copy) &&
+                button('Keep both', async () => {
+                    if (
+                        busy ||
+                        autoRunning ||
+                        locked ||
+                        lib.get(copy.id) !== copy ||
+                        lib.get(copy.conflict) !== original ||
+                        !lib.writable(lib.get(copy.f.parent_id)) ||
+                        !lib.visible(copy) ||
+                        lib.draft(copy)
+                    )
+                        throw Error('Review the versions in a writable notebook first.');
+                    const saved = make(
+                        1,
+                        recoveredTitle(label),
+                        { parent_id: copy.f.parent_id, markup_language: copy.f.markup_language || '1' },
+                        copy.body,
+                    );
+                    const changes = lib.protected(copy) ? { locked: [...prefs.locked, saved.id] } : {};
+                    await lib.save(
+                        saved,
+                        { id: copy.id, remove: true },
+                        ...(changes.locked ? [{ ...prefs, ...changes }] : []),
+                    );
+                    Object.assign(prefs, changes);
+                    close();
+                    refresh();
+                }),
+            choices.includes('delete') &&
+                button(
+                    'Delete both',
+                    () =>
+                        confirmAction(
+                            'Move both versions to Trash?',
+                            'The server note will move to Trash on sync. The local copy stays recoverable in Trash.',
+                            'Move both to Trash',
+                            () => choose('delete'),
+                        ),
+                    'danger',
+                ),
+            button('Back to recovery', recovery),
+        ),
+    );
+}
+async function clearIssue(id) {
+    const row = lib.get(id);
+    if (!row?.dirty || !lib.writable(row)) throw Error('This item is protected or read-only.');
+    const clean = (text) => text.replaceAll('\0', '');
+    await lib.save(edit(row, { title: clean(row.title), body: clean(row.body) }));
+    close();
+    await sync();
+}
+function uploadOptions(row) {
+    if (!row?.dirty || row.type !== 1 || !lib.writable(row)) return null;
+    function recover(draft) {
+        const label = draft ? 'Keep local draft and restore server version' : 'Sync edits as a new note';
+        return button(label, () =>
+            confirmAction(
+                label + '?',
+                draft
+                    ? 'Keep your edits in Conflicts and restore the unchanged server copy.'
+                    : 'Existing links will point to the original. A recovered copy will sync separately.',
+                'Continue',
+                async () => {
+                    if (busy || autoRunning || locked) throw Error('Wait for sync to finish and try again.');
+                    busy = true;
+                    try {
+                        await verifyTarget();
+                        const reply = await server('read', { id: row.id });
+                        if (reply.status !== 200 || locked)
+                            throw Error('Could not verify the original. No changes made.');
+                        await lib.recoverUpload(row, reply.body, draft);
+                    } finally {
+                        busy = false;
+                    }
+                    close();
+                    refresh();
+                    await sync();
+                },
+            ),
+        );
+    }
+    const canCopy = row.base && !shared(row) && !lib.protected(row);
+    return el(
+        'div',
+        '',
+        button(row.paused ? 'Resume and sync' : 'Pause retries', async () => {
+            if (busy || autoRunning || lib.get(row.id) !== row) throw Error('Refresh and try again.');
+            await lib.save({ ...row, paused: !row.paused });
+            if (row.paused) {
+                close();
+                await sync();
+            } else recovery();
+        }),
+        button('Clear error and resync', () =>
+            confirmAction(
+                'Retry this note?',
+                'Keep the note ID, remove invalid null characters and check for conflicting server edits.',
+                'Retry',
+                () => clearIssue(row.id),
+            ),
+        ),
+        canCopy && recover(false),
+        canCopy && recover(true),
+    );
+}
+function organizationRecovery(row, issue) {
+    modal(
+        'Organization settings',
+        text('Quick Access, pins, notebook order and covers sync separately from your notes.'),
+        issue && text(issue.message),
+        text(
+            'Repair checks the server and keeps the newest change for each setting. If the record is missing, it creates a new private settings record. Your notes stay in place.',
+        ),
+        card(
+            !prefs.connected
+                ? button('Connect to server', connection)
+                : !prefs.upload
+                  ? uploadControl()
+                  : button('Repair and sync', async () => {
+                        if (autoRunning || busy || locked)
+                            throw Error('Wait for sync to finish and try again.');
+                        if (prefs.encrypted && !keyring) return encryptionPrompt();
+                        busy = true;
+                        try {
+                            await server('info');
+                            const reply = await server('read', { id: row.id });
+                            if (locked || !prefs.connected || !prefs.upload) return;
+                            await lib.repairOrganization(row, reply);
+                        } finally {
+                            busy = false;
+                        }
+                        close();
+                        refresh();
+                        await sync();
+                        if (!sheet.open && !locked && !document.hidden) recovery();
+                    }),
+            button('Back to recovery', recovery),
+        ),
+    );
+}
+function organizationButton(row, issue) {
+    return button(
+        issue ? 'Review organization settings' : 'Organization settings',
+        () => organizationRecovery(row, issue || prefs.issues?.find((i) => i.id === row.id)),
+        'organizationIssue',
+        el(
+            'span',
+            '',
+            el('strong', '', 'Organization settings'),
+            issue && el('small', '', issue.message),
+            issue?.time && el('small', '', new Date(issue.time).toLocaleString()),
+        ),
+        icon('right'),
+    );
+}
+function recovery() {
+    const queue = [...lib.rows.values()].filter((n) => n.dirty && !n.conflict);
+    const conflicts = lib.all(1).filter((r) => r.conflict && lib.visible(r));
+    modal(
+        'Sync and recovery',
+        el('p', 'syncSummary', syncLabel()),
+        conflicts.length > 0 &&
+            card(
+                ...conflicts.map((r) =>
+                    button(
+                        nameOf(r),
+                        () => conflict(r),
+                        '',
+                        el('span', '', nameOf(r)),
+                        el('strong', '', 'Resolve'),
+                        icon('right'),
+                    ),
+                ),
+            ),
+        conflicts.length < lib.syncQueue().conflicts &&
+            (prefs.locked.length && !lib.unlocked
+                ? card(
+                      button('Unlock protected items', async () => {
+                          await unlock();
+                          if (lib.unlocked) recovery();
+                      }),
+                  )
+                : text('Some versions are unavailable. Sync to refresh notebook access.')),
+        !initialSync.hidden &&
+            card(
+                text('Initial sync'),
+                el('span', 'syncPhase', initialSync.querySelector('.syncPhase').textContent),
+                el('span', 'syncTotals', initialSync.querySelector('.syncTotals').textContent),
+                text('The bar tracks one batch at a time. You can open notes as they arrive.'),
+            ),
+        prefs.connected &&
+            !prefs.upload &&
+            text('Local changes stay on this device until you enable uploads.'),
+        prefs.connected && prefs.error && text(prefs.error),
+        prefs.connected &&
+            prefs.upload &&
+            prefs.lastFullSync &&
+            text('Last full sync ' + new Date(prefs.lastFullSync).toLocaleString()),
+        prefs.connected &&
+            !prefs.upload &&
+            prefs.lastDownloadCheck &&
+            text('Last download check ' + new Date(prefs.lastDownloadCheck).toLocaleString()),
+        text(queue.length + ' waiting · ' + lib.syncQueue().conflicts + ' local conflicts'),
+        prefs.connected && !autoRunning && card(uploadControl()),
+        card(
+            prefs.encrypted &&
+                button(keyring ? 'Lock encryption keys' : 'Unlock notes', () => {
+                    if (keyring) {
+                        keyring = null;
+                        close();
+                    } else encryptionPrompt();
+                }),
+            button('Retry sync', async () => {
+                close();
+                await sync();
+            }),
+            button('Sync settings', connection),
+        ),
+        ...(prefs.issues || []).map((i) => {
+            const row = lib.get(i.id);
+            if (catalog(row)) return card(organizationButton(row, i));
+            return card(
+                text((lib.visible(row) ? nameOf(row) : 'Protected item') + ' · ' + i.message),
+                i.time && text(new Date(i.time).toLocaleString()),
+                uploadOptions(row),
+            );
+        }),
+        ...lib
+            .all(1)
+            .filter((r) => lib.draft(r))
+            .map((r) => card(button('Markdown draft · ' + nameOf(r), () => markdownSource(r)))),
+
+        queue.length > 0 && el('h3', '', 'Waiting to upload'),
+        queue.length > 0 &&
+            card(
+                ...queue.filter(catalog).map((row) => organizationButton(row)),
+                ...queue
+                    .filter((r) => !catalog(r) && (r.type !== 1 || !lib.visible(r)))
+                    .map((r) => text(lib.visible(r) ? nameOf(r) : 'Other pending item')),
+                ...queue
+                    .filter((r) => r.type === 1 && lib.visible(r))
+                    .map((r) =>
+                        button((r.paused ? 'Paused · ' : '') + nameOf(r), () => {
+                            modal(
+                                nameOf(r),
+                                card(
+                                    button('Open note', () => {
+                                        close();
+                                        return openNote(r);
+                                    }),
+                                    uploadOptions(r),
+                                    button('Back to recovery', recovery),
+                                ),
+                            );
+                        }),
+                    ),
+            ),
+    );
+}
+function syncLabel() {
+    if (!prefs.connected) return 'Sync off';
+    if (autoRunning) return prefs.upload ? 'Syncing…' : 'Syncing… · Download only';
+    const { waiting, paused, conflicts } = lib.syncQueue();
+    const count = waiting ? ' · ' + waiting + ' waiting' : '';
+    if (prefs.encrypted && !keyring) return 'Unlock to sync' + count;
+    if (prefs.error) return 'Sync paused' + count;
+    if (conflicts) return 'Review conflicts' + count;
+    if (!prefs.upload) return 'Download only' + count;
+    if (paused) return 'Uploads paused' + count;
+    if (waiting) return waiting + ' waiting to upload';
+    return prefs.lastFullSync ? 'Synced' : 'Ready to sync';
+}
+// The server exposes batch sizes, never a library-wide denominator.
+const initialSync = $('#initialSync');
+initialSync.onclick = safe(recovery);
+function countSyncedNotes() {
+    let notes = 0,
+        books = 0;
+    for (const row of lib.rows.values()) {
+        if (!row.base || row.removed || row.conflict || +row.f.deleted_time) continue;
+        if (row.type === 1) notes++;
+        if (row.type === 2 && !catalog(row) && !templates(row)) books++;
+    }
+    const totals =
+        notes.toLocaleString() +
+        (notes === 1 ? ' note' : ' notes') +
+        ' · ' +
+        books.toLocaleString() +
+        (books === 1 ? ' notebook' : ' notebooks') +
+        ' on device';
+    for (const label of document.querySelectorAll('.syncTotals')) label.textContent = totals;
+}
+function showSyncPhase(phase, done, total) {
+    initialSync.hidden = false;
+    const label = total ? phase + ' · ' + done + ' of ' + total + ' items' : phase;
+    for (const entry of document.querySelectorAll('.syncPhase')) entry.textContent = label;
+    const bar = initialSync.querySelector('progress');
+    if (total) {
+        bar.max = total;
+        bar.value = done;
+    } else bar.removeAttribute('value');
+}
+function syncIndicator() {
+    if (jobArgs) return;
+    document.body.classList.toggle('syncing', autoRunning);
+    for (const label of document.querySelectorAll('.syncStatus')) label.textContent = syncLabel();
+}
+let pendingRefresh = false;
+function refreshSyncPage() {
+    if (jobArgs) return;
+    pendingRefresh = true;
+    if (locked || document.hidden || sheet.open) return;
+    // Searching and writing should keep their original DOM nodes and caret.
+    // An open list can redraw just the results under its search field.
+    const active = document.activeElement;
+    if (active?.matches('.search input')) {
+        active.oninput();
+    } else {
+        const rail = $('.railRows'),
+            column = $('.listRows');
+        const top = rail.scrollTop,
+            listTop = column.scrollTop;
+        refresh();
+        rail.scrollTop = top;
+        column.scrollTop = listTop;
+    }
+    pendingRefresh = false;
+}
+function resumeSyncView() {
+    if (needsSync && !autoRunning && !locked && !document.hidden && !sheet.open) scheduleSync(300);
+    if (pendingRefresh) refreshSyncPage();
+}
+sheet.addEventListener('close', resumeSyncView);
+document.addEventListener('visibilitychange', resumeSyncView);
+async function sync() {
+    if (autoRunning) return recovery();
+    if (busy || locked) return;
+    if (!prefs.connected) return connection();
+    await automatic(false, true);
+}
+async function unlock() {
+    if (!(await native('unlock'))) return;
+    lib.unlocked = true;
+    locked = false;
+    render();
+    await waiting();
+}
+function lockScreen() {
+    split();
+    close();
+    nav.hidden = writer.hidden = true;
+    library.hidden = false;
+    library.replaceChildren(
+        el('div', 'empty', icon('lock'), el('h2', '', 'Lots of Notes'), button('Unlock', unlock)),
+    );
+}
+function leave() {
+    if (prefs.backgroundSync && prefs.connected)
+        flush()
+            .then(() => automatic(true))
+            .catch(() => {});
+    if (!lib.unlocked && !prefs.appLock) return;
+    lib.unlocked = false;
+    locked = !!prefs.appLock;
+    close();
+    stack = [];
+    current = { scope: 'home', query: '' };
+    phoneWriter.clear();
+    position = null;
+    $('#toast').hidden = true;
+    render();
+}
+async function waiting() {
+    scheduleSync(700);
+    await applyTasks();
+    if (delayed && !locked) {
+        const action = delayed;
+        delayed = null;
+        await action();
+    }
+}
+async function incomingAction(raw) {
+    if (raw.length > 20100 || new TextEncoder().encode(raw).length > 20100) return;
+    // WebView versions disagree on the host of a custom scheme.
+    const match = raw.match(/^lotsofnotes:\/\/action(\/(?:new-note|new-notebook|filter|tag))(?:\?([^#]*))?$/);
+    if (!match) return;
+    const pathname = match[1],
+        params = new URLSearchParams(match[2] || '');
+    const param = (k) => params.get(k) || '';
+    const name = Array.from(param('title')).slice(0, 255).join('');
+    if (pathname === '/tag') {
+        const tag = lib.all(5).find((t) => t.title === name);
+        return tag ? go(tag.id) : toast('Tag unavailable');
+    }
+    if (pathname === '/filter') {
+        const search = parseJSON(lib.org['search.' + param('id')]);
+        const scope = savedScope(search.scope);
+        if (search.spaceId !== prefs.space || !scope || typeof search.query !== 'string')
+            return toast('Search unavailable');
+        return go(scope, search.query);
+    }
+    const notebook = pathname === '/new-notebook',
+        target = param('notebook');
+    function destination() {
+        if (!target) return '';
+        const book = books().find((b) => b.id === target || b.title === target);
+        if (!lib.writable(book) || shared(book) || lib.protected(book))
+            throw Error('Choose an available private notebook.');
+        return book.id;
+    }
+    const parent = destination(),
+        title = field(notebook ? 'Notebook name' : 'Title', name),
+        body = field('Text', param('text'), 'textarea');
+    modal(
+        notebook ? 'New notebook' : 'New note',
+        text(parent ? nameOf(lib.get(parent)) : notebook ? spaceTitle() : 'Private capture destination'),
+        title,
+        !notebook && body,
+        card(
+            button('Create', async () => {
+                if (locked || busy || destination() !== parent) throw Error('Review the destination again.');
+                await flush();
+                if (notebook) {
+                    const book = await lib.notebook(title.value, parent);
+                    close();
+                    return go(book.id);
+                }
+                const html = body.value
+                    .split(/\r?\n/)
+                    .map((s) => el('p', '', s).outerHTML)
+                    .join('');
+                const row = await lib.note(parent || (await privateDestination()), title.value, html, 2);
+                close();
+                await openNote(row);
+            }),
+            button('Cancel', close),
+        ),
+    );
+}
+async function link(url) {
+    if (locked) {
+        delayed = () => link(url);
+        return;
+    }
+    const match = url.match(/^lotsofnotes:\/\/(note|notebook)\/([a-f0-9]{32})$/i);
+    if (match) {
+        const r = lib.get(match[2]);
+        if (!r || r.type !== (match[1] === 'note' ? 1 : 2)) return toast('Item unavailable');
+        if (lib.protected(r) && !lib.unlocked) await unlock();
+        if (!lib.visible(r)) return;
+        await lib.configure({ space: lib.space(r) });
+        return r.type === 1 ? openNote(r) : go(r.id);
+    }
+    if (url.startsWith('lotsofnotes://action/')) return incomingAction(url);
+    if (url === 'lotsofnotes://capture/quick-access') return go('quick');
+    if (url === 'lotsofnotes://capture/all') return go('all');
+    if (/^lotsofnotes:\/\/capture\/(new|checklist|photos|camera|drawing|scan)$/.test(url)) {
+        await flush();
+        const r = lib.get(current.scope);
+        if (r?.type !== 2 || shared(r) || lib.protected(r) || !lib.writable(r)) {
+            stack = [];
+            current = { scope: 'home', query: '' };
+            render();
+        }
+    }
+    if (url === 'lotsofnotes://capture/widgets') return widgetSettings();
+    if (url === 'lotsofnotes://capture/new') return create();
+    if (url === 'lotsofnotes://capture/search') {
+        await go('all');
+        $('.search input')?.focus();
+        return;
+    }
+    if (url === 'lotsofnotes://capture/drawing') return drawing(true);
+    if (url === 'lotsofnotes://capture/photos') return pick('photo', true);
+    if (url === 'lotsofnotes://capture/scan') return scanner(true);
+    if (url === 'lotsofnotes://capture/camera') return camera(false, true);
+    if (url === 'lotsofnotes://capture/checklist') return create('check');
+}
+window.mobile = {
+    reply(id, value, error) {
+        const handler = callbacks.get(id);
+        if (!handler) return;
+        callbacks.delete(id);
+        if (error) handler.reject(Error(error));
+        else handler.resolve(value);
+    },
+    job: runJob,
+    alert: problem,
+    link: safe(link),
+    shared: safe(sharedIntent),
+    back: safe(back),
+    pause: safe(flush),
+    leave,
+    resume: safe(waiting),
+};
+let originY;
+library.addEventListener(
+    'touchstart',
+    (e) => (originY = library.scrollTop === 0 ? e.touches[0]?.clientY : null),
+    { passive: true },
+);
+library.addEventListener(
+    'touchend',
+    (e) => {
+        if (originY != null && e.changedTouches[0].clientY - originY > 105 && !sheet.open) safe(sync)();
+        originY = null;
+    },
+    { passive: true },
+);
+document.addEventListener(
+    'click',
+    (event) => {
+        if (busy && event.target.closest('#nav,#library,#rail,#column')) {
+            event.preventDefault();
+            event.stopImmediatePropagation();
+            toast('Finishing sync…');
+        }
+    },
+    true,
+);
+sheet.oncancel = (e) => {
+    e.preventDefault();
+    close();
+};
+document.addEventListener('keydown', (e) => {
+    if (sheet.open || locked) return;
+    if (e.key === 'Escape' && nav.hidden) {
+        nav.hidden = false;
+        return;
+    }
+    if (e.ctrlKey && e.key === 'n') {
+        e.preventDefault();
+        safe(() => create())();
+    }
+});
+writer.addEventListener('dblclick', () => (nav.hidden = false));
+matchMedia('(prefers-color-scheme: dark)').onchange = appearance;
+(async () => {
+    await lib.init();
+    locked = !!prefs.appLock;
+    lib.editing = (id) => current.note === id;
+    if (jobArgs) {
+        await runJob(+jobArgs[1], jobArgs[2] === '5102');
+        return;
+    }
+    let timer;
+    lib.onSave = (items) => {
+        if (lib.recordingAttempt) return;
+        if (items.some((r) => r.id !== 'settings') && !autoRunning) syncIndicator();
+        if (!busy && prefs.upload && items.some((r) => r.dirty && !r.paused && !r.conflict)) scheduleSync();
+        if (!prefs.widgets?.length) return;
+        if (
+            !items.some(
+                (r) =>
+                    r.id === 'settings' ||
+                    r.type === 2 ||
+                    r.type === 6 ||
+                    r.remove ||
+                    prefs.widgets.includes(r.id),
+            )
+        )
+            return;
+        clearTimeout(timer);
+        timer = setTimeout(safe(snapshots), 120);
+    };
+    appearance();
+    render();
+    await applyTasks();
+    await native('ready');
+    await native('schedule', { enabled: prefs.backgroundSync });
+    scheduleSync(1200);
+    setInterval(() => {
+        if (!document.hidden && !locked && !sheet.open) {
+            scheduleSync(50);
+            safe(maintain)();
+        }
+    }, 300000);
+})().catch((e) =>
+    jobArgs
+        ? native('jobDone', { token: +jobArgs[1], retry: true })
+        : problem('Could not open the library. ' + e.message),
+);
+
+let keyring = null;
+class UnlockNeeded extends Error {}
+function encryptionPrompt() {
+    const fieldPass = field('Master password', '', 'password');
+    modal(
+        'Unlock notes',
+        text(
+            'Unlock your personal Joplin keys on this device. The encryption password is not saved or sent to the server.',
+        ),
+        fieldPass,
+        card(
+            button('Unlock', async () => {
+                const info = JSON.parse(checked(await requestServer('info')).body);
+                try {
+                    keyring = await JED.unlock(info, fieldPass.value);
+                } catch {
+                    throw Error(
+                        'Could not unlock all active personal keys. Check the master password and key methods.',
+                    );
+                } finally {
+                    fieldPass.value = '';
+                }
+                close();
+                await sync();
+            }),
+        ),
+    );
+}
+async function transformFile(id, size, ring, inbound) {
+    const handle = await native('temporary');
+    let output;
+    try {
+        let result;
+        if (inbound) {
+            result = checked(await requestServer('binary', { id, handle }));
+            output = await native('temporary');
+        } else output = handle;
+        const source = { size: inbound ? result.size : size };
+        source.read = async (offset, length) =>
+            JED.bytes(
+                await native('range', {
+                    ...(inbound ? { handle } : { id }),
+                    offset,
+                    length,
+                    size: source.size,
+                }),
+            );
+        await ring.file(
+            source,
+            async (chunk) => {
+                if (keyring !== ring) throw new UnlockNeeded('Unlock notes to continue.');
+                await native('append', { handle: output, chunk: JED.b64(chunk) });
+            },
+            inbound,
+        );
+        if (!inbound) {
+            await verifyTarget();
+            return await requestServer('attach', { id, handle, create: true });
+        }
+        await native('commit', { handle: output, id, size });
+        return result;
+    } finally {
+        await native('discard', { handle });
+        if (output && output !== handle) await native('discard', { handle: output });
+    }
+}
+async function verifyTarget() {
+    const result = checked(await requestServer('info')),
+        info = JSON.parse(result.body);
+    if (info.version !== 3 || typeof info.e2ee?.value !== 'boolean')
+        throw Error('This server requires a different sync format.');
+    if (prefs.encrypted && !info.e2ee.value)
+        throw Error('Server encryption was disabled. Sync stopped to prevent sending readable notes.');
+    if (info.e2ee.value) {
+        if (!prefs.encrypted) await lib.configure({ encrypted: true });
+        if (!keyring?.matches(info)) {
+            keyring = null;
+            throw new UnlockNeeded('Unlock notes to continue syncing.');
+        }
+    }
+    return result;
+}
+async function server(action, data = {}) {
+    if (action === 'info') return verifyTarget();
+    if (['attach', 'write', 'binary', 'delete'].includes(action)) await verifyTarget();
+    if (!prefs.encrypted || !['attach', 'binary', 'read', 'write'].includes(action))
+        return requestServer(action, data);
+    const ring = keyring;
+    if (!ring) throw new UnlockNeeded('Unlock notes to sync.');
+    if (action === 'attach') return transformFile(data.id, +lib.get(data.id).f.size, ring, false);
+    if (action === 'binary')
+        return +lib.get(data.id).f.encryption_blob_encrypted
+            ? transformFile(data.id, data.size, ring, true)
+            : requestServer(action, data);
+    if (action === 'read') {
+        const result = await requestServer(action, data);
+        if (result.status !== 200) return result;
+        const outer = decode(result.body, data.id, true);
+        if (!+outer.f.encryption_applied) return result;
+        if (outer.f.share_id) throw Error('Encrypted shared items require Joplin.');
+        const inner = decode(await ring.string(outer.f.encryption_cipher_text, true), data.id);
+        if (inner.type !== outer.type || inner.f.share_id) throw Error('Invalid encrypted metadata.');
+        if (outer.f.updated_time) inner.f.updated_time = outer.f.updated_time;
+        if (+outer.f.is_locked) inner.f.is_locked = '1';
+        result.body = encode(inner);
+        return result;
+    }
+    const inner = decode(data.body, data.id);
+    if (inner.f.share_id) throw Error('Encrypted shares are read-only.');
+    if (inner.type === 4) inner.f.encryption_blob_encrypted = '1';
+    const f = { encryption_applied: '1', encryption_cipher_text: await ring.string(encode(inner), false) };
+    for (const key of [
+        'note_id',
+        'tag_id',
+        'parent_id',
+        'share_id',
+        'updated_time',
+        'deleted_time',
+        'is_locked',
+        'extracted_resource_ids',
+    ])
+        if (inner.f[key] != null) f[key] = inner.f[key];
+    if (keyring !== ring) throw new UnlockNeeded('Unlock notes to continue.');
+    return requestServer(action, {
+        ...data,
+        body: encode({ type: inner.type, id: inner.id, f, title: '', body: '' }),
+    });
+}
+server.unlocked = () => !!keyring;
+
+function pendingTasks(r) {
+    const tasks = [];
+    if (+r.f.is_todo && !+r.f.todo_completed) tasks.push({ index: -1, text: nameOf(r) });
+    if (+r.f.markup_language === 2) {
+        const doc = new DOMParser().parseFromString(r.body, 'text/html');
+        doc.querySelectorAll('input[type=checkbox]').forEach((c, index) => {
+            if (!c.checked) tasks.push({ index, text: c.closest('li')?.textContent.trim() || 'Task' });
+        });
+    } else {
+        markdownTasks(r.body, (index, checked, label) => {
+            if (!checked) tasks.push({ index, text: label || 'Task' });
+        });
+    }
+    return tasks;
+}
+async function finishTask(r, index) {
+    if (r !== lib.get(r.id) || !lib.writable(r)) throw Error('The task changed or is read-only.');
+    if (index === -1) await lib.save(edit(r, {}, { todo_completed: String(Date.now()) }));
+    else {
+        const body = toggleBody(r, new Map([[index, true]]));
+        await lib.change(r.id, r.title, body, +r.f.markup_language || 1);
+    }
+    refresh();
+}
+function searchScope() {
+    const item = lib.get(current.scope);
+    return item?.type === 2 ? 'book:' + item.id : item?.type === 5 ? 'tag:' + item.title : current.scope;
+}
+function saveSearch(key, search) {
+    const normalize = (s) => String(s).trim().normalize('NFC').toLowerCase();
+    for (const [k, v] of Object.entries(lib.org)) {
+        if (k === key || !k.startsWith('search.')) continue;
+        const old = parseJSON(v);
+        if (old.spaceId === search.spaceId && normalize(old.name) === normalize(search.name))
+            throw Error('A search with that name already exists in this space.');
+    }
+    return setOrg(key, JSON.stringify(search));
+}
+function savedScope(saved) {
+    if (!saved) return 'all';
+    if (identifier.test(saved) && lib.visible(lib.get(saved)) && [2, 5].includes(lib.get(saved).type))
+        return saved;
+    if (saved.startsWith('book:')) return books().find((b) => b.id === saved.slice(5))?.id;
+    if (saved.startsWith('tag:')) return lib.all(5).find((t) => t.title === saved.slice(4))?.id;
+    return Object.hasOwn(scopeTitles, saved) ? saved : null;
+}
+const filters = {
+    'has:attachment': ['Attachments', (r) => links(r).some((id) => lib.get(id)?.type === 4)],
+    'is:task': ['Open tasks', (r) => pendingTasks(r).length > 0],
+    'is:conflict': ['Conflicts', (r) => !!r.conflict],
+    'is:pending': ['Waiting to upload', (r) => !!r.dirty],
+    'is:uncategorized': ['Inbox only', (r) => lib.get(r.f.parent_id)?.title === 'Inbox'],
+    'is:today': ['Today', (r) => date(r.f.updated_time) === date(Date.now())],
+    'is:untagged': ['Untagged', (r) => lib.tags(r.id).length === 0],
+    'is:pinned': ['Pinned', pinned],
+    'is:starred': ['Quick Access', starred],
+    'is:published': ['Published', (r) => lib.org['published.' + r.id] === '1'],
+};
+function searchFilters() {
+    menu(
+        'Search filters',
+        Object.entries(filters).map(([k, [title]]) => [
+            title,
+            () => {
+                const terms = new Set(current.query.split(/\s+/).filter(Boolean));
+                if (terms.has(k)) terms.delete(k);
+                else terms.add(k);
+                current.query = [...terms].join(' ');
+                render();
+            },
+        ]),
+    );
+}
+function batch() {
+    const all = results().filter((r) => r.type === 1 && lib.writable(r) && !shared(r));
+    const selected = new Set();
+    const selection = card();
+    function draw() {
+        selection.replaceChildren(
+            ...all.map((r) => {
+                const b = field(nameOf(r), '', 'checkbox');
+                b.checked = selected.has(r);
+                b.onchange = () => (b.checked ? selected.add(r) : selected.delete(r));
+                return el('label', 'setting', nameOf(r), b);
+            }),
+        );
+    }
+    function rows() {
+        if (!selected.size) throw Error('Select notes first.');
+        if ([...selected].some((r) => r !== lib.get(r.id) || !lib.writable(r)))
+            throw Error('The selection changed. Select notes again.');
+        return [...selected];
+    }
+    draw();
+    modal(
+        'Select notes',
+        card(
+            button('Select all', () => {
+                all.forEach((r) => selected.add(r));
+                draw();
+            }),
+            button('Move to notebook', () =>
+                chooseBook('Move to notebook', async (parent_id) => {
+                    await move(rows(), parent_id);
+                    refresh();
+                }),
+            ),
+            button('Add tag', () =>
+                ask('Add tag', 'Tag', async (t) => {
+                    for (const r of rows()) await lib.tag(r.id, t);
+                    refresh();
+                }),
+            ),
+            button('Merge notes', () =>
+                ask('Merge notes', 'New title', (title) => mergeSelected(rows(), title), 'Merged note'),
+            ),
+            button('Export selected', () => exportSelection(rows())),
+            button(
+                'Move to Trash',
+                () =>
+                    confirmAction('Move to Trash?', rows().length + ' notes', 'Move to Trash', async () => {
+                        await moveToTrash(rows());
+                        refresh();
+                    }),
+                'danger',
+            ),
+        ),
+        selection,
+    );
+}
+async function keepOffline(r, retry = false) {
+    if (!retry) await lib.configure({ offline: [...new Set([...(prefs.offline || []), r.id])] });
+    const subset =
+        r.type === 1
+            ? [r]
+            : lib.all(1).filter((n) => lib.visible(n) && !lib.trash(n) && lib.ancestors(n).includes(r));
+    const ids = new Set(subset.flatMap(links).filter((id) => lib.get(id)?.type === 4));
+    let i = 0;
+    for (const id of ids) {
+        if (locked || !lib.visible(r)) return;
+        await ensureLocal(lib.get(id));
+        if (!retry) toast('Saved ' + ++i + ' of ' + ids.size);
+    }
+    if (!retry) toast('Available offline');
+}
+
+// Chromium may refocus a contenteditable ancestor before the iOS touchend
+// handler replays the control click. Leave scroll, drag and select native.
+writer.addEventListener(
+    'pointerdown',
+    (event) => {
+        if (
+            !event.target.closest('[data-lon-attachment-ui],input[type=checkbox]') ||
+            event.target.closest('select,.lon-file-grip')
+        )
+            return;
+        event.preventDefault();
+        if (writer.contains(document.activeElement)) document.activeElement.blur();
+    },
+    true,
+);

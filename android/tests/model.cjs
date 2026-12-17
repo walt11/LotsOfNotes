@@ -1,0 +1,1169 @@
+// No device, account or network needed.
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const { mergePreview, Library, make, edit, decode, encode, synchronize, hash } = require('../web/model');
+class Memory extends Library {
+    async save(...items) {
+        for (const item of items)
+            if (item.id !== 'settings') {
+                if (item.remove) this.rows.delete(item.id);
+                else this.rows.set(item.id, item);
+            }
+        this.index();
+    }
+}
+function mock() {
+    const items = new Map(),
+        changes = [];
+    async function call(action, { id, body, cursor } = {}) {
+        switch (action) {
+            case 'info':
+                return { status: 200, body: JSON.stringify({ version: 3, e2ee: { value: false } }) };
+            case 'read':
+                return items.has(id) ? { status: 200, body: items.get(id) } : { status: 404 };
+            case 'delta':
+                return {
+                    status: 200,
+                    body: JSON.stringify({ cursor: String(changes.length), items: changes.slice(+cursor) }),
+                };
+            case 'write':
+                items.set(id, body);
+                changes.push({ item_name: id + '.md', type: 2 });
+                return { status: 200 };
+            default:
+                throw Error('Unexpected action ' + action);
+        }
+    }
+    return { items, call, changes };
+}
+const run = (lib, call) => synchronize(lib, call, () => {});
+test('Joplin wire preserves Unicode, dates, metadata and blank lines', () => {
+    for (const type of [1, 2, 4, 5, 6]) {
+        const r = make(
+            type,
+            type === 6 ? '' : 'Café 🌙',
+            { user_data: 'a\nb\\n', description: 'x\r' },
+            type === 1 ? '\nA\n\nB\n' : '',
+        );
+        const parsed = decode(encode(r), r.id);
+        assert.equal(encode(parsed), encode(r));
+        assert.throws(() => decode(encode(r), '0'.repeat(32)));
+    }
+});
+test('nested placement, theme-independent covers, tag relationships and star travel between clients', async () => {
+    const a = new Memory(),
+        b = new Memory(),
+        { call } = mock();
+    a.prefs.upload = true;
+    const root = await a.notebook('Research'),
+        child = await a.notebook('Trips', root.id);
+    const note = await a.note(child.id, 'Plans', '<p>hello</p>');
+    await a.tag(note.id, 'ideas');
+    await a.save(a.organization('star.' + note.id, '1'));
+    await a.save(a.organization('cover.' + child.id, 'folder-mint'));
+    await run(a, call);
+    await run(b, call);
+    assert.equal(b.ancestors(b.get(note.id)).length, 3);
+    assert.equal(b.tags(note.id)[0].title, 'ideas');
+    assert.equal(b.org['star.' + note.id], '1');
+    assert.equal(b.org['cover.' + child.id], 'folder-mint');
+    assert.equal(
+        [...a.rows.values()].some((r) => r.dirty),
+        false,
+    );
+});
+test('remote and unsent versions both survive a conflict', async () => {
+    const a = new Memory(),
+        b = new Memory(),
+        { call } = mock();
+    a.prefs.upload = true;
+    b.prefs.upload = true;
+    const folder = await a.notebook('F'),
+        note = await a.note(folder.id, 'Base');
+    await run(a, call);
+    await run(b, call);
+    await a.change(note.id, 'A', 'alpha', 2);
+    await b.change(note.id, 'B', 'beta', 2);
+    await run(a, call);
+    await run(b, call);
+    assert.equal(b.get(note.id).body, 'alpha');
+    assert.equal(b.all(1).find((n) => n.conflict).body, 'beta');
+});
+test('a rejected item stays queued while independent uploads succeed', async () => {
+    const a = new Memory(),
+        { call, items } = mock();
+    a.prefs.upload = true;
+    const folder = await a.notebook('F'),
+        bad = await a.note(folder.id, 'Rejected'),
+        good = await a.note(folder.id, 'Accepted');
+    await assert.rejects(
+        run(a, (action, data) =>
+            action === 'write' && data.id === bad.id
+                ? { status: 422, reason: 'Quota exceeded' }
+                : call(action, data),
+        ),
+        /Quota exceeded/,
+    );
+    assert.ok(a.get(bad.id).dirty);
+    assert.ok(items.has(good.id));
+    await run(a, call);
+    assert.ok(!a.get(bad.id).dirty);
+    assert.deepEqual(a.prefs.issues, []);
+});
+test('an edit racing an upload remains pending', async () => {
+    const a = new Memory(),
+        { call } = mock();
+    a.prefs.upload = true;
+    const folder = await a.notebook('F'),
+        note = await a.note(folder.id, 'Before');
+    await run(a, async (action, data) => {
+        if (action === 'write' && data.id === note.id) await a.change(note.id, 'During', 'Later', 2);
+        return call(action, data);
+    });
+    assert.equal(a.get(note.id).title, 'During');
+    assert.equal(a.prefs.lastFullSync, undefined);
+    assert.equal(a.get(note.id).dirty, true);
+    await run(a, call);
+    assert.equal(a.get(note.id).dirty, false);
+});
+test('download-only mode does not transmit a local note', async () => {
+    const a = new Memory(),
+        { call, items } = mock();
+    await a.note((await a.notebook('Private')).id, 'Mine');
+    await run(a, call);
+    assert.equal(items.size, 0);
+    assert.ok(a.prefs.lastDownloadCheck);
+    assert.equal(a.prefs.lastFullSync, undefined);
+});
+test('editing a downloaded note, opting in and resuming a paused edit reaches another device', async () => {
+    const origin = new Memory(),
+        phone = new Memory(),
+        peer = mock();
+    origin.prefs.upload = true;
+    const folder = await origin.notebook('Test'),
+        note = await origin.note(folder.id, 'Original', 'one');
+    await run(origin, peer.call);
+    await run(phone, peer.call);
+    await phone.change(note.id, 'Changed', 'two', 2);
+    await run(phone, peer.call);
+    assert.equal(decode(peer.items.get(note.id), note.id).body, 'one');
+    assert.deepEqual(phone.syncQueue(), { waiting: 1, paused: 0, conflicts: 0 });
+    assert.equal(phone.prefs.lastFullSync, undefined);
+    await phone.configure({ upload: true });
+    await run(phone, peer.call);
+    assert.ok(phone.prefs.lastFullSync);
+    assert.equal(phone.syncQueue().waiting, 0);
+    await run(origin, peer.call);
+    assert.equal(origin.get(note.id).body, 'two');
+    await phone.change(note.id, 'Changed again', 'three', 2);
+    await phone.save({ ...phone.get(note.id), paused: true });
+    phone.prefs.lastFullSync = 1;
+    await run(phone, peer.call);
+    assert.equal(phone.prefs.lastFullSync, 1);
+    assert.equal(phone.syncQueue().paused, 1);
+    await phone.save({ ...phone.get(note.id), paused: false });
+    await run(phone, peer.call);
+    await run(origin, peer.call);
+    assert.equal(origin.get(note.id).body, 'three');
+});
+test('a successful HTTP write without a matching server copy stays pending', async () => {
+    const a = new Memory(),
+        peer = mock();
+    a.prefs.upload = true;
+    const folder = await a.notebook('Test');
+    await run(a, peer.call);
+    await a.note(folder.id, 'Unconfirmed');
+    a.prefs.lastFullSync = 1;
+    await assert.rejects(
+        run(a, (action, data) => (action === 'write' ? { status: 200 } : peer.call(action, data))),
+    );
+    assert.equal(a.syncQueue().waiting, 1);
+    assert.equal(a.prefs.lastFullSync, 1);
+});
+test('locked parents, share permissions and deleted branches restrict editing', async () => {
+    const a = new Memory(),
+        folder = await a.notebook('F'),
+        note = await a.note(folder.id);
+    a.prefs.locked = [folder.id];
+    assert.ok(!a.visible(note));
+    a.prefs.locked = [];
+    await a.save(edit(folder, {}, { deleted_time: String(Date.now()) }));
+    assert.ok(!a.writable(note));
+    await a.save(edit(folder, {}, { share_id: 'shared' }));
+    assert.ok(!a.writable(note));
+});
+test('rejected attachment holds dependent note until the file is confirmed', async () => {
+    const lib = new Memory(),
+        { call, items } = mock();
+    lib.prefs.upload = true;
+    const f = make(4, 'A.pdf', { mime: 'application/pdf', size: '20' });
+    await lib.save(f);
+    const b = await lib.notebook('F');
+    const n = await lib.note(b.id, 'A', '<a href=":/' + f.id + '">PDF</a>');
+    await assert.rejects(
+        run(lib, (a, d) => (a === 'attach' ? { status: 403 } : call(a, d))),
+        /403/,
+    );
+    assert.ok(!items.has(n.id));
+    assert.ok(lib.get(n.id).dirty);
+    await run(lib, (a, d) => (a === 'attach' ? { status: 200 } : call(a, d)));
+    assert.ok(items.has(n.id));
+});
+test('a damaged item is isolated, retained for retry, and processed after repair', async () => {
+    const lib = new Memory(),
+        { call, items } = mock(),
+        bad = make(2, 'Repaired'),
+        good = make(2, 'Good');
+    await call('write', { id: bad.id, body: 'invalid' });
+    await call('write', { id: good.id, body: encode(good) });
+    await assert.rejects(run(lib, call), /paused/);
+    assert.equal(lib.get(good.id).title, 'Good');
+    items.set(bad.id, encode(bad));
+    await run(lib, call);
+    assert.equal(lib.get(bad.id).title, 'Repaired');
+    assert.deepEqual(lib.prefs.unreadable, []);
+});
+test('shared notebooks require refreshed permission before sending queued edits', async () => {
+    const lib = new Memory(),
+        { call, items } = mock();
+    lib.prefs.upload = true;
+    const book = make(2, 'Team', { share_id: 'team' });
+    await call('write', { id: book.id, body: encode(book) });
+    call.grants = async () => new Set(['team']);
+    await run(lib, call);
+    const n = await lib.note(book.id, 'Test');
+    assert.equal(n.f.share_id, 'team');
+    call.grants = async () => new Set();
+    await assert.rejects(run(lib, call), /read-only/);
+    assert.ok(!items.has(n.id));
+    assert.ok(!lib.writable(lib.get(n.id)));
+});
+test('encryption cannot silently fall back to plaintext', async () => {
+    const lib = new Memory();
+    lib.prefs.upload = true;
+    await lib.notebook('Sensitive');
+    const calls = [];
+    await assert.rejects(
+        run(lib, async (op) => {
+            calls.push(op);
+            return { status: 200, body: JSON.stringify({ version: 3, e2ee: { value: true } }) };
+        }),
+        /Unlock/,
+    );
+    assert.deepEqual(calls, ['info']);
+});
+test('empty Trash requires an unchanged, unprotected selection and preserves other branches', async () => {
+    const lib = new Memory(),
+        a = await lib.notebook('A'),
+        b = await lib.notebook('B');
+    const note = await lib.note(a.id, 'Nested');
+    await lib.save(edit(a, {}, { deleted_time: '5' }));
+    const review = lib.trashSelection();
+    lib.prefs.locked = [note.id];
+    await assert.rejects(lib.eraseTrash(review), /protected/);
+    lib.prefs.locked = [];
+    await lib.save(edit(note, { title: 'Changed' }));
+    await assert.rejects(lib.eraseTrash(review), /changed/);
+    await lib.eraseTrash(lib.trashSelection());
+    assert.ok(!lib.get(note.id) && !lib.get(a.id) && lib.get(b.id));
+});
+test('rejected upload preserves edits and requires an unchanged private baseline', async () => {
+    for (const draft of [true, false]) {
+        const db = new Memory(),
+            book = await db.notebook('Test'),
+            n = await db.note(book.id, 'Title', 'original', 1),
+            wire = encode(n);
+        const pending = edit({ ...n, base: await hash(wire) }, { body: 'edits' });
+        await db.save(pending);
+        await assert.rejects(db.recoverUpload(pending, encode(edit(n, { body: 'changed' })), draft));
+        assert.equal(db.get(n.id), pending);
+        const copy = await db.recoverUpload(pending, wire, draft);
+        assert.equal(db.get(n.id).body, 'original');
+        assert.equal(copy.body, 'edits');
+        assert.equal(copy.dirty, !draft);
+        assert.equal(!!copy.conflict, draft);
+        await assert.rejects(db.recoverUpload(pending, wire, draft));
+    }
+});
+test('unsharing clones files and requires remote verification before removing access, even on retry', async () => {
+    const fs = require('node:fs');
+    const load = (name) => fs.readFileSync(require.resolve('../web/' + name + '.js'), 'utf8');
+    const detach = new Function(
+        'server',
+        load('model') + '\n' + load('portable') + '\n' + load('sharing') + '\nreturn detachShare',
+    )({});
+    const db = new Memory(),
+        share = 'owned',
+        meta = { share_id: share, is_shared: '1' };
+    const folder = make(2, 'Folder', meta),
+        file = make(4, 'Picture', { ...meta, mime: 'image/png', size: '123' }),
+        note = make(1, 'Test', { ...meta, parent_id: folder.id }, '![](:/' + file.id + ')');
+    for (const r of [folder, file, note]) await db.save({ ...r, writableShare: true });
+    const wires = new Map();
+    let removed = false,
+        copies = 0,
+        fault = true;
+    const newID = make(4).id;
+    const peer = {
+        sync: async () => {
+            for (const r of db.rows.values()) {
+                if (!r.dirty) continue;
+                const wire = encode(r);
+                wires.set(r.id, wire);
+                await db.save({ ...r, base: await hash(wire), dirty: false });
+            }
+        },
+        owned: async () => (removed ? [] : [{ folder_id: folder.id, id: share, type: 3, owner: true }]),
+        copy: async () => {
+            copies++;
+            return newID;
+        },
+        read: async (id) => (fault && id === newID ? 'changed' : wires.get(id)),
+        remove: async () => {
+            removed = true;
+            throw Error('Lost response');
+        },
+    };
+    const attempt = () => detach(folder.id, share, db, peer);
+    await assert.rejects(attempt(), /server item changed/);
+    assert.equal(removed, false);
+    assert.equal(db.get(file.id).f.share_id, share);
+    assert.ok(db.get(note.id).body.includes(newID));
+    fault = false;
+    await assert.rejects(attempt(), /Lost response/);
+    assert.equal(removed, true);
+    await attempt();
+    assert.equal(db.prefs['detaching.' + folder.id], null);
+    assert.equal(copies, 1);
+});
+test('Markdown draft detects changed text even at the same timestamp, supports both, and checkpoints edits', async () => {
+    const db = new Memory(),
+        book = await db.notebook('Notes'),
+        r = await db.note(book.id, 'Title', 'original', 1);
+    const draft = { time: r.f.updated_time, share: '', digest: await hash(r.body), body: 'draft' };
+    await db.configure({ ['draft.' + r.id]: draft });
+    const changed = { ...r, body: 'different' };
+    await db.save(changed);
+    await assert.rejects(db.commitDraft(changed, draft, false), /source changed/);
+    const other = await db.commitDraft(changed, draft, true);
+    assert.equal(other.body, 'draft');
+    assert.equal(db.get(r.id).body, 'different');
+    assert.equal(db.draft(changed), null);
+    await db.save(r);
+    await db.configure({ ['draft.' + r.id]: draft });
+    const applied = await db.commitDraft(r, draft, false);
+    assert.equal(applied.history[0].body, 'original');
+    assert.equal(applied.body, 'draft');
+    assert.equal(db.draft(applied), null);
+});
+test('cleanup requires a matching remote revision and downloadable file and respects offline protection', async () => {
+    const db = new Memory(),
+        book = await db.notebook('Example'),
+        file = make(4, 'photo', {}),
+        note = await db.note(book.id, 'Use', ':/' + file.id, 1);
+    const wire = encode(file);
+    await db.save({ ...file, base: await hash(wire), dirty: false }, { ...note, dirty: false });
+    const prefs = db.prefs;
+    prefs.connected = true;
+    let online = false,
+        match = false;
+    const source = require('node:fs').readFileSync(require.resolve('../web/background.js'), 'utf8');
+    const run = new Function(
+        'location',
+        'lib',
+        'prefs',
+        'current',
+        'native',
+        'links',
+        'verifyTarget',
+        'server',
+        'requestServer',
+        'hash',
+        source + '\nreturn maintain',
+    )(
+        { hash: '' },
+        db,
+        prefs,
+        {},
+        async (method, data) =>
+            method === 'cacheStats' ? { files: data.ids.map((id) => [id, 1]) } : data.ids.length,
+        () => [file.id],
+        async () => {},
+        async () => ({ status: 200, body: match ? wire : 'changed' }),
+        async () => ({ status: online ? 200 : 404 }),
+        hash,
+    );
+    assert.equal(await run(), 0);
+    match = true;
+    assert.equal(await run(), 0);
+    online = true;
+    prefs.offline = [book.id];
+    assert.equal(await run(), 0);
+    prefs.offline = [];
+    assert.equal(await run(), 1);
+});
+test('conflict merge retains draft until note and files are confirmed unchanged', async () => {
+    for (const changed of [true, false]) {
+        const lib = new Memory(),
+            book = await lib.notebook('Documents'),
+            original = await lib.note(book.id, 'Title', 'remote', 1),
+            draft = {
+                ...make(1, 'Local', { parent_id: book.id }, 'edits'),
+                dirty: false,
+                conflict: original.id,
+            },
+            file = make(4, 'File');
+        await lib.save(draft, file);
+        const merged = await lib.mergeNotes([original, draft], 'Merge', '<p>Both</p>', [file], true);
+        await lib.finishMerges();
+        assert.ok(lib.get(draft.id).merge);
+        await lib.save({ ...merged, dirty: false, base: await hash(encode(merged)) });
+        await lib.finishMerges();
+        assert.ok(lib.get(draft.id).merge);
+        await lib.save({
+            ...file,
+            title: changed ? 'different' : 'File',
+            dirty: false,
+            base: await hash(encode(file)),
+        });
+        await lib.finishMerges();
+        assert.equal(lib.trash(lib.get(draft.id)), !changed);
+        assert.equal(!!lib.get(draft.id).conflict, changed);
+        assert.equal(lib.get(draft.id).dirty, false);
+        assert.equal(lib.get(original.id), original);
+    }
+});
+test('first sync reads six at a time, commits by page and skips binary events', async () => {
+    const db = new Library(),
+        batches = [],
+        peer = mock(),
+        items = Array.from({ length: 13 }, (_, i) => make(2, 'Folder ' + i));
+    db.db = {
+        commit(payload) {
+            batches.push(JSON.parse(payload));
+            return true;
+        },
+    };
+    let active = 0,
+        peak = 0;
+    const readOrder = [],
+        visible = [];
+    for (const row of items) await peer.call('write', { id: row.id, body: encode(row) });
+    peer.changes.push({ item_name: '.resource/' + items[0].id, type: 1 });
+    const call = async (action, data) => {
+        if (action === 'delta') {
+            const start = Number(data.cursor),
+                end = Math.min(start + 8, peer.changes.length);
+            return {
+                status: 200,
+                body: JSON.stringify({
+                    items: peer.changes.slice(start, end),
+                    cursor: String(end),
+                    has_more: end < peer.changes.length,
+                }),
+            };
+        }
+        if (action === 'read') {
+            readOrder.push(data.id);
+            peak = Math.max(peak, ++active);
+            await new Promise((resolve) => setTimeout(resolve, data.id === items[0].id ? 15 : 1));
+            active--;
+        }
+        return peer.call(action, data);
+    };
+    const phases = [];
+    await synchronize(
+        db,
+        call,
+        () => visible.push([db.rows.size, db.prefs.cursor]),
+        (...args) => phases.push(args),
+    );
+    assert.deepEqual(phases, [
+        ['Loading batch 1'],
+        ['Batch 1', 0, 8],
+        ['Batch 1', 6, 8],
+        ['Batch 1', 8, 8],
+        ['Loading batch 2'],
+        ['Batch 2', 0, 5],
+        ['Batch 2', 5, 5],
+        ['Finishing sync'],
+    ]);
+    assert.equal(peak, 6);
+    assert.deepEqual(visible, [
+        [8, '8'],
+        [13, '14'],
+    ]);
+    assert.deepEqual(
+        [...db.rows.keys()],
+        items.map((r) => r.id),
+    );
+    assert.deepEqual(
+        batches.filter((b) => b.some(([id]) => id !== 'settings')).map((b) => b.length),
+        [9, 6],
+    );
+    assert.equal(batches[0].at(-1)[0], 'settings');
+    assert.equal(JSON.parse(batches[0].at(-1)[1]).cursor, '8');
+    await run(db, call);
+    assert.equal(readOrder.length, 13);
+});
+test('page interruption drains requests, retains the prior cursor and safely resumes', async () => {
+    const db = new Memory(),
+        peer = mock();
+    const first = make(2, 'First'),
+        second = make(2, 'Second'),
+        third = make(2, 'Third');
+    for (const row of [first, second, third]) await peer.call('write', { id: row.id, body: encode(row) });
+    let fail = true,
+        finished = false;
+    async function call(op, data) {
+        if (op === 'delta') {
+            const start = +data.cursor,
+                end = start === 0 ? 1 : 3;
+            return {
+                status: 200,
+                body: JSON.stringify({
+                    cursor: String(end),
+                    has_more: end < 3,
+                    items: peer.changes.slice(start, end),
+                }),
+            };
+        }
+        if (op === 'read' && fail) {
+            if (data.id === second.id) throw Error('interrupted');
+            if (data.id === third.id) {
+                await new Promise((r) => setTimeout(r, 10));
+                finished = true;
+            }
+        }
+        return peer.call(op, data);
+    }
+    await assert.rejects(run(db, call), /interrupted/);
+    assert.ok(finished);
+    assert.equal(db.prefs.cursor, '1');
+    assert.deepEqual([...db.rows.keys()], [first.id]);
+    fail = false;
+    await run(db, call);
+    assert.equal(db.prefs.cursor, '3');
+    assert.equal(db.rows.size, 3);
+});
+test('a failed transaction cannot advance the cursor, change locks or publish a partial library', async () => {
+    const db = new Library(),
+        peer = mock(),
+        a = make(2, 'Private'),
+        b = make(2, 'Public');
+    const n = make(1, 'Local', { parent_id: a.id }, 'Body');
+    db.db = { commit: () => true };
+    db.prefs.locked = [a.id];
+    db.prefs.cursor = '0';
+    await db.save(a, b, { ...n, dirty: false });
+    const moved = edit(n, {}, { parent_id: b.id });
+    await peer.call('write', { id: n.id, body: encode(moved) });
+    db.db = { commit: () => false };
+    await assert.rejects(run(db, peer.call), /Local save failed/);
+    assert.equal(db.prefs.cursor, '0');
+    assert.deepEqual(db.prefs.locked, [a.id]);
+    assert.equal(db.get(n.id).f.parent_id, a.id);
+});
+test('a local edit during a page download survives as a conflict alongside the remote edit', async () => {
+    const db = new Memory(),
+        peer = mock(),
+        folder = await db.notebook('Book'),
+        note = await db.note(folder.id, 'Title', 'base', 1);
+    await db.save({ ...note, dirty: false, base: await hash(encode(note)) });
+    await peer.call('write', { id: note.id, body: encode(edit(note, { body: 'server' })) });
+    await run(db, async (op, data) => {
+        if (op === 'read') await db.change(note.id, note.title, 'typed during sync', 1);
+        return peer.call(op, data);
+    });
+    assert.equal(db.get(note.id).body, 'server');
+    assert.equal(db.all(1).find((r) => r.conflict === note.id).body, 'typed during sync');
+});
+
+test('server field order, CRLF, extra metadata and an interrupted acknowledgement survive repeated edits', async () => {
+    const db = new Memory(),
+        peer = mock(),
+        reader = new Memory();
+    db.prefs.upload = true;
+    const folder = await db.notebook('A'),
+        note = await db.note(folder.id, 'Title', 'first', 2);
+    await run(db, peer.call);
+    let interrupt = false;
+    const server = async (op, data) => {
+        if (op !== 'write' || data.id !== note.id) return peer.call(op, data);
+        const wire = data.body
+            .replace(/^id: (.*)\ncreated_time: (.*)$/m, 'created_time: $2\nid: $1')
+            .replaceAll('\n', '\r\n');
+        const reply = await peer.call(op, {
+            ...data,
+            body: wire.includes('server_extra:')
+                ? wire
+                : wire.replace('type_: 1', 'server_extra: value\r\ntype_: 1'),
+        });
+        if (interrupt) throw Error('Reply lost');
+        return reply;
+    };
+    await db.change(note.id, 'Title', 'second\nline', 2);
+    await run(db, server);
+    assert.equal(db.get(note.id).base, await hash(peer.items.get(note.id)));
+    assert.equal(db.get(note.id).f.server_extra, 'value');
+    await db.change(note.id, 'Title', 'third', 2);
+    peer.items.set(note.id, encode(decode(peer.items.get(note.id), note.id)));
+    await run(db, server);
+    assert.equal(decode(peer.items.get(note.id), note.id).body, 'third');
+    await db.change(note.id, 'Title', 'fourth', 2);
+    interrupt = true;
+    await assert.rejects(run(db, server), /Reply lost/);
+    assert.ok(db.get(note.id).dirty);
+    await run(db, server);
+    assert.deepEqual(db.syncQueue(), { waiting: 0, paused: 0, conflicts: 0 });
+    await run(reader, peer.call);
+    assert.equal(reader.get(note.id).body, 'fourth');
+});
+test('same-clock edits remain conflicts, recovery keeps the ID, history and a recoverable copy', async () => {
+    const db = new Memory(),
+        peer = mock();
+    db.prefs.upload = true;
+    const folder = await db.notebook('A'),
+        note = await db.note(folder.id, 'Title', 'old', 2);
+    await run(db, peer.call);
+    await db.change(note.id, 'Mine', 'local', 2);
+    const competing = { ...note, body: 'other device' };
+    await peer.call('write', { id: note.id, body: encode(competing) });
+    await run(db, peer.call);
+    const original = db.get(note.id),
+        copy = db.all(1).find((r) => r.conflict);
+    assert.equal(original.body, 'other device');
+    assert.equal(copy.body, 'local');
+    await assert.rejects(db.resolveConflict(note, copy, 'local'));
+    await db.resolveConflict(original, copy, 'local');
+    assert.equal(db.get(note.id).history[0].body, 'other device');
+    assert.ok(db.get(copy.id).localTrash);
+    await run(db, peer.call);
+    assert.equal(decode(peer.items.get(note.id), note.id).body, 'local');
+    assert.equal(db.syncQueue().conflicts, 0);
+    assert.equal(peer.items.size, 2);
+});
+test('archiving a matching conflict does not queue an upload or change the original', async () => {
+    const db = new Memory(),
+        peer = mock();
+    db.prefs.upload = true;
+    const folder = await db.notebook('A'),
+        note = await db.note(folder.id, 'T', 'abc', 2);
+    await run(db, peer.call);
+    const original = db.get(note.id),
+        copy = { ...original, id: make(1).id, conflict: original.id, base: null };
+    await db.save(copy);
+    await db.resolveConflict(original, copy, 'local');
+    assert.equal(db.get(note.id), original);
+    assert.ok(db.trash(db.get(copy.id)));
+    assert.equal(db.syncQueue().waiting, 0);
+});
+
+test('Keep both followed by trashing either version converges after server changes', async () => {
+    for (const target of ['original', 'recovered'])
+        for (const mode of ['unchanged', 'clock', 'preflight', 'trashed', 'removed', 'readback']) {
+            const db = new Memory(),
+                peer = mock(),
+                reader = new Memory();
+            db.prefs.upload = true;
+            const folder = await db.notebook('Test'),
+                original = await db.note(folder.id, 'Original', 'base', 2);
+            await run(db, peer.call);
+            await db.change(original.id, 'Draft', 'my changes', 2);
+            await peer.call('write', {
+                id: original.id,
+                body: encode(edit(original, { body: 'other changes' })),
+            });
+            await run(db, peer.call);
+            const conflict = db.all(1).find((r) => r.conflict === original.id);
+            const recovered = make(
+                1,
+                conflict.title + ' (recovered)',
+                { parent_id: folder.id, markup_language: '2' },
+                conflict.body,
+            );
+            await db.save(recovered, { id: conflict.id, remove: true });
+            await run(db, peer.call);
+            await run(db, peer.call);
+            const id = target === 'original' ? original.id : recovered.id;
+            const kept = id === original.id ? recovered.id : original.id,
+                untouched = peer.items.get(kept);
+            const row = db.get(id);
+            await db.save(edit(row, {}, { deleted_time: String(Date.now()) }));
+            const wire = encode(edit(row, {}, { deleted_time: mode === 'trashed' ? '12345' : '0' }));
+            if (mode === 'clock' || mode === 'trashed') await peer.call('write', { id, body: wire });
+            if (mode === 'preflight') peer.items.set(id, wire);
+            if (mode === 'removed') {
+                peer.items.delete(id);
+                peer.changes.push({ item_name: id + '.md', type: 3 });
+            }
+            let writes = 0;
+            const server = async (op, data) => {
+                if (op === 'write') {
+                    writes++;
+                    if (mode === 'readback')
+                        data = {
+                            ...data,
+                            body: encode(edit(decode(data.body, id), {}, { deleted_time: '12345' })),
+                        };
+                }
+                return peer.call(op, data);
+            };
+            await run(db, server);
+            await run(db, server);
+            assert.equal(writes, ['removed', 'trashed'].includes(mode) ? 0 : 1, mode);
+            assert.equal(peer.items.get(kept), untouched);
+            assert.deepEqual(db.syncQueue(), { waiting: 0, paused: 0, conflicts: 0 }, mode);
+            assert.ok(db.trash(db.get(id)));
+            await run(reader, peer.call);
+            assert.deepEqual(
+                reader
+                    .all(1)
+                    .filter((n) => !reader.trash(n))
+                    .map((n) => n.id),
+                [kept],
+            );
+        }
+});
+test('a concurrent text edit requires review before retrying Trash or archiving locally', async () => {
+    for (const retry of [false, true]) {
+        const db = new Memory(),
+            peer = mock();
+        db.prefs.upload = true;
+        const folder = await db.notebook('Test'),
+            note = await db.note(folder.id, 'Draft', 'local', 2);
+        await run(db, peer.call);
+        const row = db.get(note.id);
+        await db.save(edit(row, {}, { deleted_time: '888' }));
+        await peer.call('write', { id: note.id, body: encode(edit(row, { body: 'changed elsewhere' })) });
+        await run(db, peer.call);
+        const copy = db.all(1).find((n) => n.conflict),
+            original = db.get(note.id);
+        assert.equal(original.body, 'changed elsewhere');
+        assert.ok(db.conflictChoices(original, copy).includes('delete'));
+        await assert.rejects(db.resolveConflict(row, copy, 'delete'));
+        await db.resolveConflict(original, copy, retry ? 'delete' : 'server');
+        await run(db, peer.call);
+        const remote = decode(peer.items.get(note.id), note.id);
+        assert.equal(remote.body, 'changed elsewhere');
+        assert.equal(!!+remote.f.deleted_time, retry);
+        assert.equal(db.syncQueue().conflicts, 0);
+        assert.equal(db.get(copy.id).body, 'local');
+        assert.ok(db.get(copy.id).localTrash);
+    }
+});
+test('an unsent edit followed by Trash survives remote removal', async () => {
+    const db = new Memory(),
+        peer = mock();
+    db.prefs.upload = true;
+    const folder = await db.notebook('Test'),
+        note = await db.note(folder.id, 'Original', 'old', 2);
+    await run(db, peer.call);
+    await db.change(note.id, 'Original', 'unsent', 2);
+    await db.save(edit(db.get(note.id), {}, { deleted_time: '888' }));
+    peer.items.delete(note.id);
+    peer.changes.push({ item_name: note.id + '.md', type: 3 });
+    await run(db, peer.call);
+    const copy = db.all(1).find((n) => n.conflict);
+    assert.equal(copy.body, 'unsent');
+    await db.resolveConflict(undefined, copy, 'server');
+    assert.ok(db.trash(db.get(copy.id)));
+    assert.equal(db.syncQueue().conflicts, 0);
+});
+const orgKey = 'net.lotsofnotes.organization.v1';
+test('private organization merges an already-paused upload during delta or preflight, including deletions', async () => {
+    for (const duringDelta of [true, false]) {
+        const db = new Memory(),
+            peer = mock(),
+            reader = new Memory();
+        db.prefs.upload = true;
+        const row = db.organization('star.a', 1);
+        await db.save(row);
+        await run(db, peer.call);
+        await run(db, peer.call);
+        await db.save(db.organization('pin.b', 1));
+        const data = JSON.parse(row.f.user_data);
+        data.other = { preserved: true };
+        data[orgKey]['star.a'] = { d: 1, v: 0, t: data[orgKey]['star.a'].t + 1 };
+        data[orgKey]['order.c'] = { v: 'remote', t: Date.now() };
+        const wire = encode(edit(row, {}, { user_data: JSON.stringify(data) }));
+        if (duringDelta) await peer.call('write', { id: row.id, body: wire });
+        else peer.items.set(row.id, wire);
+        await db.configure({
+            error: 'Concurrent changes',
+            issues: [{ id: row.id, message: 'Concurrent changes' }],
+            unreadable: duringDelta ? [row.id] : [],
+        });
+        await run(db, peer.call);
+        assert.equal(db.syncQueue().waiting, 0);
+        assert.deepEqual(db.prefs.issues, []);
+        assert.equal(db.prefs.error, '');
+        assert.equal(db.org['star.a'], undefined);
+        assert.equal(db.org['pin.b'], '1');
+        assert.equal(db.org['order.c'], 'remote');
+        assert.deepEqual(JSON.parse(db.organization('pin.d', 1).f.user_data).other, data.other);
+        await run(reader, peer.call);
+        assert.deepEqual(reader.org, db.org);
+        assert.equal(peer.items.size, 1);
+    }
+});
+test('organization readback accepts reordered JSON and preserves changes typed while uploading', async () => {
+    const db = new Memory(),
+        peer = mock();
+    db.prefs.upload = true;
+    const row = db.organization('cover.abc', 'new');
+    await db.save(row);
+    await run(db, async (op, data) => {
+        if (op === 'write') {
+            const incoming = decode(data.body, row.id);
+            const payload = JSON.parse(incoming.f.user_data);
+            payload[orgKey] = Object.fromEntries(Object.entries(payload[orgKey]).reverse());
+            incoming.f.user_data = JSON.stringify(payload);
+            await db.save(db.organization('cover.abc', 'later'));
+            return peer.call(op, { ...data, body: encode(incoming) });
+        }
+        return peer.call(op, data);
+    });
+    assert.ok(db.get(row.id).dirty);
+    await run(db, peer.call);
+    assert.equal(db.get(row.id).dirty, false);
+    assert.equal(db.org['cover.abc'], 'later');
+});
+test('explicit organization repair checks ownership, permissions, latest row and missing records', async () => {
+    const db = new Memory(),
+        peer = mock();
+    db.prefs.upload = true;
+    const row = db.organization('pin.a', 1);
+    await db.save(row);
+    await run(db, peer.call);
+    const pending = db.organization('pin.b', 1);
+    await db.save(pending);
+    for (const f of [
+        { is_read_only: '1' },
+        { share_id: 'share' },
+        { deleted_time: '3' },
+        { user_data: '{}' },
+        { user_data: row.f.user_data.replace(db.prefs.client, 'other') },
+    ]) {
+        // The client encoder strips server-only permission fields.
+        const wire = f.is_read_only
+            ? encode(row).replace('type_: 2', 'is_read_only: 1\ntype_: 2')
+            : encode(edit(row, {}, f));
+        await assert.rejects(db.repairOrganization(pending, { status: 200, body: wire }));
+        assert.equal(db.get(row.id), pending);
+    }
+    await assert.rejects(db.repairOrganization(pending, { status: 403 }));
+    await assert.rejects(db.repairOrganization(row, { status: 404 }));
+    await db.repairOrganization(pending, { status: 404 });
+    assert.equal(db.get(row.id), undefined);
+    assert.equal(db.all(2).length, 1);
+    assert.equal(db.org['pin.b'], '1');
+    assert.ok(db.all(2)[0].dirty);
+});
+
+async function syncedNote(body = 'original', format = 2) {
+    const db = new Memory(),
+        peer = mock();
+    db.prefs.upload = true;
+    const folder = await db.notebook('Book'),
+        note = await db.note(folder.id, 'Title', body, format);
+    await run(db, peer.call);
+    await run(db, peer.call);
+    return { db, peer, id: note.id, original: db.get(note.id) };
+}
+async function competingNotes(body = 'A\nB\nC', local = 'mine\nB\nC', other = 'A\nB\ntheirs', format = 1) {
+    const context = await syncedNote(body, format);
+    const { db, peer, id, original } = context;
+    await db.change(id, 'Title', local, format);
+    await peer.call('write', { id, body: encode(edit(original, { body: other })) });
+    await run(db, peer.call);
+    const copy = db.all(1).find((r) => r.conflict === id);
+    assert.ok(copy);
+    return { ...context, copy, remote: db.get(id) };
+}
+test('a clock-only refresh or independent remote metadata does not fight typed text', async () => {
+    for (const delta of [true, false])
+        for (const open of [true, false]) {
+            const { db, peer, id, original } = await syncedNote();
+            db.editing = () => open;
+            await db.change(id, 'Title', 'mine', 2);
+            const remote = encode(edit(original, {}, { sync_time: '5000', todo_due: '1234' }));
+            if (delta) await peer.call('write', { id, body: remote });
+            else peer.items.set(id, remote);
+            await run(db, peer.call);
+            assert.equal(decode(peer.items.get(id), id).body, 'mine');
+            assert.equal(db.get(id).f.todo_due, '1234');
+            assert.deepEqual(db.syncQueue(), { waiting: 0, paused: 0, conflicts: 0 });
+        }
+});
+test('a lost PUT reply during typing survives restart without a false conflict or duplicate', async () => {
+    const { db, peer, id } = await syncedNote();
+    await db.change(id, 'First', 'first', 2);
+    await assert.rejects(
+        run(db, async (op, data) => {
+            const result = await peer.call(op, data);
+            if (op === 'write') {
+                await db.change(id, 'Second', 'next', 2);
+                throw Error('Disconnected');
+            }
+            return result;
+        }),
+        /Disconnected/,
+    );
+    const restarted = new Memory();
+    restarted.prefs = JSON.parse(JSON.stringify(db.prefs));
+    await restarted.save(...JSON.parse(JSON.stringify([...db.rows.values()])));
+    await run(restarted, peer.call);
+    assert.equal(decode(peer.items.get(id), id).body, 'next');
+    assert.equal(restarted.syncQueue().conflicts, 0);
+    assert.equal(restarted.get(id).attempted, undefined);
+    assert.equal(restarted.get(id).ancestor, undefined);
+    assert.equal(peer.items.size, 2);
+});
+test('deletion while editing retries the deletion after the editor closes', async () => {
+    for (const dirty of [false, true]) {
+        const { db, peer, id } = await syncedNote();
+        if (dirty) await db.change(id, 'Mine', 'offline', 2);
+        db.editing = () => true;
+        peer.items.delete(id);
+        peer.changes.push({ item_name: id + '.md', type: 2 }, { item_name: id + '.md', type: 3 });
+        await assert.rejects(run(db, peer.call), /open note/);
+        assert.deepEqual(db.prefs.deferredDeletes, [id]);
+        db.editing = () => false;
+        await run(db, peer.call);
+        assert.equal(db.get(id), undefined);
+        assert.deepEqual(db.prefs.unreadable, []);
+        if (dirty) {
+            const copy = db.all(1).find((r) => r.conflict === id);
+            await db.resolveConflict(undefined, copy, 'local');
+            await run(db, peer.call);
+            assert.equal(decode(peer.items.get(id), id).body, 'offline');
+        }
+    }
+});
+test('all four resolutions preserve the original ID and recoverable local text', async () => {
+    for (const choice of ['local', 'server', 'merge', 'delete']) {
+        const { db, peer, id, remote, copy } = await competingNotes();
+        assert.deepEqual(db.conflictChoices(remote, copy).sort(), ['delete', 'local', 'merge', 'server']);
+        const preview = mergePreview(remote, copy);
+        assert.equal(preview.body, 'mine\nB\ntheirs');
+        await db.resolveConflict(remote, copy, choice, preview);
+        await run(db, peer.call);
+        await run(db, peer.call);
+        const confirmed = decode(peer.items.get(id), id);
+        assert.equal(
+            confirmed.body,
+            choice === 'merge' ? preview.body : choice === 'local' ? copy.body : remote.body,
+        );
+        assert.equal(!!+confirmed.f.deleted_time, choice === 'delete');
+        assert.equal(db.get(copy.id).body, copy.body);
+        assert.ok(db.trash(db.get(copy.id)));
+        assert.equal(peer.items.size, 2);
+        assert.deepEqual(db.syncQueue(), { waiting: 0, paused: 0, conflicts: 0 });
+    }
+});
+test('rich text merge preserves attachment references, overlapping versions stay separate', async () => {
+    const link = '<p><a href=":/' + make(4).id + '">Document</a></p>';
+    const { remote, copy } = await competingNotes(
+        '<p>A</p>' + link + '<p>B</p>',
+        '<p>X</p>' + link + '<p>B</p>',
+        '<p>A</p>' + link + '<p>Y</p>',
+        2,
+    );
+    assert.equal(mergePreview(remote, copy).body, '<p>X</p>' + link + '<p>Y</p>');
+    const overlap = mergePreview({ ...remote, body: '<p>Overlapping</p>' }, copy);
+    assert.ok(overlap.overlap && overlap.body.includes(link) && overlap.body.includes('Overlapping'));
+});
+test('a stale, protected, or failed resolution cannot discard a version', async () => {
+    const { db, remote, copy } = await competingNotes();
+    db.prefs.locked = [remote.id];
+    await assert.rejects(db.resolveConflict(remote, copy, 'delete'));
+    db.prefs.locked = [];
+    const disk = new Library();
+    disk.rows = new Map(db.rows);
+    disk.db = { commit: () => false };
+    await assert.rejects(disk.resolveConflict(remote, copy, 'local'), /Local save failed/);
+    assert.equal(disk.get(copy.id), copy);
+    await db.save({ ...remote, title: 'Newer' });
+    for (const choice of ['server', 'delete', 'merge', 'local'])
+        await assert.rejects(db.resolveConflict(remote, copy, choice));
+    assert.equal(db.get(copy.id), copy);
+});
+test('a transient 404 cannot remove a local note or manufacture a deletion conflict', async () => {
+    const { db, id, peer } = await syncedNote();
+    await db.change(id, 'Title', 'offline change', 2);
+    await assert.rejects(
+        run(db, (op, data) => (op === 'read' ? { status: 404 } : peer.call(op, data))),
+        /Server copy unavailable/,
+    );
+    assert.ok(db.get(id).dirty);
+    assert.equal(db.syncQueue().conflicts, 0);
+    await run(db, peer.call);
+    assert.equal(decode(peer.items.get(id), id).body, 'offline change');
+});
+test('a weak validator triggers a second read and catches a write in the gap', async () => {
+    const { db, id, peer, original } = await syncedNote();
+    await db.change(id, 'Title', 'local', 2);
+    let reads = 0,
+        writes = 0;
+    await run(db, async (op, data) => {
+        if (op === 'read' && ++reads === 2) peer.items.set(id, encode(edit(original, { body: 'server' })));
+        if (op === 'write') writes++;
+        return { ...(await peer.call(op, data)), etag: 'W/"weak"' };
+    });
+    assert.equal(writes, 0);
+    await run(db, peer.call);
+    assert.equal(db.get(id).body, 'server');
+    assert.equal(db.all(1).find((r) => r.conflict === id).body, 'local');
+});
+test('a conditional 412 becomes one reviewable conflict without a second PUT', async () => {
+    const { db, id, peer, original } = await syncedNote();
+    await db.change(id, 'Title', 'local', 2);
+    let writes = 0;
+    await run(db, async (op, data) => {
+        if (op === 'write') {
+            assert.equal(data.etag, '"before"');
+            writes++;
+            await peer.call('write', { id, body: encode(edit(original, { body: 'server' })) });
+            return { status: 412 };
+        }
+        return { ...(await peer.call(op, data)), etag: '"before"' };
+    });
+    await run(db, peer.call);
+    assert.equal(writes, 1);
+    assert.equal(db.syncQueue().conflicts, 1);
+    assert.equal(db.get(id).body, 'server');
+    assert.equal(db.all(1).find((r) => r.conflict === id).body, 'local');
+});
+test('attachment transfer cannot replace a change to the file metadata', async () => {
+    const db = new Memory(),
+        peer = mock();
+    db.prefs.upload = true;
+    const file = make(4, 'old', { size: '4' });
+    await db.save(file);
+    let sends = 0;
+    const server = async (op, data) => {
+        if (op === 'attach') {
+            sends++;
+            await db.save(edit(file, { title: 'new' }));
+            return { status: 200 };
+        }
+        return peer.call(op, data);
+    };
+    await run(db, server);
+    assert.equal(db.get(file.id).title, 'new');
+    await run(db, server);
+    assert.equal(sends, 1);
+    assert.equal(decode(peer.items.get(file.id), file.id).title, 'new');
+});
+test('a notebook rename survives a server timestamp refresh without losing extra fields', async () => {
+    const { db, peer, original } = await syncedNote();
+    const folder = db.get(original.f.parent_id);
+    await db.save(edit(folder, { title: 'renamed' }));
+    await peer.call('write', { id: folder.id, body: encode(edit(folder, {}, { icon: '1234' })) });
+    await run(db, peer.call);
+    assert.equal(db.get(folder.id).f.icon, '1234');
+    assert.equal(decode(peer.items.get(folder.id), folder.id).title, 'renamed');
+});
+test('an open unchanged note accepts clock updates while keeping the editor active', async () => {
+    const { db, id, peer, original } = await syncedNote();
+    db.editing = () => true;
+    await peer.call('write', { id, body: encode(edit(original, {}, { sync_time: '5000' })) });
+    await run(db, peer.call);
+    assert.deepEqual(db.prefs.unreadable, []);
+    assert.equal(db.get(id).f.sync_time, '5000');
+});
+test('restoring an archived copy does not shield future remote deletes', async () => {
+    const { db, peer, copy, remote } = await competingNotes();
+    await db.resolveConflict(remote, copy, 'server');
+    await db.save(edit(db.get(copy.id), {}, { deleted_time: '0' }));
+    await run(db, peer.call);
+    peer.items.delete(copy.id);
+    peer.changes.push({ item_name: copy.id + '.md', type: 3 });
+    await run(db, peer.call);
+    assert.equal(db.get(copy.id), undefined);
+});
+test('shared conflict choices require matching active write permission at decision time', async () => {
+    const { db, remote, copy } = await competingNotes();
+    const shared = (r) => ({ ...r, writableShare: true, f: { ...r.f, share_id: 'team', is_shared: '1' } });
+    const dest = shared(remote),
+        source = shared(copy),
+        folder = shared(db.get(remote.f.parent_id));
+    await db.save(dest, source, folder);
+    db.grants = new Set(['team']);
+    assert.ok(db.conflictChoices(dest, source).includes('local'));
+    db.grants.clear();
+    assert.deepEqual(db.conflictChoices(dest, source), ['server']);
+    await assert.rejects(db.resolveConflict(dest, source, 'local'));
+    assert.equal(db.get(source.id), source);
+});
+test('concurrent title, body and task changes converge across delta, upload checks and reloads', async () => {
+    let checks = 0;
+    for (const delta of [true, false])
+        for (const restart of [true, false])
+            for (let left = 0; left < 8; left++)
+                for (let right = 0; right < 8; right++) {
+                    const { db, peer, id, original } = await syncedNote();
+                    const version = (mask, who) =>
+                        edit(
+                            original,
+                            {
+                                title: mask & 1 ? who + ' title' : original.title,
+                                body: mask & 2 ? who + ' body' : original.body,
+                            },
+                            mask & 4 ? { todo_due: who === 'local' ? '12' : '34' } : {},
+                        );
+                    const local = version(left, 'local'),
+                        remote = version(right, 'remote');
+                    await db.save(local);
+                    if (restart) await db.save(JSON.parse(JSON.stringify(db.get(id))));
+                    if (delta) await peer.call('write', { id, body: encode(remote) });
+                    else peer.items.set(id, encode(remote));
+                    await run(db, peer.call);
+                    await run(db, peer.call);
+                    const conflict = !!(left & right),
+                        server = decode(peer.items.get(id), id);
+                    const expected = (bit) => (conflict ? remote : left & bit ? local : remote);
+                    assert.equal(
+                        db.syncQueue().conflicts,
+                        Number(conflict),
+                        'local mask ' + left + ', remote mask ' + right,
+                    );
+                    assert.equal(server.title, expected(1).title);
+                    assert.equal(server.body, expected(2).body);
+                    assert.equal(server.f.todo_due, expected(4).f.todo_due);
+                    if (conflict) assert.equal(db.all(1).find((n) => n.conflict === id).body, local.body);
+                    checks++;
+                }
+    assert.equal(checks, 256);
+});
+test('a success response without a body never acts as a deletion', async () => {
+    for (const body of [null, undefined, '']) {
+        const { db, peer, id, original } = await syncedNote();
+        peer.changes.push({ item_name: id + '.md', type: 2 });
+        await assert.rejects(
+            run(db, (op, data) => (op === 'read' ? { status: 200, body } : peer.call(op, data))),
+            /paused/,
+        );
+        assert.equal(db.get(id), original);
+        assert.deepEqual(db.prefs.unreadable, [id]);
+        await run(db, peer.call);
+        assert.deepEqual(db.prefs.unreadable, []);
+    }
+});
+test('shared notes only rebase with a verified matching grant', async () => {
+    for (const grant of [true, false]) {
+        const { db, peer, id, original } = await syncedNote();
+        const shared = edit(original, {}, { share_id: 'team', is_shared: '1' });
+        peer.call.grants = async () => new Set(['team']);
+        await peer.call('write', { id, body: encode(shared) });
+        await run(db, peer.call);
+        await db.change(id, 'Title', 'written with permission', 2);
+        peer.call.grants = async () => new Set(grant ? ['team'] : []);
+        peer.items.set(id, encode({ ...shared, f: { ...shared.f, sync_time: '1000' } }));
+        if (grant) await run(db, peer.call);
+        else await assert.rejects(run(db, peer.call), /read-only/);
+        assert.equal(decode(peer.items.get(id), id).body, grant ? 'written with permission' : 'original');
+        assert.equal(db.syncQueue().conflicts, 0);
+    }
+});

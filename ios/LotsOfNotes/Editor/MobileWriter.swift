@@ -3,7 +3,7 @@ import SwiftUI
 import WebKit
 
 enum WriterSheet: String, Identifiable {
-    case video, markdown, portableMarkdown, insert, attach, camera, photos, scan, drawing, pickNote, details, share, saveAttachment
+    case video, markdown, portableMarkdown, insert, attach, camera, photos, scan, drawing, pickNote, details, share, saveAttachment, editPhoto
     var id: String { rawValue }
 }
 
@@ -98,7 +98,11 @@ final class MobileWriter: NSObject, ObservableObject, WKNavigationDelegate, WKSc
     }
     private static var lastCursor: Cursor?
     private var tracksPosition: Bool { UIDevice.current.userInterfaceIdiom == .pad }
-    private(set) var session = ""
+    private(set) var session = "" {
+        didSet {
+            if let request = photoRequest, session != request.generation { finishPhoto(request,framing:nil) }
+        }
+    }
     /// The version that was on screen before the editor last reopened. Typing
     /// already on its way from the web view still names that generation.
     private struct Retired {
@@ -116,6 +120,38 @@ final class MobileWriter: NSObject, ObservableObject, WKNavigationDelegate, WKSc
     private var permitted = false
     private var preferenceValues: NSDictionary = [:]
     private var pickerReply: ((Any?, String?) -> Void)?
+
+    struct PhotoRequest: Identifiable {
+        let initial: PhotoFraming
+        let id = UUID()
+        let url: URL
+        let resourceID: String
+        let note: LibraryNote
+        let generation: String
+    }
+    private(set) var photoRequest: PhotoRequest?
+    private var photoReply: ((Any?,String?) -> Void)?
+
+    func finishPhoto(_ request: PhotoRequest, framing: PhotoFraming?) {
+        guard photoRequest?.id == request.id else { return }
+        let reply = photoReply
+        photoReply = nil
+        photoRequest = nil
+        if sheet == .editPhoto { sheet = nil }
+        guard let framing else { reply?(NSNull(),nil); return }
+        do {
+            let note = request.note
+            guard session == request.generation, permitted, let store,
+                  store.note(id:note.id) == note, loaded == note, note.editorReadOnlyInfo == nil,
+                  privacy?.allows(noteID:note.id,notebookID:note.notebookID) == true,
+                  store.localResourceURL(id:request.resourceID,noteID:note.id) == request.url
+            else { throw LibraryError.stale }
+            reply?(framing.wire,nil)
+        } catch {
+            issue = error.localizedDescription
+            reply?(nil,error.localizedDescription)
+        }
+    }
 
     func makeWebView() -> WKWebView {
         let config = WKWebViewConfiguration()
@@ -424,6 +460,18 @@ final class MobileWriter: NSObject, ObservableObject, WKNavigationDelegate, WKSc
             finishPick(nil); pickerReply = replyHandler; sheet = .pickNote
             return
         }
+        if name == "editPhoto" {
+            guard sheet == nil, photoRequest == nil, let initial = PhotoFraming(wire:payload["framing"] as? String ?? ""), fresh == loaded, fresh.editorReadOnlyInfo == nil,
+                  let resourceID = payload["id"] as? String,
+                  let resource = store.resource(id:resourceID,noteID:id),
+                  AttachmentThumbnail.kind(resource.mime,title:resource.title) == "image",
+                  let url = store.localResourceURL(id:resourceID,noteID:id)
+            else { replyHandler(nil,"This photo is no longer available for editing."); return }
+            photoRequest = PhotoRequest(initial:initial,url:url,resourceID:resourceID,note:fresh,generation:session)
+            photoReply = replyHandler
+            sheet = .editPhoto
+            return
+        }
         if name == "attach" {
             guard fresh.editorReadOnlyInfo == nil, sheet == nil else { replyHandler(nil,"This note is read only."); return }
             insertSession = session
@@ -528,7 +576,14 @@ final class MobileWriter: NSObject, ObservableObject, WKNavigationDelegate, WKSc
         }
         if action == "saveAttachment" {
             guard active(), let url, sheet == nil, exported == nil else { throw LibraryError.unavailable }
-            let copy = try await NoteFileExporter.attachment(url, title: resource.title)
+            let edited: CaptureAttachment?
+            if let wire = payload["framing"] as? String, !wire.isEmpty {
+                guard let edit = PhotoFraming(wire:wire), AttachmentThumbnail.kind(resource.mime,title:resource.title) == "image"
+                else { throw LibraryError.unavailable }
+                edited = try await Task.detached { try edit.write(url) }.value
+            } else { edited = nil }
+            defer { edited?.discardStaging() }
+            let copy = try await NoteFileExporter.attachment(edited?.url ?? url, title: edited?.url.lastPathComponent ?? resource.title)
             guard active(), sheet == nil, exported == nil else {
                 NoteFileExporter.discard(copy)
                 throw LibraryError.unavailable
@@ -546,6 +601,7 @@ final class MobileWriter: NSObject, ObservableObject, WKNavigationDelegate, WKSc
         var result: [String:Any] = ["id":id,"title":resource.title,"mime":resource.mime,"kind":kind,"size":resource.size,
                                     "local":url != nil,"previewSupported":supported,"canPreview":supported && url != nil,
                                     "state":url == nil ? "missing" : kind == "file" ? "unsupported" : supported ? "ready" : "too-large"]
+        if kind == "image", url != nil, note.editorReadOnlyInfo == nil { result["canEditPhoto"] = true }
         if action == "metadata" || action == "download" { return result }
         if action == "xpsRange" {
             guard kind == "xps", supported, let url, let offset = payload["offset"] as? Int,
@@ -582,6 +638,7 @@ final class MobileWriter: NSObject, ObservableObject, WKNavigationDelegate, WKSc
     // Present a picker only once the Insert menu has finished dismissing.
     // Swipe-to-dismiss and explicit Cancel share the same caret restoration.
     func sheetDismissed() {
+        if let request = photoRequest { finishPhoto(request,framing:nil) }
         pickerID = UUID()
         guard let expected = insertSession else { return }
         let picker = selectedPicker

@@ -368,6 +368,44 @@ final class LibraryFlowUITests: XCTestCase {
         XCTAssertTrue(app.buttons[identifier].waitForExistence(timeout:8))
     }
 
+    @MainActor func testCropAndRotatePhoto() {
+        let app = newLibrary(arguments: ["-testPhotoAttachment"])
+        let note = app.buttons.matching(NSPredicate(format:
+            "identifier BEGINSWITH %@ AND label CONTAINS %@", "library.note.", "Page controls")).firstMatch
+        XCTAssertTrue(note.waitForExistence(timeout: 15))
+        note.tap()
+        let web = app.webViews.firstMatch
+        let photo = web.buttons.matching(NSPredicate(format: "label CONTAINS %@", "show image actions")).firstMatch
+        XCTAssertTrue(photo.waitForExistence(timeout: 20))
+        let keyboard = app.keyboards.firstMatch
+        photo.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        let more = web.buttons["Attachment actions"]
+        XCTAssertTrue(more.waitForExistence(timeout: 5))
+        XCTAssertFalse(keyboard.exists)
+        more.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        let edit = web.buttons["Crop & Rotate…"]
+        XCTAssertTrue(edit.waitForExistence(timeout:8))
+        edit.tap()
+        let rotate = app.buttons["Rotate right"]
+        XCTAssertTrue(rotate.waitForExistence(timeout:10))
+        let save = app.navigationBars["Crop & Rotate"].buttons["Save"]
+        XCTAssertFalse(save.isEnabled)
+        rotate.tap()
+        XCTAssertTrue(save.isEnabled)
+        app.buttons["Reset"].tap()
+        XCTAssertFalse(save.isEnabled)
+        let corner = app.otherElements["photo.corner.0"]
+        XCTAssertTrue(corner.waitForExistence(timeout:5))
+        let grip = corner.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.5))
+        grip.press(forDuration:0.2,thenDragTo:grip.withOffset(CGVector(dx:45,dy:30)))
+        XCTAssertTrue(save.isEnabled)
+        rotate.tap()
+        save.tap()
+        XCTAssertTrue(save.waitForNonExistence(timeout:15))
+        XCTAssertTrue(photo.waitForExistence(timeout:10))
+        XCTAssertFalse(keyboard.exists)
+    }
+
     @MainActor func testPhotoMenuKeepsKeyboardClosed() {
         let app = newLibrary(arguments: ["-testPhotoAttachment"])
         let note = app.buttons.matching(NSPredicate(format:

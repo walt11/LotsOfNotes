@@ -106,20 +106,28 @@
 #lots-app .ln-history .ln-i {width:12px; height:12px;}
 #lots-app .ln-history button:disabled {opacity:.32;}
 #lots-app .ln-titlebar [data-action="sync"][aria-busy="true"] {color:var(--accent);}
-#lots-app .ln-compose {
-  display:flex; align-items:center; gap:6px; white-space:nowrap;
-  min-height:29px;
-  padding:3px 12px;
-  margin:0 6px;
-  border:1px solid color-mix(in srgb,var(--button-blue),#000 6%);
-  border-radius:7px;
-  background:var(--button-blue);
-  color:var(--action-ink);
-  font-size:13px;
-  font-weight:550;
-  line-height:1.35;
+#lots-app .ln-compose-group {
+  display:inline-flex; flex:none; align-items:stretch;
+  margin-inline:6px 4px;
+  overflow:hidden; border-radius:7px;
+  /* Fixed blue from the lower right of Logo.png, independent of workspace accents. */
+  background:#4275ad; color:#fff;
+  box-shadow:inset 0 0 0 1px #0001;
 }
-#lots-app .ln-compose:hover {background:color-mix(in srgb,var(--button-blue),#000 8%);}
+#lots-app .ln-compose-group button {
+  display:inline-flex; align-items:center; justify-content:center;
+  min-height:29px; padding:4px 12px; gap:6px;
+  white-space:nowrap; font-size:15px; font-weight:550; line-height:1.35;
+}
+#lots-app .ln-compose-group .ln-compose .ln-i {width:21px; height:21px;}
+#lots-app .ln-compose-group [data-action=compose-options] {
+  width:27px; padding:0;
+  border-inline-start:1px solid color-mix(in srgb,currentColor 24%,transparent);
+}
+#lots-app .ln-compose-group [data-action=compose-options] .ln-i {width:13px;height:13px;}
+#lots-app .ln-compose-group button:hover {background:#00000014;}
+#lots-app .ln-compose-group button:active {background:#00000024;}
+#lots-app .ln-titlebar .ln-compose-group button:focus-visible {outline:2px solid currentColor;outline-offset:-3px;}
 #lots-app .ln-sidebar {
   grid-column:1;
   grid-row:2;
@@ -502,7 +510,8 @@
   #lots-app .ln-sync-status {max-width:115px}
   #lots-app .ln-titlebar {gap:2px}
   #lots-app .ln-titlebar .ln-icon {width:23px}
-  #lots-app .ln-compose {margin-inline:4px; padding-inline:10px;}
+  #lots-app .ln-compose-group {margin-inline:4px;}
+  #lots-app .ln-compose-group .ln-compose {padding-inline:10px;}
 }
 #lots-app.no-sidebar { --visible-sidebar:0px; }
 #lots-app.no-sidebar .ln-sidebar, #lots-app.focus-mode .ln-sidebar, #lots-app.focus-mode .ln-list { display: none; }
@@ -620,6 +629,9 @@
   display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical;
   white-space:normal; overflow-wrap:anywhere;
 }
+#lots-app .ln-note-pin {display:inline-flex;flex:none;vertical-align:-.12em}
+#lots-app .ln-row .ln-note-pin {margin-inline-end:5px}
+#lots-app :is(.ln-row,.ln-nav) .ln-note-pin .ln-i-pinned {width:1.05em;height:1.05em;color:var(--accent);transform:rotate(38deg)}
 #lots-app .ln-row mark {background:color-mix(in srgb, var(--accent) 20%, transparent); color:inherit; font-weight:700;}
 #lots-app .ln-sidebar :is(.ln-group-add,.ln-book-options) {width:26px;height:26px;flex:none}
 #lots-app .ln-sidebar .ln-fold {min-width:24px}
@@ -634,14 +646,6 @@
 #lots-app.compact-list .ln-row strong:has(.ln-title-start) {display:flex}
 #lots-app .ln-title-start {overflow:hidden;text-overflow:ellipsis;min-width:0}
 #lots-app .ln-title-end {flex:none;max-width:49%;white-space:pre;overflow:hidden;text-overflow:ellipsis}
-#lots-app .ln-titlebar .ln-compose {margin-inline-end:0;border-start-end-radius:0;border-end-end-radius:0}
-#lots-app .ln-titlebar [data-action=compose-options] {
-  height:29px;width:26px;margin-inline:-4px 4px;border-radius:0 7px 7px 0;
-  background:var(--button-blue);color:var(--action-ink);border-inline-start:1px solid #ffffff70;
-}
-#lots-app .ln-titlebar [data-action=compose-options]:hover {background:color-mix(in srgb,var(--button-blue),black 12%)}
-#lots-app .ln-titlebar [data-action=compose-options]:focus-visible {outline:2px solid currentColor;outline-offset:-3px}
-
 #lots-app .ln-dialog.ln-backup-settings { width:min(460px,92%); }
 #lots-app .ln-backup-settings input[type=checkbox] { width:auto; margin:0 6px 0 0; vertical-align:middle; }
 #lots-app .ln-backup-settings select { margin-top:4px; }

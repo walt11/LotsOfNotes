@@ -74,7 +74,10 @@ extension LibraryView {
                     }
                     ForEach(library.active.filter(\.shortcut).sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }.prefix(6)) { note in
                         Button { show(note, scope: .quick) } label: {
-                            Label { Text(displayTitle(note)).lineLimit(1) } icon: { sidebarIcon("doc.text", color: .secondary) }
+                            HStack(spacing:5) {
+                                if note.pinned { NotePin() }
+                                Text(displayTitle(note)).lineLimit(1)
+                            }
                                 .padding(.leading, shortcutIndent)
                                 .frame(maxWidth: .infinity, minHeight: notebookTree.height, alignment: .leading).contentShape(Rectangle())
                         }.buttonStyle(.plain).librarySidebarRow()
@@ -505,7 +508,6 @@ extension LibraryView {
 
     private func results(_ filter: LibraryScope,_ library:LibraryCatalog,_ notes:[LibraryNote],search:String) -> some View {
         let highlighted = LibraryCatalog.selection(selectedID, in:notes)?.id
-        let pinned = notes.filter(\.pinned), regular = notes.filter { !$0.pinned }
         let showShortcuts = filter == .quick && search.isEmpty
         let shortcuts = showShortcuts ? library.books.filter(\.shortcut) : []
         let searches = showShortcuts ? store.searches.filter { $0.spaceId == space } : []
@@ -520,11 +522,10 @@ extension LibraryView {
             }
             if hasLinks { quickLinks(shortcuts,searches,library) }
             if filter == .tasks { taskSections(notes,library,highlighted) }
-            if filter != .tasks && !pinned.isEmpty { Section("Pinned") { noteRows(pinned, filter, library, highlighted) } }
-            if filter != .tasks && !regular.isEmpty {
-                if case .notebook = filter { Section { noteRows(regular, filter, library, highlighted) } }
-                else if !pinned.isEmpty || hasLinks { Section("Notes") { noteRows(regular, filter, library, highlighted) } }
-                else { noteRows(regular, filter, library, highlighted) }
+            else if !notes.isEmpty {
+                if case .notebook = filter { Section { noteRows(notes, filter, library, highlighted) } }
+                else if hasLinks { Section("Notes") { noteRows(notes, filter, library, highlighted) } }
+                else { noteRows(notes, filter, library, highlighted) }
             }
             if filter == .trash && search.isEmpty && !library.trashedBooks.isEmpty {
                 Section("Notebooks") {
@@ -788,6 +789,13 @@ extension LibraryView {
     }
 }
 
+struct NotePin: View {
+    var body: some View {
+        Image(systemName:"pin.fill").font(.subheadline).foregroundStyle(Color.accentColor)
+            .rotationEffect(.degrees(38)).accessibilityLabel("Pinned")
+    }
+}
+
 private struct MobileNoteRow: View {
     let theme: WorkspaceTheme
     let note: LibraryNote
@@ -807,8 +815,15 @@ private struct MobileNoteRow: View {
     let date: Date?
     @Environment(\.dynamicTypeSize) private var typeSize
 
+    private var pinnedTitle: some View {
+        HStack(alignment:.firstTextBaseline,spacing:5) {
+            if note.pinned { NotePin() }
+            marked(note.title.isEmpty ? "Untitled" : note.title)
+        }
+    }
+
     private var title: some View {
-        marked(note.title.isEmpty ? "Untitled" : note.title)
+        pinnedTitle
             .font(.subheadline.weight(.medium)).lineLimit(typeSize.isAccessibilitySize ? nil : compact ? 1 : 2)
             .truncationMode(compact ? .middle : .tail)
     }
@@ -817,7 +832,6 @@ private struct MobileNoteRow: View {
         if note.isConflict { Image(systemName:"exclamationmark.triangle").foregroundStyle(.orange) }
         else if note.readOnly { Image(systemName:"lock").foregroundStyle(.secondary) }
         else if !note.shareID.isEmpty { Image(systemName:"person.2").foregroundStyle(.secondary) }
-        if note.shortcut { Image(systemName:"star.fill").foregroundStyle(.orange) }
     }
 
     @ViewBuilder private var dateLabel: some View {
@@ -846,7 +860,7 @@ private struct MobileNoteRow: View {
                 }
                 VStack(alignment:.leading,spacing:theme == .terminal ? 1 : 5) {
                     if theme == .blueprint || theme == .editorial { metadata }
-                    marked(note.title.isEmpty ? "Untitled" : note.title)
+                    pinnedTitle
                         .font(headline).italic(theme == .journal)
                         .lineLimit(typeSize.isAccessibilitySize ? nil : compact ? 1 : 2)
                     if !preview.isEmpty {

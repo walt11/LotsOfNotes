@@ -1,0 +1,239 @@
+'use strict';
+function links(r) {
+    return [
+        ...new Set(
+            Array.from(r.body.matchAll(/(?:\:\/|data-resource-id=["'])([a-f0-9]{32})/gi), (m) => m[1]),
+        ),
+    ];
+}
+async function ensureLocal(r) {
+    if (!(await native('exists', { id: r.id }))) {
+        if (!prefs.connected) throw Error('Download attachments before exporting.');
+        checked(await server('binary', { id: r.id, size: +r.f.size }));
+    }
+}
+async function pack(rows) {
+    const pkg = { format: 'LotsOfNotes/1', books: [], notes: [], files: [], external: [] },
+        external = new Set();
+    const folders = new Set(),
+        files = new Set();
+    for (const r of rows) {
+        if (lib.trash(r) || lib.protected(r) || shared(r) || !lib.visible(r) || r.conflict)
+            throw Error('Only private, unprotected notes can be exported.');
+        const parents = [
+            r.f.parent_id,
+            ...books()
+                .filter((b) => members(r, b.id) && b.id !== r.f.parent_id)
+                .map((b) => b.id),
+        ];
+        for (const parent of parents) {
+            const book = lib.get(parent);
+            if (!book || lib.protected(book) || shared(book) || !lib.visible(book))
+                throw Error('Notebook unavailable.');
+            for (const b of lib.ancestors(book).reverse()) {
+                if (folders.has(b.id)) continue;
+                folders.add(b.id);
+                pkg.books.push({ id: b.id, title: b.title, parent: b.f.parent_id || '' });
+            }
+        }
+        for (const id of links(r)) {
+            const f = lib.get(id);
+            if (!f) throw Error('Missing attachment or note. Sync and try again.');
+            if (f.type !== 4 || files.has(id)) continue;
+            if (shared(f) || +f.f.is_locked) throw Error('A file is protected or shared.');
+            await ensureLocal(f);
+            files.add(id);
+            pkg.files.push({
+                id,
+                title: f.title.replace(/[\\/:\x00-\x1f\x7f]/g, '-').replace(/^\.+/, '') || 'File',
+                hash: '0'.repeat(64),
+                mime: f.f.mime,
+            });
+        }
+        const n = {
+            id: r.id,
+            title: r.title,
+            books: parents,
+            tags: lib.tags(r.id).map(nameOf),
+            language: +r.f.markup_language || 1,
+            createdAt: +r.f.user_created_time || +r.f.created_time,
+            editedAt: +r.f.user_updated_time || +r.f.updated_time,
+            source: r.body,
+        };
+        if (+r.f.is_todo) n.task = { due: +r.f.todo_due || 0, completed: +r.f.todo_completed || 0 };
+        pkg.notes.push(n);
+    }
+    const paths = LotsPortableFormat.paths(pkg);
+    for (const n of pkg.notes) {
+        const rendered = LotsPortableFormat.render(
+            n.language === 1 ? n.source : LotsMarkdown.fromHTML(n.source),
+            n.path,
+            paths,
+        );
+        rendered.external.forEach((id) => external.add(id));
+        n.markdown = rendered.body;
+        n.hash = await hash(n.markdown);
+        n.sourceHash = await hash(n.source);
+    }
+    pkg.external = [...external];
+    LotsPortableFormat.validate(pkg);
+    return native('pack', { pkg });
+}
+function exportCount(n, label) {
+    return n + ' ' + label + (n === 1 ? '' : 's');
+}
+function exportSelection(rows, allowNested = false) {
+    const folder = lib.get(current.scope);
+    const nested = field('Include nested notebooks', '', 'checkbox');
+    const portable = field('Markdown with files and folders', '', 'checkbox');
+    portable.checked = true;
+    const description = text('');
+    function selection() {
+        const selected =
+            allowNested && nested.checked
+                ? notes().filter((r) => lib.ancestors(r).includes(folder) || rows.includes(r))
+                : rows;
+        if (selected.some((r) => lib.get(r.id) !== r)) throw Error('Selection changed. Reopen Export.');
+        return selected;
+    }
+    function update() {
+        description.textContent =
+            exportCount(selection().length, 'note') +
+            ' · ' +
+            (portable.checked
+                ? 'Includes original files, tags and source.'
+                : 'One Markdown file per note. Attachments remain links.');
+    }
+    portable.onchange = nested.onchange = safe(update);
+    update();
+    modal(
+        'Export notes',
+        description,
+        card(
+            el('label', 'setting', 'Markdown with files and folders', portable),
+            allowNested && el('label', 'setting', 'Include nested notebooks', nested),
+            button('Continue', () => portableExport(selection(), !portable.checked)),
+        ),
+    );
+}
+async function markdownArchive(rows) {
+    const notes = rows.map((row, index) => {
+        if (
+            lib.get(row.id) !== row ||
+            row.type !== 1 ||
+            !lib.visible(row) ||
+            shared(row) ||
+            lib.protected(row) ||
+            lib.trash(row) ||
+            row.conflict
+        )
+            throw Error('Select private unprotected notes for export.');
+        const title = Array.from(nameOf(row).replace(/[\\/:\x00-\x1f\x7f]/g, '-'))
+            .slice(0, 50)
+            .join('');
+        return {
+            path: index + 1 + ' - ' + title + '.md',
+            markdown: +row.f.markup_language === 2 ? LotsMarkdown.fromHTML(row.body) : row.body,
+        };
+    });
+    return native('pack', { markdownOnly: true, pkg: { notes, files: [] } });
+}
+function portableExport(rows, markdownOnly = false) {
+    if (!rows.length) throw Error('Select notes first.');
+    confirmAction(
+        'Export notes?',
+        exportCount(rows.length, 'note') +
+            (markdownOnly
+                ? ' will be saved as Markdown in an unencrypted ZIP.'
+                : ' with files will be saved in an unencrypted ZIP. Keep this archive private.'),
+        'Save ZIP',
+        async () => {
+            const handle = markdownOnly ? await markdownArchive(rows) : await pack(rows);
+            try {
+                if (!locked)
+                    await native('save', { title: 'LotsOfNotes.zip', mime: 'application/zip', handle });
+            } finally {
+                await native('discard', { handle });
+            }
+        },
+    );
+}
+async function restorePackage(id, manifestHash) {
+    const pkg = await native('unpack', { id, restore: true, manifestHash });
+    LotsPortableFormat.validate(pkg);
+    const root = make(2, 'Imported notes', { parent_id: '' }),
+        rows = [root],
+        map = {},
+        tags = new Map(),
+        memberships = [];
+    for (const r of [...pkg.books, ...pkg.notes]) map[r.id] = uid();
+    for (const b of pkg.books)
+        rows.push(make(2, b.title, { parent_id: map[b.parent] || root.id }, '', map[b.id]));
+    for (const f of pkg.files) {
+        map[f.id] = f.key;
+        rows.push(
+            make(
+                4,
+                f.title,
+                {
+                    mime: typeof f.mime === 'string' ? f.mime : 'application/octet-stream',
+                    size: String(f.size),
+                    file_extension: f.title.split('.').pop(),
+                },
+                '',
+                f.key,
+            ),
+        );
+    }
+    for (const n of pkg.notes) {
+        const fields = { parent_id: map[n.books[0]], markup_language: String(n.language) };
+        if (n.createdAt) fields.user_created_time = String(n.createdAt);
+        if (n.editedAt) fields.user_updated_time = String(n.editedAt);
+        if (n.task)
+            Object.assign(fields, {
+                is_todo: '1',
+                todo_due: String(n.task.due),
+                todo_completed: String(n.task.completed),
+            });
+        rows.push(make(1, n.title, fields, LotsPortableFormat.restore(n.source, n.language, map), map[n.id]));
+        for (const t of n.tags) {
+            if (!tags.has(t)) tags.set(t, lib.all(5).find((tag) => tag.title === t) || make(5, t));
+            rows.push(make(6, '', { note_id: map[n.id], tag_id: tags.get(t).id }));
+        }
+        for (const b of n.books.slice(1)) memberships.push('member.' + map[n.id] + '.' + map[b]);
+    }
+    const stamp = Date.now(),
+        entries = { catalog: { v: 1, t: stamp }, client: { v: uid(), t: stamp } };
+    for (const key of memberships) entries[key] = { v: '', t: stamp };
+    if (prefs.space !== 'personal') entries['place.' + root.id] = { v: prefs.space, t: stamp };
+    if (memberships.length || prefs.space !== 'personal')
+        rows.push(
+            make(2, 'Lots of Notes Organization · Import', {
+                user_data: JSON.stringify({ [namespace]: entries }),
+            }),
+        );
+    await lib.save(...rows, ...tags.values());
+    return root;
+}
+async function importZip() {
+    return importPortable(false);
+}
+async function importPortable(folder) {
+    const id = folder ? await native('folder') : (await native('pick', { mime: 'application/zip' }))?.[0]?.id;
+    if (!id) return;
+    const result = await native('unpack', { id }),
+        pkg = folder ? result.pkg : result;
+    LotsPortableFormat.validate(pkg);
+    confirmAction(
+        folder ? 'Import portable folder?' : 'Import portable ZIP?',
+        exportCount(pkg.notes.length, 'note') +
+            ' and ' +
+            exportCount(pkg.files.length, 'attachment') +
+            ' will be restored as new private copies.',
+        'Import into a new notebook',
+        async () => {
+            const r = await restorePackage(id, folder ? result.manifestHash : undefined);
+            await go(r.id);
+        },
+    );
+}

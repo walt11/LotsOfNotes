@@ -195,6 +195,11 @@ struct NoteEditorView<LibraryActions: View>: View {
                 DeviceScanner { value in complete(value.map { $0.map { [$0] } ?? [] }) }
             case .drawing:
                 DrawingCapture { value in complete(value.map { $0.map { [$0] } ?? [] }) }
+            case .editPhoto:
+                if let request = writer.photoRequest, request.note.id == note?.id {
+                    NotePhotoEditor(url:request.url,initial:request.initial) { writer.finishPhoto(request,framing:$0) }
+                        .id(request.id)
+                }
             case .saveAttachment:
                 if let url = writer.exported, note != nil { AttachmentFilePicker(url:url) }
             case .share:

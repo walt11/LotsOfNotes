@@ -21,6 +21,122 @@
     b.type = 'button'; b.title = label; b.setAttribute('aria-label', label);
     return b;
   }
+  // Clockwise quarter turns, then left/top/right/bottom in millionths of
+  // the oriented image. Never derive a new crop from an already cropped bitmap.
+  function framing(value) {
+    if (typeof value !== 'string' || !/^[0-3](,\d{1,7}){4}$/.test(value)) return null;
+    const [turns,...edges] = value.split(',').map(Number);
+    const [l,t,r,b] = edges.map(n=>n/1000000);
+    return l < r && t < b && r <= 1 && b <= 1 ? {turns,l,t,r,b} : null;
+  }
+  function encode({turns,l,t,r,b}) {
+    const value = [turns,...[l,t,r,b].map(x=>Math.round(x*1000000))].join(',');
+    return value === '0,0,0,1000000,1000000' ? '' : value;
+  }
+  function framedCanvas(image, {turns,l=0,t=0,r=1,b=1}) {
+    const width = image.naturalWidth || image.width, height = image.naturalHeight || image.height;
+    const w = turns%2 ? height : width, h = turns%2 ? width : height;
+    const x = Math.min(w-1,Math.round(w*l)), y = Math.min(h-1,Math.round(h*t));
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1,Math.round(w*r)-x);
+    canvas.height = Math.max(1,Math.round(h*b)-y);
+    const ctx = canvas.getContext('2d');
+    ctx.translate(([0,w,w,0])[turns]-x,([0,0,h,h])[turns]-y);
+    ctx.rotate(turns*Math.PI/2);
+    ctx.drawImage(image,0,0);
+    return canvas;
+  }
+  function cropDialog(record,image) {
+    return new Promise(resolve=>{
+      const initial = framing(record.frame) || {turns:0,l:0,t:0,r:1,b:1};
+      let box = {...initial}, drag;
+      const dialog = element('dialog','lon-crop');
+      dialog.setAttribute('aria-label','Crop and rotate photo');
+      const header = element('div'), stage = element('div','lon-crop-stage');
+      const surface = element('div','lon-crop-surface'), selection = element('div','lon-crop-selection');
+      const toolbar = element('div');
+      function finish(value) {
+        record.cancelCrop = null;
+        dialog.close();
+        dialog.remove();
+        resolve(value);
+      }
+      record.cancelCrop = ()=>finish(null);
+      dialog.oncancel = e=>{ e.preventDefault(); finish(null); };
+      function button(title,fn) {
+        const btn = control(title,title);
+        btn.onclick = fn;
+        return btn;
+      }
+      const save = button('Save',()=>finish(encode(box)));
+      header.append(button('Cancel',record.cancelCrop),element('strong','','Crop & Rotate'),save);
+      function position() {
+        const {l,t,r,b} = box;
+        Object.assign(selection.style,{left:l*100+'%',top:t*100+'%',width:(r-l)*100+'%',height:(b-t)*100+'%'});
+        save.disabled = encode(box) === encode(initial);
+      }
+      function render() {
+        drag = null;
+        const canvas = framedCanvas(image,{turns:box.turns});
+        canvas.style.width = 'min(calc(94vw - 48px),772px,' + (canvas.width/canvas.height*65) + 'dvh,calc((90dvh - 160px) * ' + (canvas.width/canvas.height) + '))';
+        surface.replaceChildren(canvas,selection);
+        position();
+      }
+      function rotate(count) {
+        for (let i=0;i<count;i++) {
+          const {l,t,r,b,turns} = box;
+          box = {l:1-b,t:l,r:1-t,b:r,turns:(turns+1)%4};
+        }
+        render();
+      }
+      toolbar.append(button('Rotate left',()=>rotate(3)),button('Reset',()=>{
+        box = {turns:0,l:0,t:0,r:1,b:1}; render();
+      }),button('Rotate right',()=>rotate(1)));
+      const clamp = (n,min,max)=>Math.min(max,Math.max(min,n));
+      function adjust(start,corner,dx,dy) {
+        const {l,t,r,b} = start;
+        if (!corner) {
+          dx = clamp(dx,-l,1-r); dy = clamp(dy,-t,1-b);
+          Object.assign(box,{l:l+dx,r:r+dx,t:t+dy,b:b+dy});
+        } else {
+          if (corner.includes('l')) box.l = clamp(l+dx,0,r-Math.min(.05,r-l));
+          else box.r = clamp(r+dx,l+Math.min(.05,r-l),1);
+          if (corner.includes('t')) box.t = clamp(t+dy,0,b-Math.min(.05,b-t));
+          else box.b = clamp(b+dy,t+Math.min(.05,b-t),1);
+        }
+        position();
+      }
+      for (const corner of ['tl','tr','bl','br']) {
+        const handle = element('span','lon-crop-handle');
+        handle.dataset.corner = corner;
+        handle.tabIndex = 0;
+        handle.setAttribute('aria-label',(corner[0]==='t'?'Top':'Bottom')+(corner[1]==='l'?' left':' right')+' crop corner, use arrow keys');
+        selection.append(handle);
+      }
+      selection.tabIndex = 0;
+      selection.setAttribute('aria-label','Move crop with arrow keys');
+      selection.onkeydown = e=>{
+        const delta = {ArrowLeft:[-.01,0],ArrowRight:[.01,0],ArrowUp:[0,-.01],ArrowDown:[0,.01]}[e.key];
+        if (delta) { e.preventDefault(); adjust({...box},e.target.dataset.corner,...delta); }
+      };
+      selection.onpointerdown = e=>{
+        if (drag || e.button !== 0) return;
+        selection.setPointerCapture(e.pointerId);
+        drag = {id:e.pointerId,corner:e.target.dataset.corner,x:e.clientX,y:e.clientY,start:{...box}};
+      };
+      selection.onpointermove = e=>{
+        if (drag?.id !== e.pointerId) return;
+        const bounds = surface.getBoundingClientRect();
+        adjust(drag.start,drag.corner,(e.clientX-drag.x)/bounds.width,(e.clientY-drag.y)/bounds.height);
+      };
+      selection.onlostpointercapture = ()=>{ drag = null; };
+      stage.append(surface);
+      dialog.append(header,stage,toolbar);
+      render();
+      (record.chip.closest("#lots-app") || document.body).append(dialog);
+      dialog.showModal();
+    });
+  }
   function source(chip) {return reference.exec(chip.dataset.lonImage || chip.dataset.lonHref || '')?.[1].toLowerCase();}
   function attachmentLabel(chip, info) {
     // Keep short, intentional captions on previews. A screenshot transcript
@@ -156,17 +272,48 @@
         panel.append(b);
         return b;
       }
-      item(r.info.kind === 'xps' ? 'Open original externally…' : r.info.kind === 'image' ? 'Open image' : 'Open attachment', () => { dismiss(); acquire(r,true); });
-      if (saveOriginal) item(window.notesAPI?.saveAttachmentLabel || 'Save attachment as…', async () => {
-        dismiss();
-        if (!live(r) || r.saving) return;
-        r.saving = true;
-        try {
-          if (cacheState(r)) await acquire(r,false);
-          if (live(r) && !cacheState(r)) await saveOriginal(r.id,r.noteId);
-        } catch (error) { if (live(r)) options.report?.(error); }
-        finally { r.saving = false; }
-      });
+      item(r.info.kind === 'xps' ? 'Open original externally…' : r.frame ? 'Open original' : r.info.kind === 'image' ? 'Open image' : 'Open attachment', () => { dismiss(); acquire(r,true); });
+      if (r.info.kind === 'image' && r.chip.dataset.lonImage && editable() && options.editPhoto) {
+        async function edit(reset) {
+          dismiss();
+          if (!live(r) || !editable() || r.editing) return;
+          r.editing = true;
+          try {
+            if (!reset && cacheState(r)) await acquire(r,false);
+            if (!live(r) || !editable() || (!reset && cacheState(r))) return;
+            await options.editPhoto(r.chip,r.id,async () => {
+              if (reset) return '';
+              if (r.info.canEditPhoto && options.nativePhoto) return options.nativePhoto(r.id,r.frame);
+              const visibility = document.visibilityState;
+              const result = await pageFor(r.id,r.noteId,1,1500);
+              if (!result?.dataUrl?.startsWith('data:image/png;base64,')) throw Error('Photo unavailable.');
+              const image = new Image();
+              image.src = result.dataUrl;
+              await image.decode();
+              return live(r) && editable() && visibility === document.visibilityState ? cropDialog(r,image) : null;
+            });
+          } catch (error) { if (live(r)) options.report?.(error); }
+          finally { r.editing = false; }
+        }
+        item('Crop & Rotate…',()=>edit(false));
+        if (r.frame) item('Revert to original',()=>edit(true));
+      }
+      function saveAs(label,frame) {
+        item(label, async () => {
+          dismiss();
+          if (!live(r) || r.saving) return;
+          r.saving = true;
+          try {
+            if (cacheState(r)) await acquire(r,false);
+            if (live(r) && !cacheState(r)) await saveOriginal(r.id,r.noteId,frame);
+          } catch (error) { if (live(r)) options.report?.(error); }
+          finally { r.saving = false; }
+        });
+      }
+      if (saveOriginal) {
+        if (r.frame) saveAs('Save edited copy…',r.frame);
+        saveAs(r.frame ? 'Save original…' : window.notesAPI?.saveAttachmentLabel || 'Save attachment as…','');
+      }
       if (r.info.kind !== 'image') {
         const filename = element('span','lon-file-filename',r.name);
         panel.prepend(filename);
@@ -729,6 +876,11 @@
             await img.decode();
             if (!valid()) return;
             if (!img.naturalWidth || !img.naturalHeight) {failed(); return;}
+            if (r.frame && r.info.kind === 'image') {
+              img.src = framedCanvas(img,framing(r.frame)).toDataURL();
+              await img.decode();
+              if (!valid()) return;
+            }
             preview = img;
           } else {failed(); return;}
           r.verified = true;
@@ -955,6 +1107,7 @@
       }
     }, {root:null,rootMargin:'0px'}) : null;
     function forget(r) {
+      r.cancelCrop?.();
       if (drag?.record === r) drag.cancel();
       if (active?.record === r) dismiss();
       observer?.unobserve(r.chip);
@@ -976,12 +1129,15 @@
       for (const r of records.values()) forget(r);
       observer?.disconnect(); inWindow?.disconnect();
     }
+    function photoFrame(chip) {
+      return chip.dataset.lonImage && framing(chip.dataset.lonFraming) ? chip.dataset.lonFraming : '';
+    }
     function refresh(recheck = false) {
       const n = note();
       if (!allowed(n) || !visual.isConnected) {clear(); return;}
       if (n.id !== current) {clear(); current = n.id;}
       for (const r of records.values()) {
-        if (!visual.contains(r.chip) || source(r.chip) !== r.id || (r.widget && !r.chip.contains(r.widget))) forget(r);
+        if (!visual.contains(r.chip) || source(r.chip) !== r.id || photoFrame(r.chip) !== r.frame || (r.widget && !r.chip.contains(r.widget))) forget(r);
       }
       for (const chip of visual.querySelectorAll(selector)) {
         const id = source(chip);
@@ -1006,7 +1162,7 @@
           if (chip.hasAttribute('data-lon-href')) chip.removeAttribute('contenteditable');
           chip.tabIndex = 0;
         }
-        const r = {chip,id,noteId:n.id,stamp,serial:0,infoEpoch:0,page:1,total:0,visible:!observer,checked:false};
+        const r = {chip,id,frame:photoFrame(chip),noteId:n.id,stamp,serial:0,infoEpoch:0,page:1,total:0,visible:!observer,checked:false};
         records.set(chip,r);
         inWindow?.observe(chip);
         if (observer) observer.observe(chip);
@@ -1021,10 +1177,11 @@
       queueMicrotask(() => {refreshQueued = false; refresh();});
     });
     changes.observe(visual,{subtree:true,childList:true,attributes:true,
-      attributeFilter:['data-lon-image','data-lon-href','data-lon-attachment-mode','data-lon-attachment-style']});
+      attributeFilter:['data-lon-framing','data-lon-image','data-lon-href','data-lon-attachment-mode','data-lon-attachment-style']});
     window.addEventListener('lots-privacy-change', clear);
     function reevaluate() {
       for (const r of records.values()) {
+        if (document.hidden) r.cancelCrop?.();
         if (!r.checked && needsInfo(r)) resolveInfo(r);
         else considerAuto(r);
       }
@@ -1043,5 +1200,5 @@
     });
     return Object.freeze({refresh,clear});
   }
-  window.LotsAttachments = Object.freeze({mount});
+  window.LotsAttachments = Object.freeze({mount,framing,framedCanvas});
 })();

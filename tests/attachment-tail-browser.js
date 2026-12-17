@@ -132,6 +132,39 @@ async function runAttachmentTailBrowserRegression() {
         const photo = '<img src=":/' + photoId + '" alt="On the trail">';
         const pair = '<p>Before' + photo + 'Between' + photo + 'After</p>';
         await open(pair);
+        async function photoAction(label) {
+            for (let n=0;n<150;n++) {
+                const first=rich.querySelector('.lon-file');
+                if (first?.querySelector('img')) {
+                    first.querySelector('img').click();
+                    first.querySelector('.lon-file-more').click();
+                    const action=first.querySelector('[aria-label="'+label+'"]');
+                    assert(action,'Missing photo action '+label);
+                    action.click();
+                    return;
+                }
+                await new Promise(resolve=>setTimeout(resolve,15));
+            }
+            throw Error('Missing framed image');
+        }
+        await photoAction('Crop & Rotate…');
+        for (let n=0;n<100 && !document.querySelector('dialog.lon-crop');n++)
+            await new Promise(resolve=>setTimeout(resolve,10));
+        const crop=document.querySelector('dialog.lon-crop');
+        assert(crop?.open && crop.getClientRects().length && crop.querySelector('canvas').clientWidth>0,'Photo crop dialog unavailable');
+        crop.querySelector('[aria-label="Rotate right"]').click();
+        crop.querySelector('[data-corner="tl"]').dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowRight',bubbles:true}));
+        crop.querySelector('[aria-label="Save"]').click();
+        await new Promise(resolve=>setTimeout(resolve,20));
+        const framed=editor.snapshot().body;
+        assert(framed.split(photoId).length===3 && framed.split('data-lon-framing').length===2 &&
+            framed.includes('1,10000,0,1000000,1000000') && !framed.includes('data:image'),'Incorrect photo metadata');
+        await open(framed);
+        await photoAction('Revert to original');
+        await new Promise(resolve=>setTimeout(resolve,20));
+        assert(editor.snapshot().body===pair,'Revert changed original photo markup');
+        assert(editor.undo() && editor.snapshot().body===framed,'Undo did not restore the crop');
+        await open(pair);
         const card = rich.querySelector('.lon-file');
         const find = selector => card.querySelector(selector);
         for (let n=0; n<100 && !find('img'); ++n) await new Promise(resolve=>setTimeout(resolve,10));

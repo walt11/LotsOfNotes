@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="216" android:viewportHeight="216">
+    <!-- Cutouts stay legible when the launcher tints the whole layer. -->
+    <group android:translateX="18" android:translateY="21">
+        <path android:fillColor="#FFFFFFFF" android:pathData="M60,57 L48,59 Q42,60 43,66 L51,135 Q52,141 58,140 L91,135 L61,132 Q53,131 54,123Z" />
+        <group android:rotation="5" android:pivotX="94" android:pivotY="87">
+            <path android:fillColor="#FFFFFFFF" android:fillType="evenOdd"
+                android:pathData="M68,43 H105 V64 L111,60 L117,64 V43 H121 Q127,43 127,49 V125 Q127,131 121,131 H68 Q62,131 62,125 V49 Q62,43 68,43Z
+                    M78,76 h36 v5 h-36Z M78,86 h31 v5 h-31Z M78,96 h23 v5 h-23Z" />
+        </group>
+    </group>
+</vector>

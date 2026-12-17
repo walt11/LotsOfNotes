@@ -1,6 +1,7 @@
 // Rasterize one local image or PDF page. Input and output are pipes. The
 // renderer cannot supply a filesystem path, and PDF actions are never opened.
 import CoreGraphics
+import CoreImage
 import Foundation
 import ImageIO
 import Darwin
@@ -8,7 +9,8 @@ import Darwin
 let arguments = CommandLine.arguments
 let inputLimit = 24 * 1024 * 1024
 func reject() -> Never { exit(1) }
-guard arguments.count == 4, let pageNumber = Int(arguments[2]),
+let exporting = arguments.count == 5 && arguments[1] == "image"
+guard arguments.count == 4 || exporting, let pageNumber = Int(arguments[2]),
       let maxSide = Int(arguments[3]), (128...1600).contains(maxSide),
       (1...100000).contains(pageNumber) else { reject() }
 var data = Data()
@@ -63,6 +65,24 @@ case "image":
           let width = properties[kCGImagePropertyPixelWidth] as? NSNumber,
           let height = properties[kCGImagePropertyPixelHeight] as? NSNumber,
           width.doubleValue > 0, height.doubleValue > 0, width.doubleValue * height.doubleValue <= 64000000 else { reject() }
+    if exporting {
+        let fields = arguments[4].split(separator:",",omittingEmptySubsequences:false)
+        let values = fields.compactMap { Int($0) }
+        guard fields.count == 5, values.count == 5, (0...3).contains(values[0]),
+              values.dropFirst().allSatisfy({ (0...1000000).contains($0) }),
+              values[1] < values[3], values[2] < values[4],
+              let original = CIImage(data:data,options:[.applyOrientationProperty:true]) else { reject() }
+        let turns: [CGImagePropertyOrientation] = [.up,.right,.down,.left]
+        let rotated = original.oriented(turns[values[0]])
+        let bounds = rotated.extent
+        func edge(_ index: Int) -> CGFloat { CGFloat(values[index])/1000000 }
+        let left = (edge(1)*bounds.width).rounded(), top = (edge(2)*bounds.height).rounded()
+        let right = (edge(3)*bounds.width).rounded(), bottom = (edge(4)*bounds.height).rounded()
+        let crop = CGRect(x:bounds.minX+left,y:bounds.maxY-bottom,width:right-left,height:bottom-top)
+        guard !crop.isEmpty, let image = CIContext().createCGImage(rotated,from:crop) else { reject() }
+        outputImage = image
+        break
+    }
     let options: [CFString:Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true,
                                     kCGImageSourceCreateThumbnailWithTransform: true,
                                     kCGImageSourceShouldCacheImmediately: true,
@@ -74,7 +94,7 @@ case "image":
 let bytes = NSMutableData()
 guard let destination = CGImageDestinationCreateWithData(bytes, "public.png" as CFString, 1, nil) else { reject() }
 CGImageDestinationAddImage(destination, outputImage, nil)
-guard CGImageDestinationFinalize(destination), bytes.length <= 11 * 1024 * 1024 else { reject() }
+guard CGImageDestinationFinalize(destination), bytes.length <= (exporting ? 256 : 11) * 1024 * 1024 else { reject() }
 var count = UInt32(pageCount).bigEndian
 FileHandle.standardOutput.write(Data(bytes: &count, count: 4))
 FileHandle.standardOutput.write(bytes as Data)

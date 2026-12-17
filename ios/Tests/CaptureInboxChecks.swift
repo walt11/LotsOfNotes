@@ -97,15 +97,15 @@ enum CaptureInboxChecks {
         // touching the owner's App Group or changing its file protection.
         let snapshotBytes = try JSONEncoder().encode(configured)
         let denied = WidgetNotes.read { throw CocoaError(.fileReadNoPermission) }
-        precondition(denied == nil && WidgetNotes.refreshInterval(for:denied) == 300)
+        precondition(denied == nil && WidgetNotes.retryDelay(for:denied) == 60)
         precondition(WidgetNotes.read { Data("incomplete".utf8) } == nil)
         let missing = WidgetNotes.read { try Data(contentsOf: directory.appendingPathComponent("absent.json")) }
         precondition(missing == .empty)
         let recovered = WidgetNotes.read { snapshotBytes }
-        precondition(recovered == configured && WidgetNotes.refreshInterval(for:recovered) == 1800)
+        precondition(recovered == configured && WidgetNotes.retryDelay(for:recovered) == nil)
         let privateData = try JSONEncoder().encode(WidgetNotes.locked)
         let locked = WidgetNotes.read { privateData }
-        precondition(locked == .locked && WidgetNotes.refreshInterval(for:locked) == 1800)
+        precondition(locked == .locked && WidgetNotes.retryDelay(for:locked) == nil)
         precondition(locked?.choices.isEmpty == true)
         print("PASS: Protected snapshot denial, decode failure, missing file, retry, unchanged recovery and explicit lock.")
         precondition(!String(decoding:privateData,as:UTF8.self).contains(itemID))

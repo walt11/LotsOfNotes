@@ -20,7 +20,7 @@ PRODUCT_NAME = "Lots of Notes"
 BUNDLE_ID = "net.lotsofnotes.mac-desktop"
 VERSION = "3.7.24"
 APP_VERSION = "1.1.0"
-APP_BUILD = "44"
+APP_BUILD = "49"
 EXPECTED_HEADER = "d85f871a957954e20d13b017ed8e845097d1a6396a404b72a7afd8bfeb674343"
 BLOCK_SIZE = 4 * 1024 * 1024
 
@@ -246,7 +246,24 @@ def signing_identity(destination, temporary):
     raise ValueError("Select a valid certificate with LOTSOFNOTES_SIGN_IDENTITY. For a disposable ad hoc build only, choose LOTSOFNOTES_SIGN_IDENTITY=- explicitly.")
 
 
-def customize_bundle(app, temporary, archive_hash, identity):
+def developer_id_identity():
+    identities = subprocess.check_output(
+        ['/usr/bin/security', 'find-identity', '-v', '-p', 'codesigning'], text=True)
+    candidates = set(re.findall(
+        r'^\s*\d+\) ([0-9A-F]{40}) "Developer ID Application: [^"]+ \(76BJCJ4Q7X\)"',
+        identities, re.MULTILINE))
+    requested = os.environ.get("LOTSOFNOTES_SIGN_IDENTITY", "").strip().upper()
+    if requested:
+        candidates &= {requested}
+    if len(candidates) != 1:
+        raise ValueError("Expected one valid Developer ID Application identity for team 76BJCJ4Q7X. "
+                         "Install the matching certificate and key, or select its fingerprint with LOTSOFNOTES_SIGN_IDENTITY.")
+    return candidates.pop()
+
+
+def customize_bundle(app, temporary, archive_hash, identity, developer_id=False):
+    signing = ['--timestamp', '--options', 'runtime'] if developer_id else ['--timestamp=none']
+    preserve = '--preserve-metadata=entitlements' if developer_id else '--preserve-metadata=entitlements,flags'
     contents = app / 'Contents'
     plist = contents / 'Info.plist'
     info = plistlib.loads(plist.read_bytes())
@@ -272,18 +289,18 @@ def customize_bundle(app, temporary, archive_hash, identity):
         values['CFBundleIdentifier'] = values['CFBundleIdentifier'].replace('net.cozic.joplin-desktop', BUNDLE_ID)
         values['CFBundleDisplayName'] = values['CFBundleExecutable']
         meta.write_bytes(plistlib.dumps(values))
-        run('/usr/bin/codesign', '--force', '--sign', identity, '--timestamp=none',
-            '--preserve-metadata=entitlements,flags', new_helper)
+        run('/usr/bin/codesign', '--force', '--sign', identity, *signing,
+            preserve, new_helper)
     for filename, executable in [('privacy-auth.swift', 'LotsPrivacyAuth'),
                                  ('preview-attachment.swift', 'LotsAttachmentPreview')]:
         helper = contents / 'MacOS' / executable
         run('/usr/bin/xcrun', 'swiftc', '-O', '-target', 'arm64-apple-macos12.0',
             '-module-cache-path', temporary / 'swift-module-cache',
             ROOT / 'scripts/runtime' / filename, '-o', helper)
-        run('/usr/bin/codesign', '--force', '--sign', identity, '--timestamp=none', helper)
+        run('/usr/bin/codesign', '--force', '--sign', identity, *signing, helper)
     xps = contents / 'MacOS/LotsXPSPreview'
     run('python3', ROOT / 'scripts/build_xps.py', xps)
-    run('/usr/bin/codesign', '--force', '--sign', identity, '--timestamp=none', xps)
+    run('/usr/bin/codesign', '--force', '--sign', identity, *signing, xps)
     make_icon(contents / 'Resources/icon.icns', temporary)
     (contents / 'Resources/app-update.yml').unlink(missing_ok=True)
     # Library validation requires Electron and its nested libraries to share a team.
@@ -291,18 +308,23 @@ def customize_bundle(app, temporary, archive_hash, identity):
     for pattern in ('*.dylib', '*.node'):
         for library in sorted(contents.rglob(pattern)):
             if library.is_file() and not library.is_symlink():
-                run('/usr/bin/codesign', '--force', '--sign', identity, '--timestamp=none',
-                    '--preserve-metadata=entitlements,flags', library)
+                run('/usr/bin/codesign', '--force', '--sign', identity, *signing,
+                    preserve, library)
     # The notarization ticket covers the unmodified upstream binary only.
     (contents / 'CodeResources').unlink(missing_ok=True)
-    run('/usr/bin/codesign', '--force', '--deep', '--sign', identity, '--timestamp=none',
-        '--preserve-metadata=entitlements,flags', app)
+    run('/usr/bin/codesign', '--force', '--deep', '--sign', identity, *signing,
+        preserve, app)
     run('/usr/bin/codesign', '--verify', '--deep', '--strict', app)
 
 
-def build(source, runtime_only):
+def build(source, runtime_only, developer_id=False):
+    if developer_id and runtime_only:
+        raise ValueError("Developer ID signing requires a full app build.")
+    identity = developer_id_identity() if developer_id else None
     dist = ROOT / 'dist'
-    dist.mkdir(exist_ok=True)
+    if developer_id:
+        dist = dist / 'developer-id'
+    dist.mkdir(parents=True, exist_ok=True)
     destination = dist / ('RuntimeTest.app' if runtime_only else MAC_NAME + '.app')
     if destination.exists():
         plist = destination / 'Contents/Info.plist'
@@ -310,7 +332,8 @@ def build(source, runtime_only):
             raise ValueError(f"Refusing to replace an unrelated app at {destination}.")
     with tempfile.TemporaryDirectory(prefix='.mac-build-', dir=dist) as temporary_name:
         temporary = Path(temporary_name)
-        identity = signing_identity(destination, temporary)
+        if not developer_id:
+            identity = signing_identity(destination, temporary)
         app = temporary / (MAC_NAME + '.app')
         source_asar = source / 'Contents/Resources/app.asar'
         with source_asar.open('rb') as upstream:
@@ -320,7 +343,14 @@ def build(source, runtime_only):
             run('/usr/bin/ditto', source, app)
             asar = app / 'Contents/Resources/app.asar'
             archive_hash = archive.write(asar)
-        customize_bundle(app, temporary, archive_hash, identity)
+        customize_bundle(app, temporary, archive_hash, identity, developer_id)
+        if developer_id:
+            details = subprocess.check_output(
+                ['/usr/bin/codesign', '-dvvv', app], stderr=subprocess.STDOUT, text=True)
+            if not all(marker in details for marker in (
+                    'TeamIdentifier=76BJCJ4Q7X', 'Authority=Developer ID Application:',
+                    'Timestamp=', '(runtime)')):
+                raise ValueError("Expected a timestamped, hardened Developer ID Application signature.")
         if not runtime_only:
             environment = dict(os.environ, ELECTRON_RUN_AS_NODE='1')
             executable = app / 'Contents/MacOS' / PRODUCT_NAME
@@ -328,7 +358,7 @@ def build(source, runtime_only):
                 result = subprocess.run([executable, '--check', source_js], env=environment, capture_output=True)
                 if result.returncode != 0:
                     raise ValueError(f"JavaScript syntax check failed for {source_js.name}:\n{result.stderr.decode()}")
-        if not runtime_only and identity != '-':
+        if not developer_id and not runtime_only and identity != '-':
             saved = ROOT / '.build' / 'mac-signing-identity'
             saved.parent.mkdir(exist_ok=True)
             pending = temporary / 'identity'
@@ -350,5 +380,7 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--joplin', type=Path, default=Path('/Applications/Joplin.app'))
     parser.add_argument('--runtime-only', action='store_true', help=argparse.SUPPRESS)
+    parser.add_argument('--developer-id', action='store_true',
+                        help='Sign a separate hardened, timestamped app in dist/developer-id without uploading it.')
     args = parser.parse_args()
-    build(args.joplin, args.runtime_only)
+    build(args.joplin, args.runtime_only, args.developer_id)

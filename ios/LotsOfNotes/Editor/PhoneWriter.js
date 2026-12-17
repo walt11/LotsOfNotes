@@ -52,7 +52,7 @@
     window.notesAPI = {
         formulaMarkup:(tex,block)=>window.LotsFormula.markup(window.katex,tex,block),
         saveAttachmentLabel:'Save to Files…',
-        saveAttachment:(id,note)=>send('saveAttachment',{id,note}),
+        saveAttachment:(id,note,framing='')=>send('saveAttachment',{id,note,framing}),
         attachmentInfo:(id,note)=>send('metadata',{id,note}),
         async previewAttachment(id,note,page,side) {
             const source = generation;
@@ -73,6 +73,7 @@
         renderMarkdown:markdown,
         onChange:changed,
         onAttach:()=>tell('attach'),
+        editPhoto:(id,framing)=>send('editPhoto',{id,framing}),
         onProtectSource:()=>send('protectSource'),
         playVideo:url=>tell('video',{url}),
         suggest:prefix=>send('suggest',{prefix}),
@@ -350,7 +351,7 @@
             const owner=document.implementation.createHTMLDocument(''),target=owner.createElement('div');
             target.append(owner.importNode(window.LotsEditor.previewFragment(original),true));
             for(const link of target.querySelectorAll('[data-lon-href]')) link.setAttribute('href',link.dataset.lonHref);
-            for(const chip of target.querySelectorAll('[data-lon-image]')){const img=owner.createElement('img');img.setAttribute('src',chip.dataset.lonImage);img.alt=chip.dataset.lonAlt||'';chip.replaceWith(img);}
+            for(const chip of target.querySelectorAll('[data-lon-image]')){const img=owner.createElement('img');img.setAttribute('src',chip.dataset.lonImage);img.alt=chip.dataset.lonAlt||'';if(chip.dataset.lonFraming)img.dataset.lonFraming=chip.dataset.lonFraming;chip.replaceWith(img);}
             for(const el of target.querySelectorAll('input[type=checkbox]')) el.disabled=true;
             return target.innerHTML;}
     };

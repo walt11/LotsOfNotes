@@ -1,0 +1,985 @@
+:root {
+    --paper: #fff;
+    --ink: #141416;
+    --dim: #75757c;
+    --muted: #75757c;
+    --header: #efeff1;
+    --rule: #e6e6eb;
+    --panel: #f2f2f7;
+    --blue: #0876ed;
+    --row: 44px;
+    --radius: 14px;
+    --font: system-ui, sans-serif;
+    color-scheme: light;
+}
+:root.night {
+    --paper: #161619;
+    --ink: #f7f7f9;
+    --dim: #aaaab2;
+    --muted: #aaaab2;
+    --header: #29292d;
+    --panel: #060609;
+    --rule: #343438;
+    --blue: #56aaff;
+    color-scheme: dark;
+}
+body {
+    display: flex;
+    flex-direction: column;
+    font-family: var(--font);
+    color: var(--ink);
+    -webkit-tap-highlight-color: transparent;
+}
+#lots-app {
+    flex: 1;
+    min-height: 0;
+}
+#lots-app[hidden],
+:is(#nav, .railNav, .listNav)[hidden],
+:is(#library, .railRows, .listRows)[hidden],
+#sheet [hidden] {
+    display: none !important;
+}
+:is(#nav, .railNav, .listNav),
+:is(#library, .railRows, .listRows),
+dialog,
+#toast {
+    font-size: 16px;
+    user-select: none;
+}
+:is(:is(#nav, .railNav, .listNav), :is(#library, .railRows, .listRows), dialog)
+    :is(input, select, button, textarea) {
+    font: inherit;
+    color: inherit;
+    outline-offset: -2px;
+}
+:is(:is(#nav, .railNav, .listNav), :is(#library, .railRows, .listRows), dialog) button {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-height: 44px;
+    border: 0;
+    background: transparent;
+    padding: 6px 8px;
+    text-align: start;
+    overflow-wrap: anywhere;
+    cursor: pointer;
+}
+:is(:is(#nav, .railNav, .listNav), :is(#library, .railRows, .listRows), dialog) button:active {
+    background: var(--active);
+}
+:is(:is(#nav, .railNav, .listNav), :is(#library, .railRows, .listRows), dialog) svg {
+    height: 21px;
+    width: 21px;
+    flex-shrink: 0;
+    stroke-width: 1.75;
+}
+:is(#nav, .railNav, .listNav) {
+    display: grid;
+    grid-template-columns: 1fr auto 1fr;
+    align-items: center;
+    gap: 5px;
+    padding: 7px 15px 8px;
+    min-height: 59px;
+    z-index: 1;
+}
+:is(#nav, .railNav, .listNav) .cluster,
+#sheet .done {
+    display: flex;
+    align-items: center;
+    width: fit-content;
+    border-radius: 30px;
+    color: var(--blue);
+    background: var(--paper);
+    box-shadow:
+        0 2px 14px #1015260e,
+        inset 0 0 0 1px #8882;
+    overflow: hidden;
+}
+:is(#nav, .railNav, .listNav) .cluster:last-child {
+    justify-self: end;
+}
+:is(#nav, .railNav, .listNav) .cluster button {
+    justify-content: center;
+    min-width: 44px;
+}
+:is(#nav, .railNav, .listNav) .cluster:first-child {
+    color: var(--ink);
+}
+:is(#nav, .railNav, .listNav) .title {
+    max-width: 42vw;
+    font-weight: 620;
+    color: var(--blue);
+    font-size: 15px;
+    flex-direction: column;
+    justify-content: center;
+    line-height: 1.16;
+    padding: 0;
+    gap: 0;
+}
+:is(#nav, .railNav, .listNav) .space {
+    color: var(--ink);
+    font-size: 17px;
+    flex-direction: row;
+    gap: 6px;
+}
+:is(#nav, .railNav, .listNav) .title span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 100%;
+    white-space: nowrap;
+}
+:is(#nav, .railNav, .listNav) small {
+    font-size: 12px;
+    font-weight: 400;
+    color: var(--dim);
+}
+:is(#library, .railRows, .listRows) {
+    flex: 1;
+    overflow: auto;
+    overscroll-behavior: contain;
+    padding: 0 12px 105px;
+}
+:is(#library, .railRows, .listRows) .tree {
+    display: flex;
+    align-items: center;
+    margin-left: calc(var(--depth, 0) * 16px);
+    gap: 2px;
+    border-radius: 12px;
+}
+:is(#library, .railRows, .listRows) .tree button {
+    min-height: var(--row);
+    padding: 3px 6px;
+}
+:is(#library, .railRows, .listRows) .tree .label {
+    flex: 1;
+    min-width: 0;
+    font-size: 15px;
+}
+:is(#library, .railRows, .listRows) .tree .fold {
+    width: 32px;
+    justify-content: center;
+}
+:is(#library, .railRows, .listRows) .tree .fold svg {
+    width: 15px;
+    color: var(--dim);
+}
+:is(#library, .railRows, .listRows) .tree .label svg {
+    color: var(--tint, var(--accent));
+}
+:is(#library, .railRows, .listRows) .tree small {
+    color: var(--dim);
+    margin-left: auto;
+}
+:is(#library, .railRows, .listRows) .tree.head {
+    margin-top: 7px;
+    font-weight: 550;
+}
+:is(#library, .railRows, .listRows) .tree .label img,
+:is(#library, .railRows, .listRows) .child img {
+    object-fit: contain;
+    width: 24px;
+    height: 29px;
+}
+:is(#library, .railRows, .listRows) .tree .extra {
+    color: var(--blue);
+    width: 42px;
+    justify-content: center;
+}
+[data-tree='premium'] :is(#library, .railRows, .listRows) {
+    --row: 54px;
+}
+[data-tree='premium'] :is(#library, .railRows, .listRows) .tree .label {
+    font-weight: 600;
+    font-size: 17px;
+}
+[data-tree='premium'] :is(#library, .railRows, .listRows) .tree .label :is(img, svg) {
+    width: 31px;
+    height: 35px;
+}
+[data-tree='minimal'] :is(#library, .railRows, .listRows) {
+    --row: 38px;
+}
+[data-tree='minimal'] .tree small {
+    display: none;
+}
+[data-tree='minimal'] :is(#library, .railRows, .listRows) .tree .label svg {
+    width: 17px;
+    color: var(--dim);
+}
+[data-tree='minimal'] .branch,
+[data-tree='explorer'] .branch {
+    border-left: 1px solid var(--rule);
+}
+[data-tree='explorer'] :is(#library, .railRows, .listRows) .tree {
+    border-radius: 2px;
+    border-bottom: 1px solid var(--rule);
+}
+[data-tree='explorer'] :is(#library, .railRows, .listRows) .tree .label {
+    font-family: monospace;
+    font-size: 14px;
+}
+[data-tree='native'] :is(#library, .railRows, .listRows) .tree .label svg {
+    color: var(--blue);
+    fill: color-mix(in srgb, var(--blue) 18%, transparent);
+}
+[data-tree='color'] :is(#library, .railRows, .listRows) .tree .label svg {
+    background: color-mix(in srgb, var(--tint, var(--accent)) 14%, transparent);
+    padding: 5px;
+    width: 31px;
+    height: 31px;
+    border-radius: 9px;
+}
+:is(#library, .railRows, .listRows) .search {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    background: var(--header);
+    border-radius: 28px;
+    padding: 0 14px;
+    min-height: 43px;
+    margin: 0 4px 12px;
+}
+:is(#library, .railRows, .listRows) .search input {
+    background: transparent;
+    min-width: 0;
+    border: none;
+    outline: none;
+    width: 100%;
+    font-size: 17px;
+    height: 42px;
+}
+:is(#library, .railRows, .listRows) .entry,
+:is(#library, .railRows, .listRows) .child {
+    width: 100%;
+    padding: 7px 5px;
+    line-height: 1.3;
+    gap: 6px;
+    display: flex;
+    border-radius: 11px;
+}
+:is(#library, .railRows, .listRows) .entry {
+    display: block;
+}
+:is(#library, .railRows, .listRows) .line {
+    display: flex;
+    justify-content: space-between;
+    gap: 8px;
+    align-items: center;
+}
+:is(#library, .railRows, .listRows) .line strong {
+    font-size: 15px;
+    font-weight: 600;
+    overflow: hidden;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+}
+:is(#library, .railRows) .tree .label svg.notePin,
+:is(#library, .listRows) .line .notePin {
+    width: 1.12em;
+    height: 1.12em;
+    vertical-align: -0.18em;
+    margin-inline-end: 5px;
+    transform: rotate(38deg);
+    color: var(--blue);
+    fill: currentColor;
+    stroke-width: 1.65;
+}
+:is(#library, .railRows, .listRows) .line small {
+    font-size: 12px;
+    color: var(--dim);
+    white-space: nowrap;
+}
+:is(#library, .railRows, .listRows) .preview {
+    font-size: 13px;
+    margin-top: 3px;
+    color: var(--dim);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+:is(#library, .railRows, .listRows) .children {
+    margin-bottom: 13px;
+}
+:is(#library, .railRows, .listRows) .child small {
+    margin-left: auto;
+    color: var(--dim);
+}
+:is(#library, .railRows, .listRows) .empty {
+    text-align: center;
+    padding: 14vh 25px 20px;
+}
+:is(#library, .railRows, .listRows) .empty > svg {
+    height: 44px;
+    width: 44px;
+    color: var(--dim);
+    stroke-width: 1.35;
+}
+:is(#library, .railRows, .listRows) .empty h2 {
+    margin-bottom: 4px;
+}
+:is(#library, .railRows, .listRows) .empty button {
+    color: var(--blue);
+    margin: auto;
+}
+.grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(92px, 1fr));
+    gap: 10px;
+}
+.grid button {
+    flex-direction: column;
+    text-align: center !important;
+    font-size: 14px !important;
+}
+.grid img {
+    height: 85px;
+    width: 82px;
+    object-fit: contain;
+}
+:is(#library, .railRows, .listRows) .dock {
+    position: fixed;
+    bottom: 18px;
+    left: 50%;
+    transform: translateX(-50%);
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    background: var(--paper);
+    padding: 5px;
+    border-radius: 34px;
+    box-shadow:
+        0 4px 26px #14182421,
+        inset 0 0 0 1px #8882;
+    color: var(--blue);
+}
+:is(#library, .railRows, .listRows) .dock button {
+    white-space: nowrap;
+    padding: 8px 14px;
+    border-radius: 30px;
+    font-size: 15px;
+    font-weight: 550;
+}
+:is(#library, .railRows, .listRows) .dock button:last-child {
+    background: var(--accent);
+    color: white;
+}
+#sheet {
+    border: 0;
+    background: var(--panel);
+    color: var(--ink);
+    padding: 0 16px 28px;
+    border-radius: 29px 29px 0 0;
+    position: fixed;
+    inset: auto 0 0;
+    margin: auto;
+    width: min(100%, 600px);
+    max-width: 100%;
+    max-height: 94%;
+    overscroll-behavior: contain;
+}
+#sheet::backdrop {
+    background: #10102040;
+}
+#sheet .sheetTop {
+    display: flex;
+    justify-content: flex-end;
+    align-items: center;
+    padding: 13px 0 6px;
+    position: sticky;
+    top: 0;
+    background: var(--panel);
+    z-index: 2;
+}
+#sheet .done {
+    padding: 8px 16px;
+    font-weight: 550;
+}
+#sheet h1 {
+    font-size: 29px;
+    margin: 6px 0 15px;
+    overflow-wrap: anywhere;
+}
+#sheet h3 {
+    font-size: 15px;
+    font-weight: 500;
+    color: var(--dim);
+    margin: 22px 14px 8px;
+}
+#sheet .card {
+    background: var(--paper);
+    border-radius: 20px;
+    padding: 0 15px;
+    margin-bottom: 13px;
+    overflow: hidden;
+}
+#sheet .card > button,
+#sheet .setting {
+    min-height: 51px;
+    width: 100%;
+    padding: 9px 2px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+}
+#sheet .card > * + * {
+    border-top: 1px solid var(--rule);
+}
+#sheet .card > button,
+#sheet .setting select,
+#sheet input[type='checkbox'],
+#sheet input[type='range'] {
+    color: var(--blue);
+    accent-color: var(--blue);
+}
+#sheet .organizationIssue small {
+    display: block;
+    color: var(--ink);
+    margin-top: 5px;
+    line-height: 1.4;
+}
+#sheet .card > button.danger {
+    color: #e44342;
+}
+#sheet select {
+    max-width: 55%;
+    border: 0;
+    background: transparent;
+    text-align: right;
+}
+#sheet input:not([type='checkbox'], [type='range']),
+#sheet textarea {
+    width: 100%;
+    border: 0;
+    border-bottom: 1px solid var(--rule);
+    background: var(--paper);
+    min-height: 49px;
+    user-select: text;
+    border-radius: 8px;
+    padding: 12px;
+}
+#sheet textarea {
+    min-height: 36vh;
+    font: 14px monospace;
+}
+#sheet p,
+.empty p {
+    color: var(--dim);
+    line-height: 1.45;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    font-size: 14px;
+}
+#sheet p {
+    user-select: text;
+}
+#sheet canvas {
+    width: 100%;
+    aspect-ratio: 1;
+    background: white;
+    touch-action: none;
+    border-radius: 10px;
+}
+#toast {
+    position: fixed;
+    bottom: 90px;
+    left: 50%;
+    transform: translateX(-50%);
+    width: max-content;
+    max-width: 90%;
+    padding: 12px 18px;
+    background: #232532;
+    color: white;
+    border-radius: 20px;
+    box-shadow: 0 4px 15px #0002;
+    z-index: 999;
+    font-size: 14px;
+}
+[data-skin='journal'] {
+    --font: Georgia, serif;
+}
+[data-skin='journal']:not(.night) {
+    --paper: #fffaf0;
+    --panel: #f2ebdc;
+}
+[data-skin='journal'] :is(#library, .railRows, .listRows) {
+    background: repeating-linear-gradient(transparent 0 31px, #74767218 31px 32px);
+}
+[data-skin='studio'] :is(#library, .railRows, .listRows) {
+    background: var(--panel);
+    padding-top: 10px;
+}
+[data-skin='studio'] :is(#library, .railRows, .listRows) :is(.tree, .entry, .child) {
+    background: var(--paper);
+    margin-bottom: 6px;
+    border-radius: 15px;
+    padding: 9px;
+}
+[data-skin='terminal'] {
+    --font: monospace;
+    --row: 37px;
+}
+[data-skin='terminal'] :is(#library, .railRows, .listRows) :is(.tree, .entry, .child) {
+    font-family: monospace;
+    font-size: 14px;
+    border-bottom: 1px dashed var(--rule);
+    border-radius: 0;
+}
+[data-skin='terminal'] :is(#library, .railRows, .listRows) .line strong:before {
+    content: '> ';
+    color: var(--accent);
+}
+[data-skin='editorial'] :is(#library, .railRows, .listRows) .entry {
+    padding: 17px 7px;
+    border-bottom: 1px solid var(--rule);
+}
+[data-skin='editorial'] :is(#library, .railRows, .listRows) .line strong {
+    font:
+        700 21px Georgia,
+        serif;
+}
+[data-skin='editorial'] :is(#nav, .railNav, .listNav) .title {
+    font:
+        700 18px Georgia,
+        serif;
+}
+[data-skin='blueprint'] :is(#library, .railRows, .listRows) {
+    background-image:
+        linear-gradient(#298bdd12 1px, transparent 1px),
+        linear-gradient(90deg, #298bdd12 1px, transparent 1px);
+    background-size: 20px 20px;
+}
+[data-skin='blueprint'] :is(#library, .railRows, .listRows) :is(.tree, .entry, .child) {
+    border: 1px solid var(--accent);
+    margin-bottom: 5px;
+    border-radius: 5px;
+}
+@media print {
+    :is(#nav, .railNav, .listNav),
+    :is(#library, .railRows, .listRows),
+    .lon-tools,
+    .lon-foot,
+    dialog,
+    #toast {
+        display: none !important;
+    }
+    body,
+    #lots-app,
+    .lon-editor,
+    .lon-page-scroll {
+        display: block !important;
+        overflow: visible !important;
+        height: auto !important;
+    }
+}
+
+aside[hidden] {
+    display: none !important;
+}
+body.split {
+    display: grid;
+    grid-template-columns: 260px minmax(0, 1fr);
+    grid-template-rows: auto auto minmax(0, 1fr);
+}
+body.split.triple {
+    grid-template-columns: 260px 310px minmax(0, 1fr);
+}
+body.split.listOnly {
+    grid-template-columns: 310px minmax(0, 1fr);
+}
+body.split aside {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    position: relative;
+    grid-row: 1/4;
+    border-inline-end: 1px solid var(--rule);
+}
+body.split :is(#nav, #library, #lots-app) {
+    grid-column: -2/-1;
+    min-width: 0;
+}
+body.split #nav {
+    grid-row: 1;
+}
+body.split :is(#library, #lots-app) {
+    grid-row: 3;
+}
+body.split :is(.railNav, .listNav) {
+    padding-inline: 6px;
+}
+body.split :is(.railNav, .listNav) .title {
+    max-width: 110px;
+}
+body.split #rail .railRows .dock {
+    position: absolute;
+}
+body.split #rail .railRows .dock button {
+    padding-inline: 9px;
+}
+body.split #rail .railRows .dock button svg {
+    width: 17px;
+}
+body.split #rail .railRows .tree {
+    margin-left: calc(var(--depth, 0) * 10px);
+}
+body.split #rail .railRows .tree.activeRow,
+body.split #column .listRows .entry.activeRow {
+    background: var(--active);
+}
+body.split #rail .railRows .tree .label {
+    font-size: 14px;
+}
+body.split #rail .railRows .tree .label span {
+    overflow-wrap: anywhere;
+}
+body.split #lots-app {
+    width: 100%;
+    height: 100%;
+}
+.task {
+    color: var(--blue) !important;
+    padding-inline-start: 18px !important;
+}
+@media (max-width: 359px) {
+    :is(#library, .railRows) .dock button {
+        padding-inline: 7px;
+    }
+}
+body.split #rail .dock button {
+    padding-inline: 8px;
+    font-size: 14px;
+}
+body.split #rail .dock button:last-child svg {
+    display: none;
+}
+body.split #rail .railNav {
+    padding-inline: 6px;
+}
+body.split #rail .title {
+    max-width: 90px;
+}
+body.split #column .title {
+    max-width: 120px;
+}
+body.split #rail .tree .label {
+    min-width: 0;
+}
+body.split #rail .tree .label span {
+    overflow-wrap: anywhere;
+}
+body.split #rail .railRows {
+    padding-inline: 7px;
+    overflow-x: hidden;
+}
+body.split #rail .railRows .tree {
+    margin-left: calc(min(4, var(--depth, 0)) * 9px);
+}
+body.split #column .listRows {
+    padding-inline: 9px;
+}
+body.split #rail .activeRow,
+body.split #column .activeRow {
+    background: var(--active);
+}
+body.split #rail .railNav {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+}
+body.split #rail .railNav .title {
+    max-width: 100%;
+    font-size: 15px;
+    gap: 3px;
+}
+body.split #rail .railNav .title svg {
+    width: 14px;
+}
+/* The dock has its own space even when the last sidebar row is visible. */
+body #library:has(.dock),
+body.split #rail .railRows {
+    margin-bottom: 82px;
+    padding-bottom: 6px;
+}
+[data-tree='classic'] :is(#library, .railRows) .tree {
+    --row: 40px;
+}
+[data-tree='classic'] :is(#library, .railRows) .tree.head {
+    margin-top: 3px;
+}
+.captureBar {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    justify-content: center;
+    margin: 6px 0;
+}
+#sheet .captureBar button {
+    min-height: 44px;
+    padding: 0 10px;
+    color: var(--blue);
+    font-weight: 600;
+}
+#sheet .captureBar input[type='color'] {
+    width: 56px;
+    height: 44px;
+    padding: 2px;
+}
+#sheet .captureBar input[type='range'] {
+    flex: 1;
+}
+#toast button {
+    background: transparent;
+    border: 0;
+    color: #98ceff;
+    min-height: 44px;
+    font-weight: bold;
+    padding: 0 10px 0 20px;
+}
+#sheet textarea.sourceDraft {
+    font: 15px/1.5 monospace;
+    height: 46dvh;
+    white-space: pre-wrap;
+}
+#nav:has(#noteFind) {
+    display: flex;
+}
+#noteFind {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    width: 100%;
+}
+#noteFind input {
+    flex: 1;
+    min-width: 0;
+    background: var(--header);
+    border: 0;
+    border-radius: 12px;
+    padding: 9px;
+    font-size: 16px;
+}
+#noteFind span {
+    font-size: 12px;
+    color: var(--muted);
+}
+#nav #noteFind button {
+    font-size: 21px;
+    min-width: 36px;
+    padding: 5px;
+    justify-content: center;
+}
+::highlight(note-hit) {
+    color: #191500;
+    background: #ffd351;
+}
+#sheet .sampleTree {
+    justify-content: flex-start;
+    font-family: var(--font);
+}
+#sheet .sampleTree svg {
+    width: 20px;
+    height: 20px;
+}
+#sheet .sampleWriting {
+    padding: 14px 0;
+    margin: auto;
+    overflow-wrap: anywhere;
+}
+#sheet .prefLink span {
+    color: var(--ink);
+    flex: 1;
+    text-align: left;
+}
+#sheet .prefLink svg:last-child {
+    color: var(--dim);
+    width: 16px;
+}
+#sheet .undoDefaults {
+    margin-right: auto;
+    display: flex;
+    align-items: center;
+    font-size: 14px;
+    gap: 8px;
+}
+#sheet .undoDefaults button {
+    color: var(--blue);
+}
+#initialSync {
+    flex: none;
+    grid-column: -2/-1;
+    grid-row: 2;
+    display: grid;
+    grid-template-columns: auto 1fr;
+    align-items: baseline;
+    gap: 5px 10px;
+    padding: 9px 16px;
+    border: 0;
+    border-bottom: 1px solid var(--rule);
+    background: var(--paper);
+    color: var(--ink);
+    font: 13px var(--font);
+    text-align: start;
+}
+#initialSync[hidden],
+#nav[hidden] + #initialSync,
+body:has(#library[hidden]) #initialSync {
+    display: none;
+}
+#initialSync .syncHeading {
+    font-size: 14px;
+    font-weight: 650;
+}
+#initialSync .syncPhase {
+    text-align: end;
+}
+#initialSync progress {
+    grid-column: 1/-1;
+    width: 100%;
+    height: 5px;
+    border: 0;
+    accent-color: var(--blue);
+}
+#initialSync .syncTotals {
+    grid-column: 1/-1;
+}
+#sheet :is(.syncPhase, .syncTotals) {
+    display: block;
+    padding: 4px 12px;
+}
+body.syncing [aria-label='Synchronize'] svg {
+    color: var(--blue);
+    animation: syncRotation 1.5s linear infinite;
+}
+body.syncing .syncStatus {
+    color: var(--blue);
+}
+@keyframes syncRotation {
+    to {
+        transform: rotate(360deg);
+    }
+}
+@media (prefers-reduced-motion: reduce) {
+    body.syncing [aria-label='Synchronize'] svg {
+        animation: none;
+    }
+}
+#sheet .sheetTop h1 {
+    margin: 0 auto 0 0;
+    font-size: 21px;
+}
+#sheet .versionBody mark {
+    background: color-mix(in srgb, var(--blue) 14%, var(--paper));
+    color: inherit;
+    border-radius: 3px;
+}
+#sheet .conflictTitle {
+    font-size: 17px;
+    margin: 0 0 12px;
+    overflow-wrap: anywhere;
+}
+#sheet .versionGrid {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+    margin-bottom: 12px;
+}
+@media (min-width: 590px) {
+    #sheet .versionGrid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+}
+#sheet .version {
+    display: flex;
+    flex-direction: column;
+    gap: 9px;
+    background: var(--paper);
+    border-radius: 18px;
+    padding: 14px;
+    overflow-wrap: anywhere;
+}
+#sheet .versionSource {
+    display: flex;
+    gap: 7px;
+    align-items: center;
+    flex-wrap: wrap;
+    color: var(--blue);
+    font-size: 15px;
+}
+#sheet .versionSource svg {
+    width: 19px;
+    height: 19px;
+}
+#sheet .versionSource strong {
+    display: block;
+}
+#sheet .versionSource small {
+    margin-inline-start: auto;
+}
+#sheet :is(.version, .mergeAction) small {
+    color: var(--dim);
+    font-size: 13px;
+    display: block;
+    line-height: 1.35;
+}
+#sheet .version p {
+    margin: 0;
+}
+#sheet .versionBody,
+#sheet .mergePreview {
+    white-space: pre-wrap;
+    user-select: text;
+    font-size: 16px;
+    line-height: 1.4;
+    overflow-wrap: anywhere;
+}
+#sheet .versionBody .moreText {
+    display: block;
+    color: var(--blue);
+    min-height: 44px;
+    font-size: 14px;
+}
+#sheet .versionAction {
+    margin-top: auto;
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 10px;
+}
+#sheet .versionAction small {
+    flex: 1 1 108px;
+}
+#sheet .versionAction button {
+    background: color-mix(in srgb, var(--blue) 12%, var(--paper));
+    color: var(--blue);
+    font-size: 15px;
+    font-weight: 600;
+    border-radius: 12px;
+    padding: 8px 15px;
+    min-height: 44px;
+}
+#sheet .mergeAction span {
+    text-align: start;
+    overflow-wrap: anywhere;
+}
+#sheet .mergeAction small {
+    margin-top: 3px;
+}
+#sheet .mergePreview {
+    max-height: 42vh;
+    overflow: auto;
+    padding: 14px;
+    background: var(--paper);
+    border-radius: 14px;
+    overflow-wrap: anywhere;
+    margin: 12px 0;
+}
+:is(#library, .railRows) .conflictShortcut {
+    width: 100%;
+    justify-content: space-between;
+    color: var(--blue);
+    background: var(--panel);
+    padding: 10px 14px;
+    border-radius: var(--radius);
+}

@@ -1230,13 +1230,14 @@
 
     // Export the original bytes only to a user-selected destination. Recheck
     // note access after the dialog and again before publishing the complete copy.
-    async function saveAttachment(id,noteId) {
+    async function saveAttachment(id,noteId,frame='') {
         await ready;
         const epoch = previewEpoch;
         const resource = await checkedDownloadSource(id,noteId,epoch);
         const name = core.path.basename(resource.title || 'Attachment')
             .replace(/[\\/:\x00-\x1f\x7f]/g,'_').replace(/^\.+/,'').trim() || 'Attachment';
-        const destination = await core.bridge.showSaveDialog({defaultPath:name});
+        if (frame && !window.LotsAttachments.framing(frame)) throw unavailableAttachment();
+        const destination = await core.bridge.showSaveDialog({defaultPath:frame ? 'Edited photo.png' : name});
         if (!destination) return false;
         const current = await checkedDownloadSource(id,noteId,epoch);
         const file = resourceFile(current);
@@ -1253,13 +1254,21 @@
             const output = await core.fs.open(temporary,'wx',0o600);
             try {
                 try {
-                    const buffer = Buffer.alloc(256*1024);
-                    for (let offset=0;offset<stat.size;) {
-                        if (epoch !== previewEpoch) throw unavailableAttachment();
-                        const {bytesRead} = await input.read(buffer,0,Math.min(buffer.length,stat.size-offset),offset);
-                        if (!bytesRead) throw unavailableAttachment();
-                        await output.writeFile(buffer.subarray(0,bytesRead));
-                        offset += bytesRead;
+                    if (frame) {
+                        if (stat.size > 24*1024*1024) throw Error('Edited copies are limited to source photos up to 24 MB.');
+                        const bytes = await input.readFile();
+                        const png = await core.runAttachmentPreview('image',1,1600,bytes,frame);
+                        if (png.length < 30 || png.readUInt32BE(4) !== 0x89504e47) throw unavailableAttachment();
+                        await output.writeFile(png.subarray(4));
+                    } else {
+                        const buffer = Buffer.alloc(256*1024);
+                        for (let offset=0;offset<stat.size;) {
+                            if (epoch !== previewEpoch) throw unavailableAttachment();
+                            const {bytesRead} = await input.read(buffer,0,Math.min(buffer.length,stat.size-offset),offset);
+                            if (!bytesRead) throw unavailableAttachment();
+                            await output.writeFile(buffer.subarray(0,bytesRead));
+                            offset += bytesRead;
+                        }
                     }
                     await output.sync();
                 } finally {await output.close();}

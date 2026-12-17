@@ -101,13 +101,21 @@
     if(!backup&&!ask('Export '+rows.length+' notes, their notebook paths and original files? Missing attachments will be downloaded. The new folder contains readable, unencrypted copies.'))return false;
     const chosen=backup?[backup.folder]:await core.bridge.showOpenDialog({properties:['openDirectory','createDirectory'],title:'Save Markdown with files and folders'});
     if(!chosen?.length)return false;
-    const root=await fs.realpath(chosen[0]);
+    const root=backup ? backup.folder : await fs.realpath(chosen[0]);
     async function checkDestination(){
       if(!backup)return;
-      const stat=await fs.stat(root);
-      if(root!==backup.folder || await fs.realpath(root)!==root || stat.ino!==backup.inode ||
-         (backup.device!==undefined && stat.dev!==backup.device))
-        fail('Backup destination changed. Choose it again.');
+      try {
+        const stat=await fs.stat(root);
+        if(!stat.isDirectory() || await fs.realpath(root)!==root || stat.ino!==backup.inode ||
+           (backup.device!==undefined && stat.dev!==backup.device))
+          fail('Backup destination changed. Use Choose folder to confirm the destination again.');
+      } catch(error) {
+        if(!['ENOENT','ENOTDIR','EACCES','EPERM','ELOOP'].includes(error.code))throw error;
+        const missing=['ENOENT','ENOTDIR'].includes(error.code);
+        const reason=missing ? 'Backup folder not found' : 'Cannot access backup folder';
+        const next=missing ? 'Reconnect the drive or select a new folder.' : 'Check permissions or select a new folder.';
+        throw Object.assign(Error(reason+' “'+path.basename(root)+'”. '+next),{code:missing?'BACKUP_MISSING':'BACKUP_ACCESS'});
+      }
     }
     await checkDestination();
     const dir=await fs.mkdtemp(path.join(root,'.lots-portable-'));

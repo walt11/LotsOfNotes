@@ -42,6 +42,15 @@ module.exports=async (core,api,withReadOnlyShare)=>{
     // Keep unrelated fixtures out of this test even if temporarily readable.
     window.LotsPrivacy.isNoteProtected=id=>![n,target,otherNote,secret].includes(id);
     window.LotsPrivacy.isProtected=id=>id===secretBook;
+    const removed=path.join(dir,'Deleted destination');
+    await fs.mkdir(removed);
+    await fs.rmdir(removed);
+    for (const scope of ['library',root]) {
+      await assert.rejects(window.LotsExport.backup(scope,{...backup,folder:removed}),error=>
+        error.code==='BACKUP_MISSING' && error.message.includes('Deleted destination') &&
+        !error.message.includes(dir) && error.message.includes('select a new folder'));
+    }
+    await assert.rejects(fs.stat(removed),{code:'ENOENT'});
     const all=await window.LotsExport.backup('library',backup);
     const manifest=JSON.parse(await fs.readFile(path.join(dir,all.name,'LotsOfNotes.json'),'utf8'));
     assert.equal(all.notes,3);

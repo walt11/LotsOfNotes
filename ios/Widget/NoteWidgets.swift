@@ -82,8 +82,8 @@ private struct NotesEntry<Options: WidgetConfigurationIntent>: TimelineEntry {
 }
 
 private struct NotesProvider<Options: WidgetConfigurationIntent>: AppIntentTimelineProvider {
-    private func snapshotNotes(_ options: Options) -> WidgetNotes? {
-        guard let snapshot = WidgetNotes.read() else { return nil }
+    private func snapshotNotes(_ options: Options) async -> WidgetNotes? {
+        guard let snapshot = await WidgetNotes.readForDisplay() else { return nil }
         if let single = options as? SingleNoteOptions {
             let id = single.note?.id
             return snapshot.resolved(for: id == WidgetNoteChoice.useDefault.id ? nil : id)
@@ -96,13 +96,17 @@ private struct NotesProvider<Options: WidgetConfigurationIntent>: AppIntentTimel
     }
 
     func snapshot(for configuration: Options, in context: Context) async -> NotesEntry<Options> {
-        NotesEntry(notes: context.isPreview ? .empty : snapshotNotes(configuration), options: configuration)
+        NotesEntry(notes: context.isPreview ? .empty : await snapshotNotes(configuration), options: configuration)
     }
 
     func timeline(for configuration: Options, in context: Context) async -> Timeline<NotesEntry<Options>> {
-        let entry = NotesEntry(notes: snapshotNotes(configuration), options: configuration)
-        let retry = WidgetNotes.refreshInterval(for: entry.notes)
-        return Timeline(entries: [entry], policy: .after(entry.date.addingTimeInterval(retry)))
+        let entry = NotesEntry(notes: await snapshotNotes(configuration), options: configuration)
+        // WidgetTaskHandler requests fresh timelines on snapshot changes and
+        // protected-data recovery. Only an unsuccessful read needs a timer.
+        let policy = WidgetNotes.retryDelay(for: entry.notes).map {
+            TimelineReloadPolicy.after(entry.date.addingTimeInterval($0))
+        } ?? .never
+        return Timeline(entries: [entry], policy: policy)
     }
 }
 
@@ -112,6 +116,15 @@ struct SingleNoteFace: View {
     var showTitle = true
     var hideCompleted = false
     var unavailable = false
+    @ScaledMetric(relativeTo:.body) private var scale: CGFloat = 1
+    private var bodyPoints: CGFloat {
+        switch size {
+        case .compact: return 12 * scale
+        case .standard: return (family == .systemLarge ? 15 : 13) * scale
+        case .large: return 17 * scale
+        case .extraLarge: return 20 * scale
+        }
+    }
     @Environment(\.widgetFamily) private var family
 
     var body: some View {
@@ -135,14 +148,8 @@ struct SingleNoteFace: View {
                     if content.characters.isEmpty {
                         Label("No open tasks in this preview", systemImage: "checkmark.circle")
                             .font(.footnote).foregroundStyle(.secondary).privacySensitive()
-                    } else if let revision = note.revision, note.taskLines?.isEmpty == false {
-                        WidgetChecklist(note: note, revision: revision, hideCompleted: hideCompleted,
-                                        size: size, large: family == .systemLarge)
                     } else {
-                        Text(content)
-                            .font(size.font(default: family == .systemLarge ? .subheadline : .footnote))
-                            .multilineTextAlignment(.leading)
-                            .privacySensitive()
+                        WidgetDocument(note:note,hideCompleted:hideCompleted,points:bodyPoints,compact:size == .compact)
                     }
                 }
             } else if unavailable {
@@ -153,8 +160,8 @@ struct SingleNoteFace: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .padding(.horizontal, 12)
-        .padding(.vertical, 11)
+        .padding(.horizontal, family == .systemSmall ? 10 : 12)
+        .padding(.vertical, 8)
     }
 }
 
@@ -196,7 +203,7 @@ private struct WaitingForNotes: View {
         VStack(alignment: .leading, spacing: 4) {
             Label("Waiting for notes", systemImage: "arrow.clockwise")
                 .font(.subheadline.weight(.semibold))
-            Text("Tap to refresh").font(.caption).foregroundStyle(.secondary)
+            Text("Retrying automatically").font(.caption).foregroundStyle(.secondary)
         }
         .widgetURL(CaptureRoute.allNotes.url)
         .containerBackground(.fill.tertiary, for: .widget)
@@ -242,106 +249,4 @@ struct SingleNoteWidget: Widget {
 // library or claim a successful write if invoked inside the extension.
 enum WidgetTaskHandler {
     static func run(_ intent: SetWidgetTask) throws { throw CocoaError(.fileWriteNoPermission) }
-}
-
-struct WidgetChecklist: View {
-    let note: WidgetNote
-    let revision: String
-    let hideCompleted: Bool
-    let size: WidgetTextSize
-    let large: Bool
-    @ScaledMetric(relativeTo: .body) private var lineHeight: CGFloat = 21
-
-    private var textHeight: CGFloat {
-        let points: CGFloat
-        switch size {
-        case .compact: points = 16
-        case .standard: points = large ? 19 : 17
-        case .large: points = 21
-        case .extraLarge: points = 25
-        }
-        return ceil(points * lineHeight / 21)
-    }
-
-    private var taskHeight: CGFloat { size == .compact ? max(36,textHeight) : max(44,2 * textHeight) }
-    struct Row: Identifiable {
-        let id: Int
-        let text: AttributedString
-        let checked: Bool?
-    }
-
-    private var rows: [Row] {
-        let preview = note.preview
-        let tasks = Set(note.taskLines ?? [])
-        let done = Set(note.completedLines ?? [])
-        return preview.characters.split(separator: "\n", omittingEmptySubsequences: false)
-            .enumerated().compactMap { line, part in
-                if hideCompleted && done.contains(line) { return nil }
-                let task = tasks.contains(line)
-                let start = task ? part.dropFirst(2).startIndex : part.startIndex
-                return Row(id: line, text: AttributedString(preview[start..<part.endIndex]),
-                           checked: task ? done.contains(line) : nil)
-            }
-    }
-
-    // Do not archive offscreen buttons or partial hit targets. Keep original
-    // line identifiers when the widget filters completed rows.
-    private func visibleRows(_ height: CGFloat) -> [Row] {
-        var available = height
-        var visible = [Row]()
-        let all = rows
-        let lastTask = all.lastIndex { $0.checked != nil }
-        for (index, row) in all.enumerated() {
-            let height = row.checked == nil ? textHeight : taskHeight
-            guard available >= height else { break }
-            if let lastTask, index > lastTask {
-                var remainder = row.text
-                for next in all.dropFirst(index + 1) {
-                    remainder.append(AttributedString("\n"))
-                    remainder.append(next.text)
-                }
-                visible.append(Row(id: row.id, text: remainder, checked: nil))
-                break
-            }
-            visible.append(row)
-            available -= height
-        }
-        return visible
-    }
-
-    var body: some View {
-        GeometryReader { bounds in
-            let visible = visibleRows(bounds.size.height)
-            VStack(alignment: .leading, spacing: 0) {
-                ForEach(visible) { row in
-                    if let checked = row.checked {
-                        HStack(spacing: 2) {
-                            Button(intent: SetWidgetTask(noteID: note.id, revision: revision, line: row.id, checked: !checked)) {
-                                Image(systemName: checked ? "checkmark.circle.fill" : "circle")
-                                    .font(.body).foregroundStyle(checked ? Color.accentColor : .secondary)
-                                    .frame(width: 44, height: taskHeight).contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel(Text(row.text))
-                            .accessibilityValue(checked ? "Completed" : "Open")
-                            .accessibilityHint(checked ? "Mark incomplete" : "Mark complete")
-                            Link(destination:note.url) {
-                                Text(row.text).foregroundStyle(checked ? Color.secondary : Color.primary)
-                                    .lineLimit(size == .compact ? 1 : 2).truncationMode(.tail)
-                                    .frame(maxWidth:.infinity,alignment:.leading)
-                            }.accessibilityHint("Open note to read the full task")
-                        }
-                        .invalidatableContent()
-                    } else {
-                        Text(row.text)
-                            .lineLimit(visible.last?.id == row.id ? nil : 1)
-                            .frame(minHeight: textHeight, alignment: .leading)
-                    }
-                }
-            }
-            .font(size.font(default: large ? .subheadline : .footnote))
-            .frame(width: bounds.size.width, height: bounds.size.height, alignment: .topLeading)
-            .privacySensitive()
-        }
-    }
 }

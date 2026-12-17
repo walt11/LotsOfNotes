@@ -1,0 +1,1397 @@
+// Joplin sync-v3. Keep fields we do not understand, including other clients'
+// metadata. Keep the raw server hash for file and share checks alongside a
+// digest of decoded fields for comparing equivalent wire representations.
+'use strict';
+const identifier = /^[a-f0-9]{32}$/i;
+const uid = () =>
+    Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('');
+const namespace = 'net.lotsofnotes.organization.v1';
+const dates = new Set([
+    'created_time',
+    'updated_time',
+    'user_created_time',
+    'user_updated_time',
+    'sync_time',
+]);
+const parseJSON = (s, fallback = {}) => {
+    try {
+        return JSON.parse(s) ?? fallback;
+    } catch {
+        return fallback;
+    }
+};
+function decode(text, id, envelope = false) {
+    const lines = text.replaceAll('\r\n', '\n').split('\n');
+    while (lines.length && !lines.at(-1).trim()) lines.pop();
+    const f = Object.create(null);
+    while (lines.length) {
+        const line = lines.pop();
+        if (!line.trim()) break;
+        const m = line.match(/^([a-z0-9_]+):\s*(.*)$/);
+        if (!m || m[1] === '__proto__') throw Error('Malformed server item');
+        const [, key, v] = m;
+        f[key] = dates.has(key)
+            ? String(v ? Date.parse(v) : 0)
+            : v.replace(/(\\*)\\([rn])/g, (_, slashes, c) =>
+                  slashes ? slashes + c : c === 'r' ? '\r' : '\n',
+              );
+    }
+    if (f.id !== id || !identifier.test(id) || !Number(f.type_)) throw Error('Wrong item returned by server');
+    const type = +f.type_;
+    delete f.type_;
+    delete f.id;
+    if (!envelope && (+f.encryption_applied || f.encryption_cipher_text))
+        throw Error('Encrypted items require a compatible encryption client. Sync paused.');
+    return { id, type, title: lines[0] || '', body: type === 1 ? lines.slice(2).join('\n') : '', f };
+}
+function encode(r) {
+    const props = ['id: ' + r.id];
+    for (const key of Object.keys(r.f).sort()) {
+        if (['is_read_only', 'title', 'body', 'type_', 'id'].includes(key)) continue;
+        let value = String(r.f[key]);
+        if (dates.has(key)) value = +value ? new Date(+value).toISOString() : '';
+        props.push(
+            key +
+                ': ' +
+                value
+                    .replace(/\\([nr])/g, '\\\\$1')
+                    .replaceAll('\n', '\\n')
+                    .replaceAll('\r', '\\r'),
+        );
+    }
+    props.push('type_: ' + r.type);
+    return [
+        ...(r.type === 6 || +r.f.encryption_applied ? [] : [r.title.replace(/[\r\n]/g, ' ')]),
+        ...(r.type === 1 && r.body ? [r.body] : []),
+        props.join('\n'),
+    ].join('\n\n');
+}
+async function hash(text) {
+    const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+    return Array.from(new Uint8Array(bytes), (v) => v.toString(16).padStart(2, '0')).join('');
+}
+function make(type, title = '', f = {}, body = '', id = uid()) {
+    const now = String(Date.now());
+    return {
+        type,
+        title,
+        body,
+        id,
+        dirty: true,
+        f: {
+            created_time: now,
+            user_created_time: now,
+            updated_time: now,
+            user_updated_time: now,
+            encryption_applied: '0',
+            ...f,
+        },
+    };
+}
+// Private local snapshots never enter the Joplin wire format. Retain a common
+// ancestor through successive offline edits and a sent revision until verified.
+function revision({ id, type, title, body, f }) {
+    return { id, type, title, body, f: { ...f } };
+}
+function edit(row, props = {}, fields = {}) {
+    if (readOnly(row)) throw Error('This item is read-only.');
+    const now = String(Math.max(Date.now(), (+row.f.updated_time || 0) + 1));
+    return {
+        ...row,
+        ancestor:
+            [1, 2, 5].includes(row.type) && !catalog(row) && row.base && !row.dirty
+                ? revision(row)
+                : row.ancestor,
+        paused: false,
+        localTrash: row.localTrash && fields.deleted_time !== '0',
+        // Only a standalone move of an acknowledged note may follow a metadata refresh.
+        trashOnly:
+            row.type === 1 &&
+            !!row.base &&
+            !row.dirty &&
+            !+row.f.deleted_time &&
+            +fields.deleted_time > 0 &&
+            Object.keys(fields).length === 1 &&
+            !Object.keys(props).length,
+        ...props,
+        dirty: true,
+        f: { ...row.f, ...fields, updated_time: now, user_updated_time: now },
+    };
+}
+function readOnly(r) {
+    return !!(
+        ((r.f.share_id || +r.f.is_shared) && !r.writableShare) ||
+        +r.f.is_read_only ||
+        +r.f.encryption_applied ||
+        +r.f.is_locked ||
+        r.conflict
+    );
+}
+function catalog(r) {
+    if (
+        r?.type !== 2 ||
+        r.removed ||
+        r.f.parent_id ||
+        r.f.share_id ||
+        +r.f.is_shared ||
+        readOnly(r) ||
+        +r.f.deleted_time
+    )
+        return false;
+    const marker = parseJSON(r.f.user_data)[namespace]?.catalog;
+    return marker?.v === 1 && !marker.d;
+}
+// Each private organization record is a map of independently timestamped
+// settings. A deletion is a value too, so an old star or pin cannot reappear.
+function reconcileOrganization(local, { incoming, baseline, digest }, owner) {
+    if (!local?.dirty || !catalog(local) || !catalog(incoming) || local.id !== incoming.id) return null;
+    const localData = parseJSON(local.f.user_data),
+        remoteData = parseJSON(incoming.f.user_data);
+    const ours = localData[namespace],
+        theirs = remoteData[namespace];
+    const client = ours.client?.v;
+    if (
+        typeof client !== 'string' ||
+        !owner ||
+        (client !== owner && !client.startsWith(owner + '.cover.')) ||
+        theirs.client?.v !== client ||
+        ours.client.d ||
+        theirs.client.d
+    )
+        return null;
+    const valid = (entry) => entry && Number.isSafeInteger(entry.t) && entry.t >= 0;
+    if (!Object.values(ours).every(valid) || !Object.values(theirs).every(valid)) return null;
+    // Preserve the server notebook, its permissions and unrelated application metadata.
+    const entries = Object.assign(Object.create(null), theirs);
+    let changed = false;
+    for (const [key, value] of Object.entries(ours)) {
+        if (key === 'client' || key === 'catalog') continue;
+        const old = theirs[key];
+        if (!old || value.t > old.t || (value.t === old.t && value.d && !old.d)) {
+            entries[key] = value;
+            changed = true;
+        }
+    }
+    const current = { ...incoming, base: baseline, baseDigest: digest };
+    if (!changed) return current;
+    const user_data = JSON.stringify({ ...localData, ...remoteData, [namespace]: entries });
+    return { ...edit(current, {}, { user_data }), paused: !!local.paused };
+}
+function recoveredTitle(title) {
+    return (title || 'Untitled').replace(/(?: \(recovered\))+$/i, '') + ' (recovered)';
+}
+function templates(r) {
+    return r?.type === 2 && parseJSON(r.f.user_data)['net.lotsofnotes.mac-desktop']?.templateCatalog?.v === 1;
+}
+class Library {
+    rows = new Map();
+    prefs = {
+        id: 'settings',
+        client: uid(),
+        space: 'personal',
+        opened: [],
+        locked: [],
+        skin: 'classic',
+        tree: 'classic',
+        font: 'System',
+        size: 16,
+        leading: 1.55,
+        width: 'Comfortable',
+        brightness: 'System',
+        accent: '#1462ae',
+        auto: true,
+        retention: 7,
+        backgroundSync: true,
+    };
+    org = Object.create(null);
+    times = Object.create(null);
+    async legacyRows() {
+        const legacy = await new Promise((resolve, reject) => {
+            const request = indexedDB.open('lots-library', 1);
+            request.onupgradeneeded = () => request.result.createObjectStore('items', { keyPath: 'id' });
+            request.onsuccess = () => resolve(request.result);
+            request.onerror = () => reject(request.error);
+        });
+        try {
+            return await new Promise((resolve, reject) => {
+                const request = legacy.transaction('items').objectStore('items').getAll();
+                request.onsuccess = () => resolve(request.result);
+                request.onerror = () => reject(request.error);
+            });
+        } finally {
+            legacy.close();
+        }
+    }
+    async init() {
+        let after = '',
+            hasSettings = false,
+            migrating = false;
+        while (true) {
+            const raw = StoragePort.read(after);
+            if (!raw) throw Error('Cannot read the local database. The library was left intact.');
+            let rows = JSON.parse(raw);
+            if (!rows.length) {
+                if (after) break;
+                if (jobArgs) throw Error('Open the app to finish migration.');
+                migrating = true;
+                rows = await this.legacyRows();
+            }
+            for (const row of rows) {
+                if (!migrating && !(row.id > after))
+                    throw Error('Invalid database entry. Recovery required.');
+                if (row.id === 'settings') {
+                    Object.assign(this.prefs, row);
+                    hasSettings = true;
+                } else if (identifier.test(row.id)) this.rows.set(row.id, row);
+                else throw Error('Invalid library identifier.');
+                after = row.id;
+            }
+            if (migrating) break;
+        }
+        if (this.rows.size && !hasSettings) throw Error('Library settings missing. Recovery required.');
+        this.index();
+        this.db = StoragePort;
+        if (migrating) await this.save(this.prefs, ...this.rows.values());
+    }
+    index() {
+        this.org = Object.create(null);
+        this.times = Object.create(null);
+        for (const r of this.rows.values()) {
+            if (!catalog(r)) continue;
+            for (const [key, entry] of Object.entries(parseJSON(r.f.user_data)[namespace])) {
+                if (!entry || !(entry.t > (this.times[key] || 0))) continue;
+                this.times[key] = entry.t;
+                if (entry.d || typeof entry.v !== 'string') delete this.org[key];
+                else this.org[key] = entry.v;
+            }
+        }
+    }
+    // A commit is synchronous on the bridge thread. Never present an edit
+    // to the editor, sync or widget as saved until SQLite commits the batch.
+    save(...items) {
+        const batch = items.map((item) => [item.id, item.remove ? null : JSON.stringify(item)]);
+        if (!this.db.commit(JSON.stringify(batch)))
+            throw Error('Local save failed. Check available storage and retry.');
+        let changed = false;
+        for (const item of items) {
+            if (item.id === 'settings') continue;
+            const old = this.get(item.id);
+            if (item.remove) this.rows.delete(item.id);
+            else this.rows.set(item.id, item);
+            changed ||= item.type === 2 || old?.type === 2;
+        }
+        if (changed) this.index();
+        this.onSave?.(items);
+        return Promise.resolve();
+    }
+    all(type) {
+        return [...this.rows.values()].filter((r) => r.type === type && !r.removed);
+    }
+    get(id) {
+        return this.rows.get(id);
+    }
+    syncQueue() {
+        let waiting = 0,
+            paused = 0,
+            conflicts = 0;
+        for (const row of this.rows.values()) {
+            if (row.conflict && !row.removed) conflicts++;
+            else if (row.dirty) {
+                waiting++;
+                if (row.paused) paused++;
+            }
+        }
+        return { waiting, paused, conflicts };
+    }
+    configure(values) {
+        const next = { ...this.prefs, ...values };
+        const saved = this.save(next);
+        Object.assign(this.prefs, values);
+        return saved;
+    }
+    organization(key, value) {
+        const client = this.prefs.client + (key.startsWith('cover.') ? '.' + key : '');
+        const existing = this.all(2).find(
+            (r) => catalog(r) && parseJSON(r.f.user_data)[namespace].client?.v === client,
+        );
+        const row =
+            existing || make(2, 'Lots of Notes Organization · ' + client.slice(0, 8), { parent_id: '' });
+        const now = Math.max(Date.now(), (this.times[key] || 0) + 1);
+        const metadata = parseJSON(row.f.user_data);
+        const entries = metadata[namespace] || {
+            client: { v: client, t: now },
+            catalog: { v: 1, t: now },
+        };
+        entries[key] = value == null ? { d: 1, v: 0, t: now } : { v: String(value), t: now };
+        return edit(row, {}, { user_data: JSON.stringify({ ...metadata, [namespace]: entries }) });
+    }
+    ancestors(r) {
+        const path = [],
+            seen = new Set();
+        while (r && !seen.has(r.id)) {
+            path.push(r);
+            seen.add(r.id);
+            r = this.get(r.f.parent_id);
+        }
+        return path;
+    }
+    space(r) {
+        return this.org['place.' + this.ancestors(r).at(-1)?.id] || 'personal';
+    }
+    protected(r) {
+        return this.ancestors(r).some((i) => this.prefs.locked.includes(i.id));
+    }
+    trash(r) {
+        return this.ancestors(r).some((i) => +i.f.deleted_time > 0);
+    }
+    visible(r) {
+        return (
+            !!r &&
+            !r.removed &&
+            (!r.f.parent_id || !!this.get(r.f.parent_id)) &&
+            !this.ancestors(r).some((x) => +x.f.is_locked) &&
+            (this.unlocked || !this.protected(r)) &&
+            !catalog(r) &&
+            !templates(r)
+        );
+    }
+    writable(r) {
+        return this.visible(r) && !this.trash(r) && this.ancestors(r).every((i) => !readOnly(i));
+    }
+    async notebook(title, parent = '') {
+        if (!title.trim() || (parent && !this.writable(this.get(parent))))
+            throw Error('Choose a writable notebook.');
+        const r = make(2, title.trim(), { parent_id: parent, share_id: this.get(parent)?.f.share_id || '' });
+        if (r.f.share_id) r.writableShare = true;
+        await this.save(
+            r,
+            ...(!parent && this.prefs.space !== 'personal'
+                ? [this.organization('place.' + r.id, this.prefs.space)]
+                : []),
+        );
+        return r;
+    }
+    async note(parent, title = '', body = '', format = 2) {
+        if (!this.writable(this.get(parent)) && !templates(this.get(parent)))
+            throw Error('Choose a writable notebook.');
+        const r = make(
+            1,
+            title,
+            {
+                parent_id: parent,
+                markup_language: String(format),
+                share_id: this.get(parent)?.f.share_id || '',
+            },
+            body,
+        );
+        if (r.f.share_id) r.writableShare = true;
+        await this.save(r);
+        return r;
+    }
+    async change(id, title, body, format, checkpoint = false) {
+        const r = this.get(id);
+        if (!this.writable(r)) throw Error('This note cannot be edited.');
+        if (title === r.title && body === r.body && Number(r.f.markup_language || 1) === format) return;
+        const history = [...(r.history || [])];
+        if ((r.body || r.title) && (checkpoint || !history.length || Date.now() - history[0].time > 120000)) {
+            history.unshift({
+                time: Date.now(),
+                title: r.title,
+                body: r.body,
+                format: +r.f.markup_language || 1,
+            });
+        }
+        await this.save(
+            edit(r, { title, body, history: history.slice(0, 25) }, { markup_language: String(format) }),
+        );
+    }
+    tags(id) {
+        return this.all(6)
+            .filter((t) => t.f.note_id === id && !t.removed)
+            .map((t) => this.get(t.f.tag_id))
+            .filter(Boolean);
+    }
+    async tag(id, name) {
+        name = name.trim().toLowerCase().replace(/^#/, '');
+        if (!name || !this.writable(this.get(id)) || this.tags(id).some((t) => t.title === name)) return;
+        const tag = this.all(5).find((t) => t.title === name) || make(5, name);
+        await this.save(tag, make(6, '', { note_id: id, tag_id: tag.id }));
+    }
+    trashSelection() {
+        const items = [...this.rows.values()].filter(
+            (row) =>
+                [1, 2].includes(row.type) &&
+                !row.removed &&
+                this.space(row) === this.prefs.space &&
+                this.trash(row),
+        );
+        if (
+            items.some(
+                (r) =>
+                    !this.visible(r) ||
+                    this.protected(r) ||
+                    r.conflict ||
+                    this.ancestors(r).some((i) => readOnly(i) || i.f.share_id || +i.f.is_shared),
+            )
+        )
+            throw Error('Restore or resolve shared, protected and conflicting items before emptying Trash.');
+        return items;
+    }
+    async eraseTrash(confirmed) {
+        const selected = this.trashSelection();
+        if (confirmed.length !== selected.length || selected.some((r, i) => r !== confirmed[i]))
+            throw Error('Trash changed. Review it again.');
+        if (selected.some((r) => this.prefs['draft.' + r.id]))
+            throw Error('Restore notes with pending Markdown drafts before emptying Trash.');
+        const ids = new Set(selected.map((r) => r.id));
+        const joins = this.all(6).filter((j) => ids.has(j.f.note_id));
+        if (joins.some(readOnly)) throw Error('Read-only tags must be resolved first.');
+        await this.save(
+            ...[...selected, ...joins].map((r) =>
+                r.base ? { ...r, removed: true, dirty: true } : { id: r.id, remove: true },
+            ),
+        );
+    }
+    draft(row) {
+        const saved = this.prefs['draft.' + row?.id];
+        return saved && this.visible(row) && saved.share === (row.f.share_id || '') ? saved : null;
+    }
+    async commitDraft(row, draft, separate) {
+        const digest = await hash(row.body);
+        if (this.get(row.id) !== row || this.draft(row) !== draft || !this.writable(row))
+            throw Error('Draft changed. Review it again.');
+        const changes = { ['draft.' + row.id]: null };
+        let result;
+        if (separate) {
+            result = make(
+                1,
+                row.title + ' (draft)',
+                { markup_language: '1', parent_id: row.f.parent_id, share_id: row.f.share_id || '' },
+                draft.body,
+            );
+            if (result.f.share_id) result.writableShare = true;
+            if (this.protected(row)) changes.locked = [...this.prefs.locked, result.id];
+        } else {
+            if (draft.digest !== digest || draft.time !== row.f.updated_time || +row.f.markup_language === 2)
+                throw Error('The source changed. Open the draft again to keep both versions.');
+            const history = [
+                { time: Date.now(), title: row.title, body: row.body, format: 1 },
+                ...(row.history || []),
+            ].slice(0, 25);
+            result = edit(row, { body: draft.body, history });
+        }
+        await this.save(result, { ...this.prefs, ...changes });
+        Object.assign(this.prefs, changes);
+        return result;
+    }
+    async mergeNotes(rows, title, body, files = [], recovery = false) {
+        const [first, draft] = rows;
+        if (
+            rows.length < 2 ||
+            new Set(rows).size !== rows.length ||
+            (recovery && (rows.length !== 2 || draft.conflict !== first.id || draft.merge))
+        )
+            throw Error('Review the selection before merging.');
+        const merged = make(
+            1,
+            title || 'Merged note',
+            { parent_id: first.f.parent_id, markup_language: '2' },
+            body,
+        );
+        const snapshots = [...rows, merged, ...files];
+        const fingerprints = recovery ? await Promise.all(snapshots.map((row) => hash(encode(row)))) : [];
+        if (
+            rows.some(
+                (r) =>
+                    r.type !== 1 ||
+                    this.get(r.id) !== r ||
+                    this.space(r) !== this.space(first) ||
+                    this.draft(r) ||
+                    this.protected(r) ||
+                    this.trash(r) ||
+                    this.ancestors(r).some((i) => i.f.share_id || +i.f.is_shared) ||
+                    !(recovery && r === draft ? this.visible(r) : this.writable(r)),
+            ) ||
+            files.some(
+                (r) => this.get(r.id) !== r || r.type !== 4 || r.f.share_id || +r.f.is_shared || r.removed,
+            )
+        )
+            throw Error('Review the notes and linked files. Only accessible private notes can be merged.');
+        const tags = new Set(rows.flatMap((r) => this.tags(r.id).map((t) => t.id)));
+        const updates = [merged, ...[...tags].map((tag_id) => make(6, '', { tag_id, note_id: merged.id }))];
+        if (recovery)
+            updates.push({
+                ...draft,
+                merge: { id: merged.id, items: snapshots.map((r, i) => [r.id, fingerprints[i]]) },
+            });
+        await this.save(...updates);
+        return merged;
+    }
+    async finishMerges() {
+        for (const draft of this.all(1).filter((r) => r.conflict && r.merge)) {
+            const rows = draft.merge.items.map(([id]) => this.get(id));
+            const digests = await Promise.all(
+                rows.map((row) => (row && !row.removed ? hash(encode(row)) : null)),
+            );
+            if (rows.some((row, i) => this.get(draft.merge.items[i][0]) !== row)) continue;
+            if (digests.some((digest, i) => digest !== draft.merge.items[i][1])) {
+                await this.save({ ...draft, merge: null });
+                continue;
+            }
+            if (rows.slice(2).some((row) => row.dirty || !row.base) || this.protected(draft)) continue;
+            await this.save({
+                ...draft,
+                merge: null,
+                localTrash: true,
+                conflict: null,
+                dirty: false,
+                f: { ...draft.f, deleted_time: String(Date.now()) },
+            });
+        }
+    }
+    async recoverUpload(row, wire, draft) {
+        const baseline = await hash(wire),
+            original = decode(wire, row.id);
+        if (this.draft(row)) throw Error('Review the Markdown draft first.');
+        if (this.get(row.id) !== row || this.editing?.(row.id) || !row.dirty || row.base !== baseline)
+            throw Error('A version changed. Sync and compare both versions first.');
+        if (
+            [row, original].some(
+                (r) =>
+                    r.type !== 1 || r.f.share_id || +r.f.is_shared || !this.writable(r) || this.protected(r),
+            ) ||
+            original.f.parent_id !== row.f.parent_id
+        )
+            throw Error('Recovery requires a private note in its original writable notebook.');
+        const copy = { ...edit(row), id: uid(), base: null, baseDigest: null, history: [], dirty: !draft };
+        if (draft) copy.conflict = row.id;
+        else {
+            copy.title = recoveredTitle(row.title).replaceAll('\0', '');
+            copy.body = row.body.replaceAll('\0', '');
+            copy.f.created_time = copy.f.user_created_time = String(Date.now());
+        }
+        const links = draft
+            ? []
+            : this.tags(row.id).map((tag) => make(6, '', { note_id: copy.id, tag_id: tag.id }));
+        await this.save({ ...original, base: baseline, history: row.history }, copy, ...links);
+        return copy;
+    }
+    async repairOrganization(row, reply) {
+        const change = reply.status === 404 ? null : await prepareChange(row.id, checked(reply).body);
+        if (this.get(row.id) !== row || !row.dirty || !catalog(row) || this.protected(row))
+            throw Error('Settings changed or are locked. Open Sync and recovery again.');
+        const client = parseJSON(row.f.user_data)[namespace].client?.v;
+        if (
+            typeof client !== 'string' ||
+            (client !== this.prefs.client && !client.startsWith(this.prefs.client + '.cover.'))
+        )
+            throw Error('This record belongs to another device. No changes made.');
+        if (reply.status === 404) {
+            if (!row.base) return this.save({ ...row, paused: false });
+            if ([...this.rows.values()].some((r) => r.f.parent_id === row.id))
+                throw Error('This record contains other items. No changes made.');
+            // Re-key only this device's private settings after an explicit repair.
+            // Never send a DELETE or overwrite the missing server ID.
+            const replacement = make(2, row.title, { parent_id: '', user_data: row.f.user_data });
+            return this.save({ id: row.id, remove: true }, replacement);
+        }
+        const result = reconcileOrganization(row, change, this.prefs.client);
+        if (!result) throw Error('Could not verify the server settings record. Both copies were kept.');
+        return this.save({ ...result, paused: false });
+    }
+    conflictChoices(original, copy) {
+        if (
+            !copy?.conflict ||
+            copy.type !== 1 ||
+            copy.merge ||
+            this.get(copy.id) !== copy ||
+            this.get(copy.conflict) !== original ||
+            this.editing?.(copy.id) ||
+            this.editing?.(copy.conflict) ||
+            !this.visible(copy) ||
+            this.draft(copy) ||
+            original?.dirty ||
+            original?.conflict ||
+            (original && (!this.visible(original) || original.type !== 1))
+        )
+            return [];
+        const choices = ['server'];
+        const parent = this.get(copy.f.parent_id);
+        if (
+            !this.writable(parent) ||
+            this.protected(copy) ||
+            this.ancestors(copy).some(
+                (r) =>
+                    (r.f.share_id || +r.f.is_shared) &&
+                    (!original?.f.share_id ||
+                        original.f.share_id !== r.f.share_id ||
+                        !this.grants?.has(r.f.share_id)),
+            )
+        )
+            return choices;
+        if (!original) return +copy.f.deleted_time ? choices : [...choices, 'local'];
+        if (
+            !original.base ||
+            original.f.parent_id !== copy.f.parent_id ||
+            this.protected(original) ||
+            this.draft(original) ||
+            readOnly(original) ||
+            (copy.f.share_id || '') !== (original.f.share_id || '') ||
+            (original.f.share_id && !this.grants?.has(original.f.share_id))
+        )
+            return choices;
+        if (+original.f.deleted_time) return +copy.f.deleted_time ? choices : [...choices, 'local'];
+        if (+copy.f.deleted_time) return [...choices, 'delete'];
+        return [...choices, 'local', 'merge', 'delete'];
+    }
+    async resolveConflict(original, copy, choice, preview) {
+        if (!this.conflictChoices(original, copy).includes(choice))
+            throw Error('The versions changed or are unavailable. Review them again.');
+        // The losing local version remains recoverable, never a new upload.
+        const archive = {
+            ...copy,
+            base: null,
+            baseDigest: null,
+            localTrash: true,
+            conflict: null,
+            attempted: undefined,
+            ancestor: undefined,
+            trashOnly: false,
+            dirty: false,
+            f: { ...copy.f, deleted_time: String(Date.now()) },
+        };
+        if (choice === 'server') return this.save(archive);
+        if (choice === 'delete')
+            return this.save(edit(original, {}, { deleted_time: String(Date.now()) }), archive);
+        if (!original) {
+            // A confirmed server deletion. A conditional create cannot replace a
+            // note that reappears while the user is reviewing the conflict.
+            const restored = edit({ ...revision(copy), id: copy.conflict, history: copy.history });
+            return this.save(restored, archive);
+        }
+        const selected = choice === 'merge' ? preview : copy;
+        if (!selected || typeof selected.body !== 'string' || typeof selected.title !== 'string')
+            throw Error('Preview the merge first.');
+        const fields = { markup_language: selected.f.markup_language || '1' };
+        if (+original.f.deleted_time) fields.deleted_time = '0';
+        for (const key of ['is_todo', 'todo_due', 'todo_completed']) {
+            if (
+                copy.f[key] !== undefined &&
+                (choice === 'local' || (copy.ancestor && copy.ancestor.f[key] === original.f[key]))
+            )
+                fields[key] = copy.f[key];
+        }
+        if (
+            sameNoteText(original, selected) &&
+            Object.keys(fields).every((k) => sameField(k, fields[k], original.f[k]))
+        )
+            return this.save(archive);
+        const previous = {
+            time: Date.now(),
+            title: original.title,
+            body: original.body,
+            format: +original.f.markup_language || 1,
+        };
+        const result = edit(
+            original,
+            {
+                title: selected.title,
+                body: selected.body,
+                history: [previous, ...(original.history || [])].slice(0, 25),
+            },
+            fields,
+        );
+        await this.save(result, archive);
+    }
+
+    // Fetch and hash before entering this synchronous staging pass. Read the
+    // latest local rows, including edits made while the server was responding.
+    // Later events in this page must see earlier ones, even for the same ID.
+    async applyPage(changes, unreadable, cursor) {
+        const pending = new Map();
+        const deferredDeletes = new Set(this.prefs.deferredDeletes || []);
+        const view = Object.create(this);
+        view.prefs = { ...this.prefs, locked: [...this.prefs.locked] };
+        view.get = (id) =>
+            pending.has(id) ? (pending.get(id).remove ? undefined : pending.get(id)) : this.get(id);
+        view.stage = (...items) => {
+            for (const item of items) pending.set(item.id, item);
+        };
+        for (const change of changes) {
+            const { id, error, missing } = change;
+            if (missing) {
+                if (view.get(id)?.base)
+                    unreadable.set(id, 'The server copy was unavailable. Sync again before editing.');
+                continue;
+            }
+            if (error) {
+                unreadable.set(id, error);
+                continue;
+            }
+            try {
+                view.stageChange(change);
+                unreadable.delete(id);
+                deferredDeletes.delete(id);
+            } catch (e) {
+                if (!e.message.startsWith('Concurrent changes')) throw e;
+                if (!change.incoming) deferredDeletes.add(id);
+                else deferredDeletes.delete(id);
+                unreadable.set(id, e.message);
+            }
+        }
+        const settings = {};
+        if (view.prefs.locked.length !== this.prefs.locked.length) settings.locked = view.prefs.locked;
+        if (cursor !== undefined) {
+            if (cursor) settings.cursor = cursor;
+            settings.unreadable = [...unreadable.keys()];
+            settings.deferredDeletes = [...deferredDeletes].filter((id) => unreadable.has(id));
+        }
+        const batch = [...pending.values()];
+        if (Object.keys(settings).length) batch.push({ ...this.prefs, ...settings });
+        if (batch.length) {
+            await this.save(...batch);
+            Object.assign(this.prefs, settings);
+        }
+    }
+    stageChange({ id, incoming, baseline, digest }) {
+        const local = this.get(id);
+        if (incoming && local && incoming.type !== local.type)
+            throw Error('Concurrent changes to the item type. Local data was kept.');
+        if (incoming && ![1, 2, 4, 5, 6].includes(incoming.type)) return;
+        if (incoming?.f.share_id) incoming.writableShare = !!this.grants?.has(incoming.f.share_id);
+        if (!incoming && (!local || local.localTrash)) return;
+        if (incoming && sameBase(local, baseline, digest)) {
+            if (local.base !== baseline || !local.baseDigest)
+                this.stage({ ...local, base: baseline, baseDigest: digest });
+            return;
+        }
+        const organization = reconcileOrganization(local, { incoming, baseline, digest }, this.prefs.client);
+        if (organization) return this.stage(organization);
+        const trash = reconcileTrash(local, incoming, baseline, digest);
+        if (trash && !this.editing?.(id)) return this.stage(trash);
+        const rebased = reconcileNote(local, { incoming, baseline, digest }, this.editing?.(id));
+        if (rebased) return this.stage(rebased);
+        // A previous PUT may have succeeded even if the reply was lost.
+        const echo = incoming && local && !local.removed && matchesSent(decode(encode(local), id), incoming);
+        // A clock refresh does not disturb an open editor. Never replace
+        // different text while it may still have a live selection or draft.
+        const unchangedEditor =
+            local &&
+            incoming &&
+            !local.dirty &&
+            local.type === 1 &&
+            sameNoteText(local, incoming) &&
+            sameBoundary(local, incoming);
+        if (this.editing?.(id) && !echo && !unchangedEditor)
+            throw Error('Concurrent changes to the open note. Close the note to compare versions.');
+        if (
+            local &&
+            this.prefs['draft.' + id] &&
+            (!incoming || (incoming.f.share_id || '') !== (local.f.share_id || ''))
+        )
+            throw Error('Resolve the local Markdown draft before changing sharing or accepting deletion.');
+        if (local?.removed && incoming)
+            throw Error('Concurrent changes to a removed item. Review the server version.');
+        if (local?.dirty && !echo) {
+            if (!incoming && local.removed) return this.stage({ id, remove: true });
+            if (!incoming && !local.base) return;
+            if (catalog(local))
+                throw Error(
+                    'Concurrent changes to organization settings. The server record could not be safely merged. Your local settings are saved.',
+                );
+            if (local.type !== 1)
+                throw Error(
+                    'Concurrent changes to ' +
+                        (local.title || 'a library item') +
+                        '. Sync paused to preserve both versions.',
+                );
+            const conflict = {
+                ...local,
+                id: uid(),
+                dirty: false,
+                base: null,
+                baseDigest: null,
+                attempted: undefined,
+                conflict: id,
+                trashOnly: false,
+            };
+            if (this.protected(local)) {
+                this.prefs.locked.push(conflict.id);
+                if (incoming && !this.protected(incoming)) this.prefs.locked.push(id);
+            }
+            return this.stage(
+                conflict,
+                incoming
+                    ? { ...incoming, base: baseline, baseDigest: digest, history: local.history }
+                    : { id, remove: true },
+            );
+        }
+        if (!incoming) return this.stage({ id, remove: true });
+        if (local && this.protected(local) && !this.protected(incoming)) {
+            this.prefs.locked.push(id);
+        }
+        this.stage({ ...incoming, base: baseline, baseDigest: digest, history: local?.history });
+    }
+}
+// A matching deletion is already satisfied. For timestamp-only changes, carry
+// just the Trash operation onto the fresh server row, preserving its metadata.
+// Never infer intent from deleted_time alone: a pending body edit may coexist.
+function reconcileTrash(local, incoming, baseline, digest) {
+    if (
+        !local?.trashOnly ||
+        !local.dirty ||
+        !local.base ||
+        local.removed ||
+        local.type !== 1 ||
+        !(+local.f.deleted_time > 0) ||
+        local.f.share_id ||
+        +local.f.is_shared ||
+        readOnly(local)
+    )
+        return null;
+    if (!incoming)
+        return { ...local, base: null, baseDigest: null, dirty: false, trashOnly: false, localTrash: true };
+    if (
+        incoming.type !== 1 ||
+        incoming.id !== local.id ||
+        incoming.f.share_id ||
+        +incoming.f.is_shared ||
+        readOnly(incoming) ||
+        !sameNoteText(local, incoming)
+    )
+        return null;
+    const clocks = new Set(['updated_time', 'user_updated_time', 'sync_time', 'deleted_time']);
+    for (const key of new Set([...Object.keys(local.f), ...Object.keys(incoming.f)])) {
+        if (!clocks.has(key) && (local.f[key] ?? '') !== (incoming.f[key] ?? '')) return null;
+    }
+    const current = { ...incoming, base: baseline, baseDigest: digest, history: local.history };
+    if (+incoming.f.deleted_time > 0) return current;
+    if (+incoming.f.updated_time < +local.f.created_time || !Number.isFinite(+incoming.f.updated_time))
+        return null;
+    return { ...edit(current, {}, { deleted_time: local.f.deleted_time }), paused: local.paused };
+}
+// Conservative three-way merge. Never splice inside an HTML element. When
+// both sides edit the same block, show both versions before committing.
+function mergePreview(original, copy) {
+    const base = copy.ancestor;
+    const format = copy.f.markup_language || '1';
+    const title = base && copy.title === base.title ? original.title : copy.title;
+    const result = (body, overlap = false) => ({ title, body, overlap, f: { markup_language: format } });
+    if (format !== (original.f.markup_language || '1')) return null;
+    if (original.body === copy.body) return result(copy.body);
+    if (base && (base.f.markup_language || '1') === format) {
+        if (base.body === original.body) return result(copy.body);
+        if (base.body === copy.body) return result(original.body);
+        const tokens = (body) => {
+            if (format !== '2') return body.split('\n');
+            const blocks = body.match(/<p(?:\s[^>]*)?>(?:(?!<\/?p[\s>])[\s\S])*?<\/p>/gi) || [];
+            return blocks.join('') === body ? blocks : null;
+        };
+        const start = tokens(base.body),
+            left = tokens(copy.body),
+            right = tokens(original.body);
+        if (start && left && right) {
+            function change(lines) {
+                let from = 0,
+                    end = start.length,
+                    to = lines.length;
+                while (from < end && from < to && start[from] === lines[from]) from++;
+                while (end > from && to > from && start[end - 1] === lines[to - 1]) {
+                    end--;
+                    to--;
+                }
+                return { from, end, lines: lines.slice(from, to) };
+            }
+            const [a, b] = [change(left), change(right)].sort((x, y) => x.from - y.from);
+            if (a.from !== b.from && a.end <= b.from) {
+                return result(
+                    [
+                        ...start.slice(0, a.from),
+                        ...a.lines,
+                        ...start.slice(a.end, b.from),
+                        ...b.lines,
+                        ...start.slice(b.end),
+                    ].join(format === '2' ? '' : '\n'),
+                );
+            }
+        }
+    }
+    return result(
+        format === '2'
+            ? '<h2>Local</h2>' + copy.body + '<hr><h2>Server</h2>' + original.body
+            : '## Local\n\n' + copy.body + '\n\n---\n\n## Server\n\n' + original.body,
+        true,
+    );
+}
+function sameNoteText(a, b) {
+    return a.title === b.title && sameBody(a, b);
+}
+function sameBody(a, b) {
+    return (
+        a.body.replaceAll('\r\n', '\n') === b.body.replaceAll('\r\n', '\n') &&
+        (a.f.markup_language || '1') === (b.f.markup_language || '1')
+    );
+}
+const clocks = new Set(['updated_time', 'user_updated_time', 'sync_time']);
+function sameField(key, a, b) {
+    if (key === 'markup_language') return (a || '1') === (b || '1');
+    if (
+        [
+            'deleted_time',
+            'is_conflict',
+            'is_shared',
+            'is_read_only',
+            'is_locked',
+            'encryption_applied',
+        ].includes(key)
+    )
+        return (a || '0') === (b || '0');
+    return (a ?? '') === (b ?? '');
+}
+function sameBoundary(a, b) {
+    return [
+        'parent_id',
+        'share_id',
+        'is_shared',
+        'is_read_only',
+        'is_locked',
+        'deleted_time',
+        'is_conflict',
+        'encryption_applied',
+    ].every((k) => sameField(k, a.f[k], b.f[k]));
+}
+// Only rebase changes provably independent of text. Never guess a common
+// ancestor from a timestamp, a history entry or a matching title.
+function reconcileNote(local, { incoming, baseline, digest }, editing) {
+    // A notebook/tag rename also survives a clock-only revision. Never
+    // reconcile across a move, share transition or organization catalog.
+    if (
+        local?.dirty &&
+        [2, 5].includes(local.type) &&
+        local.ancestor &&
+        incoming &&
+        !local.removed &&
+        incoming.type === local.type &&
+        !catalog(local) &&
+        !catalog(incoming) &&
+        !readOnly(local) &&
+        !readOnly(incoming) &&
+        !local.f.share_id &&
+        !+local.f.is_shared &&
+        sameBoundary(local.ancestor, local) &&
+        sameBoundary(local, incoming)
+    ) {
+        const base = local.ancestor;
+        if (base.id !== local.id) return null;
+        for (const key of new Set([...Object.keys(base.f), ...Object.keys(local.f)])) {
+            if (!clocks.has(key) && !sameField(key, base.f[key], local.f[key])) return null;
+        }
+        const current = { ...incoming, base: baseline, baseDigest: digest };
+        if (local.title === incoming.title) return current;
+        if (base.title === incoming.title)
+            return { ...edit(current, { title: local.title }), paused: local.paused };
+    }
+    if (
+        !local?.dirty ||
+        local.type !== 1 ||
+        local.removed ||
+        local.conflict ||
+        !incoming ||
+        incoming.type !== 1 ||
+        readOnly(local) ||
+        readOnly(incoming) ||
+        !sameBoundary(local, incoming) ||
+        (+local.f.is_shared && !local.f.share_id) ||
+        +local.f.deleted_time
+    )
+        return null;
+    const attempted = local.attempted && matchesSent(local.attempted, incoming);
+    const base = attempted ? local.attempted : local.ancestor;
+    if (!base || base.id !== local.id || !sameBoundary(base, incoming)) return null;
+    // A renamed note and a changed paragraph are independent. Body and
+    // markup language stay together. Defer visible remote edits until close.
+    if (
+        editing &&
+        ((incoming.title !== base.title && incoming.title !== local.title) ||
+            (!sameBody(incoming, base) && !sameBody(incoming, local)))
+    )
+        return null;
+    const useTitle = local.title !== base.title && local.title !== incoming.title;
+    const useBody = !sameBody(local, base) && !sameBody(local, incoming);
+    if ((useTitle && incoming.title !== base.title) || (useBody && !sameBody(incoming, base))) return null;
+    const fields = {};
+    for (const key of new Set([...Object.keys(local.f), ...Object.keys(base.f)])) {
+        if (
+            clocks.has(key) ||
+            key === 'markup_language' ||
+            sameField(key, local.f[key], base.f[key]) ||
+            sameField(key, local.f[key], incoming.f[key])
+        )
+            continue;
+        if (!sameField(key, incoming.f[key], base.f[key]) || local.f[key] === undefined) return null;
+        fields[key] = local.f[key];
+    }
+    const current = { ...incoming, base: baseline, baseDigest: digest, history: local.history };
+    if (!useTitle && !useBody && !Object.keys(fields).length) return current;
+    if (useBody) fields.markup_language = local.f.markup_language || '1';
+    const next = edit(
+        current,
+        { title: useTitle ? local.title : incoming.title, body: useBody ? local.body : incoming.body },
+        fields,
+    );
+    return { ...next, paused: local.paused };
+}
+function sameBase(row, baseline, digest) {
+    return !!row?.base && (row.base === baseline || (!!digest && row.baseDigest === digest));
+}
+// Like iOS, compare all sent fields after decoding. The server may add fields.
+// Never adopt an unexpected permission, deletion or parent as an upload echo.
+function matchesSent(sent, remote) {
+    if (
+        sent.id !== remote.id ||
+        sent.type !== remote.type ||
+        sent.title !== remote.title ||
+        sent.body !== remote.body
+    )
+        return false;
+    for (const key of ['parent_id', 'share_id']) {
+        if ((sent.f[key] || '') !== (remote.f[key] || '')) return false;
+    }
+    for (const key of ['is_shared', 'is_read_only', 'is_locked', 'deleted_time', 'is_conflict']) {
+        if (+(sent.f[key] || 0) !== +(remote.f[key] || 0)) return false;
+    }
+    return Object.entries(sent.f).every(
+        ([key, value]) => (sent.type === 1 && clocks.has(key)) || sameField(key, value, remote.f[key]),
+    );
+}
+function deletion(id) {
+    return { id, incoming: null, baseline: null, digest: null };
+}
+async function prepareChange(id, wire) {
+    if (typeof wire !== 'string') throw Error('Malformed server item response');
+    const incoming = decode(wire, id);
+    if ([...dates].some((key) => incoming.f[key] === 'NaN')) throw Error('Malformed server item date');
+    const fields = Object.keys(incoming.f)
+        .sort()
+        .map((key) => [key, incoming.f[key]]);
+    const [baseline, digest] = await Promise.all([
+        hash(wire),
+        hash(JSON.stringify([id, incoming.type, incoming.title, incoming.body, fields])),
+    ]);
+    return { id, incoming, baseline, digest };
+}
+async function fetchPage(call, work, report) {
+    if (work.length) report?.(0, work.length);
+    const changes = [];
+    for (let i = 0; i < work.length; i += 6) {
+        // Drain the entire group before surfacing a failure so a retry cannot
+        // overlap unresolved requests from the previous attempt.
+        const group = await Promise.allSettled(
+            work.slice(i, i + 6).map(async ({ id, deleted }) => {
+                const result = await call('read', { id });
+                if (result.status === 404) return deleted ? deletion(id) : { id, missing: true };
+                checked(result);
+                try {
+                    return await prepareChange(id, result.body);
+                } catch (e) {
+                    if (!/^(Malformed server item|Wrong item returned)/.test(e.message)) throw e;
+                    return { id, error: e.message };
+                }
+            }),
+        );
+        for (const item of group) {
+            if (item.status === 'rejected') throw item.reason;
+            changes.push(item.value);
+        }
+        report?.(changes.length, work.length);
+    }
+    return changes;
+}
+function checked(result) {
+    if (!(result.status >= 200 && result.status < 300))
+        throw Error(
+            'Server returned HTTP ' +
+                result.status +
+                '. ' +
+                (result.reason ||
+                    ([401, 403].includes(result.status)
+                        ? 'Check your session and notebook permissions.'
+                        : 'Please retry.')),
+        );
+    return result;
+}
+// Weak ETags cannot guard If-Match. Compare again just before mutation
+// on servers that only provide a coarse timestamp or no validator.
+async function checkRevision(call, id, before) {
+    if (before.status === 404 || /^"[^"\r\n]+"$/.test(before.etag || '')) return;
+    const current = checked(await call('read', { id }));
+    if (current.body !== before.body) {
+        const [prior, next] = await Promise.all([
+            prepareChange(id, before.body),
+            prepareChange(id, current.body),
+        ]);
+        if (prior.digest !== next.digest) return next;
+    }
+    before.etag = undefined;
+    before.modified = current.modified;
+}
+async function synchronize(lib, call, progress, status) {
+    const info = JSON.parse(checked(await call('info')).body);
+    if (
+        info.version !== 3 ||
+        typeof info.e2ee?.value !== 'boolean' ||
+        (info.e2ee.value && !call.unlocked?.())
+    )
+        throw Error('Sync paused. Unlock your Joplin encryption keys.');
+    if (call.grants) {
+        lib.grants = await call.grants();
+        const updates = [...lib.rows.values()].filter(
+            (r) => r.f.share_id && !!r.writableShare !== lib.grants.has(r.f.share_id),
+        );
+        if (updates.length)
+            await lib.save(...updates.map((r) => ({ ...r, writableShare: lib.grants.has(r.f.share_id) })));
+    }
+    const seen = new Set([lib.prefs.cursor || '']),
+        unreadable = new Map();
+    const deletions = new Set(lib.prefs.deferredDeletes || []);
+    const retry = (lib.prefs.unreadable || []).map((id) => ({ id, deleted: deletions.has(id) }));
+    if (retry.length) {
+        const retryChanges = await fetchPage(call, retry, (done, total) => status?.('Retrying', done, total));
+        await lib.applyPage(retryChanges, unreadable, lib.prefs.cursor || '');
+        progress();
+    }
+    let batch = 0;
+    for (;;) {
+        const label = 'Batch ' + ++batch;
+        status?.('Loading batch ' + batch);
+        const page = JSON.parse(checked(await call('delta', { cursor: lib.prefs.cursor || '' })).body);
+        if (!Array.isArray(page.items)) throw Error('Invalid delta page.');
+        const next = String(page.cursor ?? '');
+        if (page.has_more && (!next || seen.has(next))) throw Error('The server cursor did not advance.');
+        seen.add(next);
+        const work = page.items
+            .filter((event) => /^[a-f0-9]{32}\.md$/i.test(event.item_name))
+            .map((event) => ({ id: event.item_name.slice(0, -3), deleted: +event.type === 3 }));
+        // Each read returns the current revision. Replaying older events for
+        // the same ID can otherwise replace a later delete with a missing read.
+        const unique = new Map(work.map((item) => [item.id, item]));
+        const changes = await fetchPage(call, [...unique.values()], (done, total) =>
+            status?.(label, done, total),
+        );
+        await lib.applyPage(changes, unreadable, next);
+        if (work.length) progress();
+        if (!page.has_more) break;
+    }
+    const issues = [...unreadable].map(([id, message]) => ({ id, message }));
+    if (lib.prefs.upload) {
+        const pending = [...lib.rows.values()].filter((r) => r.dirty && !r.conflict);
+        const priority = (r) =>
+            r.removed ? (r.type === 6 ? 10 : r.type === 1 ? 11 : 12) : [2, 4, 5, 1, 6].indexOf(r.type);
+        pending.sort(
+            (a, b) =>
+                priority(a) - priority(b) ||
+                (a.removed ? -1 : 1) * (lib.ancestors(a).length - lib.ancestors(b).length),
+        );
+        if (pending.length) status?.('Checking uploads');
+        for (let row of pending) {
+            if (lib.get(row.id) !== row || unreadable.has(row.id) || row.paused) continue;
+            const dependencies = [row.f.parent_id, row.f.note_id, row.f.tag_id].filter(Boolean);
+            if (row.type === 1)
+                for (const match of row.body.matchAll(/:\/([0-9a-f]{32})/gi)) {
+                    if (lib.get(match[1])?.type === 4) dependencies.push(match[1]);
+                }
+            if (!row.removed && dependencies.some((id) => lib.get(id)?.dirty && !lib.get(id)?.base)) {
+                issues.push({
+                    id: row.id,
+                    message: 'Waiting for a related notebook, note, tag or file to upload.',
+                });
+                continue;
+            }
+            if (lib.ancestors(row).some(readOnly) || (row.f.share_id && !lib.grants?.has(row.f.share_id))) {
+                issues.push({
+                    id: row.id,
+                    message: 'Notebook is read-only or share permissions could not be verified.',
+                });
+                continue;
+            }
+            const id = row.id;
+            try {
+                const before = await call('read', { id });
+                if (before.status !== 404) {
+                    checked(before);
+                    if (typeof before.body !== 'string') throw Error('Missing server response. Retry sync.');
+                } else if (row.base && !row.removed)
+                    throw Error(
+                        'Server copy unavailable. Your change is saved. Retry sync to check for a confirmed deletion.',
+                    );
+                let confirmed = before.status === 404 ? deletion(id) : await prepareChange(id, before.body);
+                if (confirmed.incoming?.f.share_id)
+                    confirmed.incoming.writableShare = !!lib.grants?.has(confirmed.incoming.f.share_id);
+                if (row.removed) {
+                    if (row.type === 2 && [...lib.rows.values()].some((child) => child.f.parent_id === id))
+                        throw Error('Waiting for all nested items to be removed.');
+                    if (before.status !== 404) {
+                        if (!sameBase(row, confirmed.baseline, confirmed.digest))
+                            throw Error('The server version changed. Review this item.');
+                        if (await checkRevision(call, id, before))
+                            throw Error('The server version changed before removal. Review this item.');
+                        if (lib.get(id) !== row) continue;
+                        checked(await call('delete', { id, etag: before.etag, modified: before.modified }));
+                        if ((await call('read', { id })).status !== 404)
+                            throw Error('The server did not confirm removal.');
+                    }
+                    if (lib.get(id) === row) await lib.save({ id, remove: true });
+                    continue;
+                }
+                if (lib.get(id) !== row) continue;
+                if (confirmed.incoming && confirmed.incoming.type !== row.type)
+                    throw Error('The server returned a different item type. Local changes were kept.');
+                if (!sameBase(row, confirmed.baseline, confirmed.digest)) {
+                    const merged =
+                        reconcileOrganization(row, confirmed, lib.prefs.client) ??
+                        reconcileNote(row, confirmed, lib.editing?.(id)) ??
+                        (!lib.editing?.(id) &&
+                            reconcileTrash(row, confirmed.incoming, confirmed.baseline, confirmed.digest));
+                    if (merged) {
+                        await lib.save(merged);
+                        if (!merged.dirty || lib.get(id) !== merged) continue;
+                        row = merged;
+                    }
+                }
+                const body = encode(
+                    info.e2ee.value && row.type === 4
+                        ? { ...row, f: { ...row.f, encryption_blob_encrypted: '1' } }
+                        : row,
+                );
+                const sent = decode(body, id);
+                if (!confirmed.incoming || !matchesSent(sent, confirmed.incoming)) {
+                    if (
+                        before.status === 404
+                            ? !!row.base
+                            : !sameBase(row, confirmed.baseline, confirmed.digest)
+                    ) {
+                        await lib.applyPage([confirmed], unreadable, lib.prefs.cursor || '');
+                        if (unreadable.has(id)) throw Error(unreadable.get(id));
+                        continue;
+                    }
+                    if (row.type === 4) {
+                        if (row.base) throw Error('Cannot replace a synced file.');
+                        if (!row.sent || row.sentEncrypted !== !!info.e2ee.value) {
+                            checked(await call('attach', { id, create: true, share: row.f.share_id || '' }));
+                            const latest = lib.get(id);
+                            if (
+                                !latest ||
+                                latest.removed ||
+                                latest.type !== 4 ||
+                                latest.base ||
+                                latest.f.share_id !== row.f.share_id ||
+                                latest.f.size !== row.f.size
+                            )
+                                continue;
+                            const sentFile = { ...latest, sent: true, sentEncrypted: !!info.e2ee.value };
+                            await lib.save(sentFile);
+                            if (latest !== row) continue;
+                            row = sentFile;
+                        }
+                    }
+                    const changed = await checkRevision(call, id, before);
+                    if (changed) {
+                        await lib.applyPage([changed], unreadable, lib.prefs.cursor || '');
+                        if (unreadable.has(id)) throw Error(unreadable.get(id));
+                        continue;
+                    }
+                    if (lib.get(id) !== row) continue;
+                    if (row.type === 1) {
+                        // Commit before PUT so an interrupted response (even after
+                        // process death) can be distinguished from another writer.
+                        row = { ...row, attempted: sent };
+                        lib.recordingAttempt = true;
+                        try {
+                            await lib.save(row);
+                        } finally {
+                            lib.recordingAttempt = false;
+                        }
+                        if (lib.get(id) !== row) continue;
+                    }
+                    const result = await call('write', {
+                        id,
+                        body,
+                        create: !row.base,
+                        etag: before.etag,
+                        modified: before.modified,
+                    });
+                    if ([409, 412].includes(result.status) && row.type === 1) {
+                        const newest = checked(await call('read', { id }));
+                        if (newest.body !== before.body) {
+                            await lib.applyPage(
+                                [await prepareChange(id, newest.body)],
+                                unreadable,
+                                lib.prefs.cursor || '',
+                            );
+                            if (unreadable.has(id)) throw Error(unreadable.get(id));
+                            continue;
+                        }
+                    }
+                    checked(result);
+                    const after = checked(await call('read', { id }));
+                    confirmed = await prepareChange(id, after.body);
+                    if (!confirmed.incoming || !matchesSent(sent, confirmed.incoming)) {
+                        // A JSON reserialization or a newer remote setting can change
+                        // the bytes. A missing local update must still fail verification.
+                        const organization = reconcileOrganization(row, confirmed, lib.prefs.client);
+                        if (organization && !organization.dirty) {
+                            const latest = lib.get(id);
+                            const result =
+                                latest === row
+                                    ? organization
+                                    : reconcileOrganization(latest, confirmed, lib.prefs.client);
+                            if (result) await lib.save(result);
+                            continue;
+                        }
+                        const trash =
+                            confirmed.incoming &&
+                            reconcileTrash(row, confirmed.incoming, confirmed.baseline, confirmed.digest);
+                        if (!trash || trash.dirty) throw Error('The server copy changed during upload.');
+                        if (lib.get(id) === row) {
+                            await lib.save(trash);
+                            continue;
+                        }
+                    }
+                }
+                const latest = lib.get(id);
+                // Keep newer typing queued and retain server-added metadata on the next write.
+                if (latest)
+                    await lib.save({
+                        ...latest,
+                        f: latest === row ? confirmed.incoming.f : { ...confirmed.incoming.f, ...latest.f },
+                        ancestor:
+                            latest !== row && [1, 2, 5].includes(row.type) && !catalog(row)
+                                ? revision(confirmed.incoming)
+                                : undefined,
+                        attempted: undefined,
+                        base: confirmed.baseline,
+                        baseDigest: confirmed.digest,
+                        dirty: latest !== row,
+                        trashOnly: latest !== row && !!latest.trashOnly,
+                    });
+            } catch (e) {
+                issues.push({ id, message: e.message, time: Date.now() });
+            }
+        }
+    }
+    status?.('Finishing sync');
+    await lib.finishMerges();
+    await lib.configure({ issues, unreadable: [...unreadable.keys()] });
+    if (issues.length) throw Error(issues.length + ' item(s) paused. ' + issues[0].message);
+    // Earlier builds also set lastSync on download-only passes. Only trust
+    // a new checkpoint after checking the live queue, including racing edits.
+    const { waiting, conflicts } = lib.syncQueue();
+    const now = Date.now();
+    await lib.configure({
+        lastDownloadCheck: now,
+        ...(lib.prefs.upload && !waiting && !conflicts ? { lastFullSync: now } : {}),
+        error: '',
+    });
+}
+if (typeof module !== 'undefined')
+    module.exports = { mergePreview, Library, make, edit, decode, encode, synchronize, hash };
