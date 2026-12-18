@@ -204,7 +204,7 @@ enum NoteFileExporter {
     fragment.innerHTML=markdown ? globalThis.marked.parse(input,{gfm:true,breaks:true,headerIds:false,mangle:false}) : input;
     const output=document.querySelector('main'), refs={};
     document.title=heading; document.getElementById('heading').textContent=heading;
-    const allowed=new Set('p div span section br hr h1 h2 h3 h4 h5 h6 a img ul ol li blockquote strong b i em u s del sub sup mark pre code table thead tbody tfoot tr th td details summary input'.split(' '));
+    const allowed=new Set('p div span section br hr h1 h2 h3 h4 h5 h6 a img ul ol li blockquote strong b i em u s del sub sup mark pre code table colgroup col thead tbody tfoot tr th td details summary input'.split(' '));
     const blocked=new Set('script style template iframe object embed form video audio svg math link meta noscript'.split(' '));
     const copy=(node,parent)=>{
       if(node.nodeType===3){parent.append(document.createTextNode(node.textContent));return}
@@ -242,6 +242,7 @@ enum NoteFileExporter {
       for(const key of ['font-weight','font-style','font-size','text-decoration','color','background-color','text-align']){
         const value=node.style?.getPropertyValue(key);if(value&&!/url\s*\(|var\s*\(/i.test(value))el.style.setProperty(key,value)
       }
+      if(tag==='col' && /^\d{1,4}$/.test(node.width) && +node.width>=54 && +node.width<=2048)el.width=node.width;
       if(tag==='td'||tag==='th')for(const key of ['rowspan','colspan']){const v=Number(node.getAttribute(key));if((v>=1&&v<=999)||(key==='rowspan'&&node.getAttribute(key)==='0'))el.setAttribute(key,String(v))}
       parent.append(el);for(const child of node.childNodes)copy(child,el);
     };

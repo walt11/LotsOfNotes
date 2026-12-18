@@ -366,6 +366,10 @@
           out.className = 'checked';
         if (name === 'ol' && /^-?\d{1,6}$/.test(node.getAttribute('start') || ''))
           out.setAttribute('start', node.getAttribute('start'));
+        if (name === 'col' && /^\d{1,4}$/.test(node.getAttribute('width') || '')) {
+          const width = Number(node.getAttribute('width'));
+          if (width >= 54 && width <= 2048) out.setAttribute('width', String(width));
+        }
         if (['td', 'th'].includes(name))
           for (const key of ['rowspan', 'colspan']) {
             const n = Number(node.getAttribute(key));
@@ -381,6 +385,7 @@
       }
       for (const child of node.childNodes)
         out.append(clean(child));
+      if (forDisplay && name === 'table') window.LotsTableEditor?.applyWidths(out);
       if (forDisplay && name === 'li') {
         let box = checklistBox(out);
         if (!box) {
@@ -733,7 +738,8 @@
       titleObserver.observe(heading);
     }
     const tableEditor = window.LotsTableEditor?.mount(root, visual, {
-      canEdit: () => editable && !guarded,
+      canEdit: () => editable && !guarded && !isComposing,
+      beforeChange: markBody,
       insertHTML: insertRichHTML,
       toolbarButton: tools.querySelector('[data-writer-action="table"]'),
       changed: () => { remember(); updateBody(); reflect(); }

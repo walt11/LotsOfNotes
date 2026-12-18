@@ -226,11 +226,11 @@ private enum MergeHTML {
     "p", "div", "span", "br", "hr", "h1", "h2", "h3", "h4", "h5", "h6", "strong", "b", "em", "i",
     "u", "s",
     "del", "sub", "sup", "mark", "ins", "code", "pre", "blockquote", "ol", "ul", "li", "table",
-    "thead", "tbody", "tfoot", "tr", "td", "th",
+    "colgroup", "col", "thead", "tbody", "tfoot", "tr", "td", "th",
     "a", "img", "input", "details", "summary", "font", "figure", "figcaption", "small", "label",
     "kbd", "abbr",
   ])
-  static let void = Set(["hr", "br", "img", "input"])
+  static let void = Set(["hr", "br", "img", "input", "col"])
   static func escape(_ value: String) -> String {
     value.replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "<", with: "&lt;")
       .replacingOccurrences(of: ">", with: "&gt;").replacingOccurrences(of: "\"", with: "&quot;")
@@ -281,7 +281,9 @@ private enum MergeHTML {
         let src = attributes(current)
         if tag == "span", src["data-lon-image"] != nil { tag = "img" }
         var keep: [String: String] = [:]
-        if tag == "img" {
+        if tag == "col", let raw = src["width"], let width = Int(raw), (54...2048).contains(width) {
+          keep["width"] = String(width)
+        } else if tag == "img" {
           let address = src["data-lon-image"] ?? src["src"] ?? ""
           let id =
             src["data-resource-id"] ?? (address.hasPrefix(":/") ? String(address.dropFirst(2)) : "")

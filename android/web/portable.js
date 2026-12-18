@@ -63,6 +63,7 @@ async function pack(rows) {
         if (+r.f.is_todo) n.task = { due: +r.f.todo_due || 0, completed: +r.f.todo_completed || 0 };
         pkg.notes.push(n);
     }
+    LotsPortableFormat.organize(pkg, key => lib.org[key]);
     const paths = LotsPortableFormat.paths(pkg);
     for (const n of pkg.notes) {
         const rendered = LotsPortableFormat.render(
@@ -204,15 +205,25 @@ async function restorePackage(id, manifestHash) {
     }
     const stamp = Date.now(),
         entries = { catalog: { v: 1, t: stamp }, client: { v: uid(), t: stamp } };
+    const put = (key, v) => { entries[key] = { v, t: stamp }; };
+    for (const r of [...pkg.books, ...pkg.notes]) if (r.shortcut) put('star.' + map[r.id], '1');
+    for (const n of pkg.notes) if (n.pinned) put('pin.' + map[n.id], '1');
+    for (const b of pkg.books) {
+        if (b.cover) put('cover.' + map[b.id], b.cover);
+        if (b.sort) put('sort.book:' + map[b.id], b.sort);
+        if (b.order?.length) put('order.' + map[b.id], b.order.map(id => map[id]).join(','));
+    }
     for (const key of memberships) entries[key] = { v: '', t: stamp };
     if (prefs.space !== 'personal') entries['place.' + root.id] = { v: prefs.space, t: stamp };
-    if (memberships.length || prefs.space !== 'personal')
+    if (Object.keys(entries).length > 2)
         rows.push(
             make(2, 'Lots of Notes Organization · Import', {
                 user_data: JSON.stringify({ [namespace]: entries }),
             }),
         );
-    await lib.save(...rows, ...tags.values());
+    for (const tag of tags.values()) if (!lib.get(tag.id)) rows.push(tag);
+    if (locked) throw Error('Unlock before restoring a backup.');
+    await lib.saveBatch(rows);
     return root;
 }
 async function importZip() {
@@ -224,16 +235,43 @@ async function importPortable(folder) {
     const result = await native('unpack', { id }),
         pkg = folder ? result.pkg : result;
     LotsPortableFormat.validate(pkg);
-    confirmAction(
+    const manifestHash = folder ? result.manifestHash : undefined;
+    const warnings = [
+        pkg.missingFiles && pkg.missingFiles + ' unavailable files or link targets.',
+        pkg.attachmentsIncluded === false && 'Attachments were excluded.',
+        pkg.external.length && pkg.external.length + ' external link destinations will be disconnected.',
+    ].filter(Boolean).join(' ');
+    let checking = false;
+    modal(
         folder ? 'Import portable folder?' : 'Import portable ZIP?',
+        text(
         exportCount(pkg.notes.length, 'note') +
             ' and ' +
             exportCount(pkg.files.length, 'attachment') +
-            ' will be restored as new private copies.',
-        'Import into a new notebook',
-        async () => {
-            const r = await restorePackage(id, folder ? result.manifestHash : undefined);
-            await go(r.id);
-        },
+            ' will be restored as new private copies. ' + warnings),
+        card(
+            button('Verify backup', async (event) => {
+                if (checking) return;
+                checking = true;
+                const control = event.target;
+                control.disabled = true;
+                control.textContent = 'Checking files…';
+                try {
+                    await native('unpack', { id, verify: true, manifestHash });
+                    control.textContent = 'Verified · Nothing imported';
+                } finally {
+                    checking = false;
+                    control.disabled = false;
+                    if (control.textContent === 'Checking files…') control.textContent = 'Verify backup';
+                }
+            }),
+            button('Import into a new notebook', async () => {
+                if (checking) return toast('Wait for verification to finish.');
+                checking = true;
+                close();
+                await go((await restorePackage(id, manifestHash)).id);
+            }),
+            button('Cancel', close),
+        ),
     );
 }

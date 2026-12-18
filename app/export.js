@@ -350,30 +350,42 @@
       const stat = await core.fs.stat(folder);
       return {folder,inode:stat.ino,device:stat.dev};
     },
-    async backup(id,config) {
+    async backup(id,config,report) {
       if (busy) throw Error('Another export is running.');
       busy = true;
       try {
         const scope = id === 'library' ? {library:true} : {notebookId:id};
-        const result = await window.LotsPortable.portable(core,scope,markdown,config);
+        let status={};
+        const result = await window.LotsPortable.portable(core,scope,markdown,{...config,report:value=>{status=value}});
+        if(status.missing){
+          report?.(status);
+          return result;
+        }
         const name = scope.library ? result.name : result;
         // Rotate only this schedule's own previous snapshots. Never delete a folder.
         const {fs,path}=core;
         const overflow=[name,...(config.history||[])].slice(config.keep||10);
-        if (overflow.length) {
-          const archive=path.join(config.folder,'Archived snapshots');
-          await fs.mkdir(archive,{recursive:true,mode:0o700});
-          if (await fs.realpath(archive)!==archive) throw Error('Choose an unlinked backup folder.');
-          for (const previous of overflow) {
-            if (!/^Snapshot [0-9TZ.-]+ [a-f0-9]{8}$/.test(previous)) continue;
-            const source=path.join(config.folder,previous);
-            const stat=await fs.lstat(source).catch(e=>{ if(e.code!=='ENOENT') throw e; });
-            if (!stat?.isDirectory()) continue;
-            const destination=path.join(archive,previous);
-            if (await fs.lstat(destination).catch(e=>{ if(e.code!=='ENOENT') throw e; })) continue;
-            await fs.rename(source,destination);
+        try {
+          if (overflow.length) {
+            const archive=path.join(config.folder,'Archived snapshots');
+            await fs.mkdir(archive,{recursive:true,mode:0o700});
+            if (await fs.realpath(archive)!==archive) throw Error('Choose an unlinked backup folder.');
+            for (const previous of overflow) {
+              if (!/^Snapshot [0-9TZ.-]+ [a-f0-9]{8}$/.test(previous)) continue;
+              const source=path.join(config.folder,previous);
+              const stat=await fs.lstat(source).catch(e=>{ if(e.code!=='ENOENT') throw e; });
+              if (!stat?.isDirectory()) continue;
+              const destination=path.join(archive,previous);
+              if (await fs.lstat(destination).catch(e=>{ if(e.code!=='ENOENT') throw e; })) throw Error('Archive name already exists.');
+              await fs.rename(source,destination);
+            }
           }
+        } catch {
+          // Publication succeeded. Preserve the outstanding history for a
+          // later rotation instead of producing another snapshot on retry.
+          status.archivePending=true;
         }
+        report?.(status);
         return result;
       } finally { busy=false; }
     },

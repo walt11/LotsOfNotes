@@ -12,7 +12,34 @@ import org.json.*;
 // under new random IDs; only the manifest and note source enter the WebView.
 final class Portable {
 
+    // The picker can receive a 512 MiB ZIP. Compressed libraries may contain
+    // several larger files in aggregate. Bound both sides of the round trip.
+    static final long ZIP_LIMIT = 512L << 20, FILE_LIMIT = 512L << 20, TOTAL_LIMIT = 2L << 30;
+    static final int TEXT_LIMIT = 16 << 20, SOURCE_CHARS = 24000000;
     private final MainActivity app;
+
+    private static Server.Problem tooLarge() {
+        return new Server.Problem("Backup exceeds Android restore limits. Choose fewer notebooks or files.");
+    }
+
+    private static void checkText(String text) throws Exception {
+        if (text.getBytes(StandardCharsets.UTF_8).length > TEXT_LIMIT) throw tooLarge();
+    }
+
+    private static final class Counter extends OutputStream {
+        long count;
+        final OutputStream target;
+        Counter(OutputStream target) { this.target = target; }
+        public void write(int value) throws IOException {
+            if (target != null) target.write(value);
+            count++;
+        }
+        public void write(byte[] bytes, int offset, int length) throws IOException {
+            if (target != null) target.write(bytes, offset, length);
+            count += length;
+        }
+        public void close() throws IOException { if (target != null) target.close(); }
+    }
 
     Portable(MainActivity app) {
         this.app = app;
@@ -37,6 +64,9 @@ final class Portable {
     String pack(JSONObject data) throws Exception {
         JSONObject pkg = data.getJSONObject("pkg");
         JSONArray notes = pkg.getJSONArray("notes"), files = pkg.getJSONArray("files");
+        boolean portable = !data.optBoolean("markdownOnly");
+        long remaining = TOTAL_LIMIT, chars = 0;
+        if (portable && 1L + 2L * notes.length() + files.length() > 65535) throw tooLarge();
         String key = MainActivity.randomId();
         File target = app.temporary(key);
         try (
@@ -45,11 +75,23 @@ final class Portable {
             for (int i = 0; i < files.length(); i++) {
                 JSONObject f = files.getJSONObject(i);
                 zip.putNextEntry(new ZipEntry(f.getString("path")));
-                f.put("hash", digest(new FileInputStream(app.file(f.getString("id"))), zip, 512L << 20));
+                File input = app.file(f.getString("id"));
+                long limit = Math.min(FILE_LIMIT, remaining);
+                if (input.length() > limit) throw tooLarge();
+                Counter written = new Counter(zip);
+                f.put("hash", digest(new FileInputStream(input), written, limit));
+                remaining -= written.count;
                 zip.closeEntry();
             }
             for (int i = 0; i < notes.length(); i++) {
                 JSONObject n = notes.getJSONObject(i);
+                if (portable) {
+                    String source = n.getString("source");
+                    chars += source.length();
+                    if (chars > SOURCE_CHARS) throw tooLarge();
+                    checkText(source);
+                    checkText(n.getString("markdown"));
+                }
                 write(zip, n.getString("path"), (String) n.remove("markdown"));
                 if (!data.optBoolean("markdownOnly")) write(
                     zip,
@@ -57,7 +99,14 @@ final class Portable {
                     (String) n.remove("source")
                 );
             }
-            if (!data.optBoolean("markdownOnly")) write(zip, "LotsOfNotes.json", pkg.toString());
+            if (portable) {
+                String manifest = pkg.toString();
+                checkText(manifest);
+                write(zip, "LotsOfNotes.json", manifest);
+                zip.finish();
+                zip.flush();
+                if (target.length() > ZIP_LIMIT) throw tooLarge();
+            }
         } catch (Exception e) {
             target.delete();
             throw e;
@@ -168,7 +217,8 @@ final class Portable {
         try (Archive zip = new Archive(app, data.getString("id"))) {
             String manifest = read(zip, "LotsOfNotes.json", 16L << 20, data.optString("manifestHash", null));
             JSONObject pkg = new JSONObject(manifest);
-            if (zip.tree != null && !data.optBoolean("restore")) {
+            boolean verify = data.optBoolean("verify");
+            if (zip.tree != null && !data.optBoolean("restore") && !verify) {
                 String hash = digest(
                     new ByteArrayInputStream(manifest.getBytes(StandardCharsets.UTF_8)),
                     new ByteArrayOutputStream(),
@@ -177,7 +227,7 @@ final class Portable {
                 return new JSONObject().put("manifestHash", hash).put("pkg", pkg);
             }
             if (zip.tree != null && !data.has("manifestHash")) throw new IOException();
-            if (!data.optBoolean("restore")) return pkg;
+            if (!data.optBoolean("restore") && !verify) return pkg;
             JSONArray notes = pkg.getJSONArray("notes"), files = pkg.getJSONArray("files");
             long total = 0;
             for (int i = 0; i < notes.length(); i++) {
@@ -189,25 +239,28 @@ final class Portable {
                     n.getString("sourceHash")
                 );
                 total += source.length();
-                if (total > 24000000) throw new Server.Problem(
+                if (total > SOURCE_CHARS) throw new Server.Problem(
                     "Restore a smaller collection on this device."
                 );
-                n.put("source", source);
+                if (!verify) n.put("source", source);
                 read(zip, n.getString("path"), 16L << 20, n.getString("hash"));
             }
-            long remaining = 512L << 20;
+            long remaining = TOTAL_LIMIT;
             for (int i = 0; i < files.length(); i++) {
                 JSONObject f = files.getJSONObject(i);
                 String key = MainActivity.randomId();
                 File target = app.file(key);
-                staged.add(target);
-                try (OutputStream out = new FileOutputStream(target)) {
-                    if (
-                        !digest(zip.open(f.getString("path")), out, remaining).equals(f.getString("hash"))
-                    ) throw new Server.Problem("An attachment did not match the original export.");
+                if (!verify) {
+                    if (!target.createNewFile()) throw new IOException();
+                    staged.add(target);
                 }
-                remaining -= target.length();
-                f.put("key", key).put("size", target.length());
+                try (Counter out = new Counter(verify ? null : new FileOutputStream(target))) {
+                    String actual = digest(zip.open(f.getString("path")), out, Math.min(FILE_LIMIT, remaining));
+                    if (!actual.equals(f.getString("hash")))
+                        throw new Server.Problem("An attachment did not match the original export.");
+                    remaining -= out.count;
+                    if (!verify) f.put("key", key).put("size", out.count);
+                }
             }
             return pkg;
         } catch (Exception e) {

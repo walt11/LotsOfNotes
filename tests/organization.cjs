@@ -122,7 +122,12 @@ async function verifyReturnedOrganization(api) {
   assert.equal(index.entries.get('cover.'+fixture.child).v,'folder-ice');
   assert.equal(index.entries.get('sort.book:'+fixture.child).d,1);
   assert.equal(index.entries.get('order.'+fixture.child).v,[fixture.next,fixture.noteId].join(','));
-  assert.equal(snapshot.notebooks.filter(b => b.organization?.catalog).length, 5);
+  // Other portable-restore fixtures have their own per-notebook cover catalogs.
+  const catalogs = snapshot.notebooks.filter(b => b.organization?.catalog);
+  const covers = catalogs.filter(b => b.organization.client.v.includes('.cover.'));
+  assert.equal(catalogs.length - covers.length, 2);
+  assert.equal(covers.filter(b=>b.organization['cover.'+fixture.child]).length,2);
+  assert.equal(covers.filter(b=>b.organization['cover.'+fixture.secondary]).length,1);
   console.log('PASS: Two-profile cover, thumbnail, manual rank and sort reset round trip.');
   for (const catalog of snapshot.notebooks.filter(b => b.organization?.catalog)) {
     assert.ok(

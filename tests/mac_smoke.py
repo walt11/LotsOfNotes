@@ -510,6 +510,18 @@ def exercise_backup_schedule(exe, profile):
         assert {'First note','Added later'} <= {r['title'] for r in manifest['notes']}
         driver.click('#lots-app [data-action="settings"]')
         driver.click('[data-page="backups"]')
+        # Exercise verification through Settings without restoring a copy.
+        driver.js("""(()=>{
+            const portable=window.LotsPortable;
+            window.LotsPortable={...portable,choosePortable:core=>portable.choosePortable({
+                ...core,bridge:{showOpenDialog:async()=>["""+json.dumps(str(copies[-1]))+"""]}
+            })};
+        })()""")
+        count=driver.js("notesAPI.snapshot().then(s=>s.notes.length)")
+        driver.click('[data-open="verify-backup"]')
+        driver.wait("document.querySelector('.ln-dialog')?.innerText.includes('Checksums match')","Backup verification failed",20)
+        assert driver.js("notesAPI.snapshot().then(s=>s.notes.length)")==count
+        driver.click('.ln-dialog button[type=submit]')
         driver.click('[data-open="backup-now"]')
         driver.wait(prefs+".backups.library.history.length===3","Manual backup failed",20)
         moved=dest.rename(dest.with_name('moved destination'))
@@ -552,6 +564,7 @@ def main():
             code = (ROOT / "tests/code-block-browser.js").read_text()
             print(driver.js(code + "\nrunCodeBlockBrowserRegression(false)", timeout=60))
             for module, check in [("link-editing", "runLinkEditingRegression"),
+                                  ("table-edit", "runTableEditBrowserRegression"),
                                   ("attachment-tail", "runAttachmentTailBrowserRegression"),
                                   ("select-spacing", "runSelectSpacingBrowserRegression"),
                                   ("attachments", "runAttachmentsBrowserRegression")]:

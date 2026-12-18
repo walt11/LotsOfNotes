@@ -61,7 +61,9 @@ async function runTableEditBrowserRegression(useDatabase = true) {
     trigger.click();
     await tick();
     assert(menu() && !menu().hidden, 'Table options menu did not open for ' +
-      (cell?.textContent.slice(0,12) || 'empty cell') + ' in row ' + cell?.parentElement?.rowIndex);
+      (cell?.textContent.slice(0,12) || 'empty cell') + ' in row ' + cell?.parentElement?.rowIndex +
+      ' viewport ' + [visualViewport.offsetTop, visualViewport.height,trigger.getBoundingClientRect().top,
+        host.getBoundingClientRect().top,cell?.getBoundingClientRect().top]);
     assert(document.activeElement===body, 'Opening table options stole the editor focus');
   }
   async function edit(cell,action,mayGuard = false) {
@@ -153,6 +155,51 @@ async function runTableEditBrowserRegression(useDatabase = true) {
         writes.at(-1)?.includes('Fresh cell'), 'The freshly inserted table did not accept or save direct typing');
     } finally { if (expandToolbar) toggle.click(); }
 
+    const grip = () => host.querySelector('[data-lon-column-grip]');
+    const pointer = (type,x) => grip().dispatchEvent(new PointerEvent(type,{
+      clientX:x, pointerId:7, pointerType:'touch', isPrimary:true, bubbles:true, cancelable:true
+    }));
+    async function resize(cell,dx,cancel=false) {
+      locate(cell); await tick();
+      assert(!grip().hidden,'Missing column grip');
+      const x = Math.round(cell.getBoundingClientRect().right);
+      pointer('pointerdown',x);
+      pointer('pointermove',x+dx);
+      pointer(cancel?'pointercancel':'pointerup',x+dx);
+      await tick();
+    }
+    open(source);
+    const width = (i) => table().rows[0].cells[i].getBoundingClientRect().width;
+    const first = width(0), second = width(1);
+    await resize(table().rows[0].cells[0],60,true);
+    assert(!writes.length && !table().querySelector('col'), 'Cancel committed column widths');
+    await resize(table().rows[0].cells[0],60);
+    const sized = editor.snapshot().body;
+    assert(writes.length===1 && sized.includes('<col width=') && !sized.includes('grip'),'Column drag did not save one edit: '+sized);
+    assert(Math.abs(width(0)-first-60)<2 && Math.abs(width(1)-second)<2,'Resize changed wrong widths: '+[first,second,width(0),width(1)]);
+    assert(editor.undo() && editor.snapshot().body===source && editor.redo() && editor.snapshot().body===sized,'Width undo or redo failed');
+    open(sized);
+    assert(Math.abs(width(0)-first-60)<2 && !writes.length, 'Column width lost on reopen');
+    await edit(table().rows[0].cells[0],'column-right');
+    assert(table().querySelectorAll('col').length===3 && table().querySelectorAll('col')[1].width==='100','Column insertion lost widths');
+    await edit(table().rows[0].cells[1],'delete-column');
+    assert(table().querySelectorAll('col').length===2 && Math.abs(width(0)-first-60)<2,'Delete shifted column widths');
+    await edit(table().rows[0].cells[0],'reset-widths');
+    assert(!table().querySelector('colgroup') && Math.abs(width(0)-first)<2,'Could not reset widths '+[first,width(0),table().outerHTML]);
+    open('<table><tbody><tr><td>Long text containing a verylongwordwithoutanyspacesinthetext</td><td>B</td></tr></tbody></table>');
+    await resize(table().rows[0].cells[0],-2000);
+    assert(Math.abs(width(0)-54)<2,'Long content did not wrap at minimum width: '+width(0));
+    await resize(table().rows[0].cells[1],1600);
+    assert(width(1)>1600 && table().scrollWidth>table().clientWidth,'Wide table does not scroll: '+[width(1),table().scrollWidth,table().clientWidth]);
+    open(merged);
+    await resize(table().rows[0].cells[1],70);
+    assert(table().querySelectorAll('col').length===3 && Number(table().querySelectorAll('col')[2].width)>=124,'Merged cell resized wrong column');
+    open(source);
+    locate(table().rows[0].cells[0]); await tick();
+    pointer('pointerdown',40);
+    open(sized,true);
+    pointer('pointerup',140);
+    assert(!writes.length && grip().hidden && editor.snapshot().body===sized,'A stale drag modified another note');
     open(source);
     assert(editor.snapshot().body === source && !writes.length, 'Opening a table rewrote its original body');
     locate(table().rows[1].cells[0]);
@@ -279,7 +326,7 @@ async function runTableEditBrowserRegression(useDatabase = true) {
     locate(table().rows[2].cells[1]); tab(); await tick();
     assert(editor.snapshot().body === source && !writes.length && (!tools() || tools().hidden),
       'Read-only note allowed a table mutation on open');
-    return 'Edited table cells, inserted and removed rows and columns, navigated with Tab, preserved merged cells, undid and redid structure, reopened a saved note, and enforced read-only mode.';
+    return 'Resized columns, edited table cells, inserted and removed rows and columns, navigated with Tab, preserved merged cells, undid and redid structure, reopened a saved note, and enforced read-only mode.';
   } finally {
     editor.clear(); host.remove();
   }

@@ -19,3 +19,22 @@ assert.equal(books.at(-1).parent,id(23));
 const link = format.render('[Next](:/' + id(41) + ')', paths[id(40)], paths);
 assert.ok(link.body.includes(encodeURIComponent(paths[id(41)].split('/').at(-1))));
 console.log('PASS: deep portable paths, overlapping ID prefixes and relative links');
+
+const selected = books.at(-1);
+const preferences = {
+  ['order.'+selected.id]: [id(41),id(99),id(41),id(40)].join(','),
+  ['pin.'+id(41)]: '1',
+  ['star.'+selected.id]: '1',
+  ['sort.book:'+selected.id]: 'title:desc',
+  ['cover.'+selected.id]: 'folder-ice'
+};
+format.organize(pkg,key=>preferences[key]);
+assert.deepEqual(selected.order,[id(41),id(40)]);
+assert.ok(notes[1].pinned && selected.shortcut && format.validate(pkg));
+assert.ok(!JSON.stringify(pkg).includes(id(99)));
+for(const invalid of [{order:[id(99)]},{order:[id(41),id(41)]},{sort:'bogus'},{cover:'https://example.invalid'}]){
+  const tampered=structuredClone(pkg);
+  Object.assign(tampered.books.at(-1),invalid);
+  assert.throws(()=>format.validate(tampered),/invalid/);
+}
+console.log('PASS: scoped backup organization, excluded IDs, invalid covers and duplicate order entries');

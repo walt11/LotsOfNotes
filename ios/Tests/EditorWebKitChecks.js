@@ -25,7 +25,7 @@ function run() {
     const files = ['ios/LotsOfNotes/Editor/Vendor/marked.min.js','ios/LotsOfNotes/Editor/Vendor/katex.min.js',
         'app/markdown.js','tests/section-markdown-browser.js','app/popovers.js','app/inspector.js','app/formula.js','app/xps.js','app/attachments.js','app/table-editor.js',
         'app/vendor/highlight.min.js','app/code-syntax.js','app/editor.js',
-        'ios/LotsOfNotes/Editor/PhoneWriter.js','tests/attachment-tail-browser.js','tests/code-block-browser.js','tests/text-color-browser.js','tests/editor-protection-browser.js',
+        'ios/LotsOfNotes/Editor/PhoneWriter.js','tests/table-edit-browser.js','tests/attachment-tail-browser.js','tests/code-block-browser.js','tests/text-color-browser.js','tests/editor-protection-browser.js',
         'tests/link-editing-browser.js','tests/editor-undo-browser.js','tests/visual-writer-browser.js'];
     for (const file of files) {
         const source = $.NSString.stringWithContentsOfFileEncodingError(file,$.NSUTF8StringEncoding,null);
@@ -298,6 +298,7 @@ function run() {
         await runEditorProtectionRegression();
         await runEditorUndoRegression(true);
         await runSectionMarkdownRegression();
+        await runTableEditBrowserRegression(false);
         await runAttachmentTailBrowserRegression();
         await runCodeBlockBrowserRegression(false);
         window.testResult='PASS: syntax highlighting, scrollable toolbar, contrast, narrow toolbars, title sizing, read-only state, table scrolling, undo and redo, iPad caret, clipboard and drop, media, source backup, locked conversions, nested headings, default color, list grouping, compact toolbar, paperclip action, warning visibility, app links, collapsible section layout, Markdown export, phone Markdown/rich editing, formulas, tables, checkbox deletion and reopen, title-only integrity, bridge save and flush, outline/export, file and code exits.';

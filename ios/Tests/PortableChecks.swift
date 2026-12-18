@@ -32,6 +32,11 @@ private func check(_ test: Bool, _ reason: String) throws {
       markupLanguage: 1)
     try a.setMembership(noteID: note.id, notebookID: main.id, included: true)
     try a.setTags(noteID: note.id, titles: ["travel"])
+    try a.setNotePinned(id:note.id,true)
+    try a.setNoteShortcut(id:target.id,true)
+    try a.setNotebookCover("book-blue",id:main.id)
+    try a.arrangeNotes(notebookID:main.id,orderedIDs:[target.id,note.id],previousOrder:nil)
+    try a.setOrganization("sort.book:" + sub.id,"title:asc")
     try a.transaction { state in
       var open = state.items[note.id]!
       open.fields["is_todo"] = "1"
@@ -60,6 +65,11 @@ private func check(_ test: Bool, _ reason: String) throws {
     try check(proc.terminationStatus == 0, "ZIP extraction")
     for from in [extracted] + CommandLine.arguments.dropFirst().map({ URL(fileURLWithPath: $0) }) {
       let m = try PortableNotes.manifest(at: from)
+      let verification = try m.prepare(from:from,verifyOnly:true)
+      try check(verification.bodies.isEmpty,"verification retained note text")
+      let staged = try fm.contentsOfDirectory(atPath:verification.temp.path)
+      try check(staged.isEmpty,"verification staged files")
+      verification.remove()
       let batch = try m.prepare(from: from)
       defer { batch.remove() }
       let dest = root.appendingPathComponent(UUID().uuidString)
@@ -84,6 +94,9 @@ private func check(_ test: Bool, _ reason: String) throws {
       try check(one.nativeTask && !two.nativeTask, "task state")
       try check(b.data.items[one.id]?.fields["todo_due"] == "1700100000000"
         && b.data.items[two.id]?.fields["todo_completed"] == "1700200000000", "task dates")
+      try check(one.pinned && two.shortcut && b.coverValues[two.notebookID] == "book-blue" &&
+        b.manualOrders[two.notebookID] == [two.id,one.id] &&
+        b.preferences.listSorts?["book:" + one.notebookID]?.wire == "title:asc","restored organization")
       try check(one.createdAt == 1700000000000
         && b.data.items[one.id]?.fields["user_updated_time"] == "1700010000000"
         && one.updatedAt > 1700010000000, "historical dates, fresh sync revision")
@@ -94,6 +107,14 @@ private func check(_ test: Bool, _ reason: String) throws {
     if let output = ProcessInfo.processInfo.environment["LOTS_PORTABLE_OUTPUT"] {
       try fm.copyItem(at: extracted, to: URL(fileURLWithPath: output))
     }
+    var long = pkg
+    let title = String(repeating:"x",count:129)
+    long.books[0] = .init(id:pkg.books[0].id,title:title,parent:"")
+    let longBatch = try long.prepare(from:folder)
+    defer { longBatch.remove() }
+    let restoredLong = try LibraryStore(directory:root.appendingPathComponent("long-name"))
+    try restoredLong.importPortable(longBatch)
+    try check(restoredLong.notebooks.contains(where:{$0.title==title}),"preserve long notebook names")
     let asset = folder.appendingPathComponent(pkg.files[0].path)
     try "modified".write(to: asset, atomically: true, encoding: .utf8)
     do {

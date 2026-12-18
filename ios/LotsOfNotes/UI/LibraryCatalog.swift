@@ -260,7 +260,7 @@ struct LibraryCatalog {
                 guard let home = byID[note.notebookID], home.title == "Inbox", home.parentID == nil,
                       home.shareID.isEmpty, note.notebookIDs.subtracting([home.id]).isEmpty else { return false }
             }
-            if filters.contains(.today) && !Calendar.current.isDateInToday(Date(timeIntervalSince1970:Double(note.updatedAt)/1000)) { return false }
+            if filters.contains(.today) && !Calendar.current.isDateInToday(Date(timeIntervalSince1970:Double(note.editedAt)/1000)) { return false }
             if filters.contains(.untagged) && !note.tagIDs.isEmpty { return false }
             if filters.contains(.published) && sidebar["published."+note.id] != "1" { return false }
             if !tags.allSatisfy({ name in note.tagIDs.contains { tagNames[$0]?.caseInsensitiveCompare(name) == .orderedSame } }) { return false }
@@ -290,7 +290,7 @@ struct LibraryCatalog {
             case .created:
                 if a.createdAt != b.createdAt { return sorting.descending ? a.createdAt > b.createdAt : a.createdAt < b.createdAt }
             case .updated:
-                if a.updatedAt != b.updatedAt { return sorting.descending ? a.updatedAt > b.updatedAt : a.updatedAt < b.updatedAt }
+                if a.editedAt != b.editedAt { return sorting.descending ? a.editedAt > b.editedAt : a.editedAt < b.editedAt }
             }
             return a.id < b.id
         }

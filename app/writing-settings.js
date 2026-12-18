@@ -137,6 +137,7 @@
           <p>Copies are unencrypted. Choose a private local folder outside cloud storage. Keep Lots of Notes open and unlocked. Missed backups run when you return.</p>
           <h3>Restore a backup</h3>
           <p>Choose a dated folder to import a separate copy. Existing notes stay in place.</p>
+          <button class="ln-button" type="button" data-open="verify-backup">Verify backup…</button>
           <button class="ln-button" type="button" data-open="import-portable">Restore from folder…</button>
         </div>
         <div data-section="recovery" hidden><h3>Saved drafts</h3><p data-saved-drafts></p>

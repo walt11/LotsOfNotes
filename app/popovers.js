@@ -4,9 +4,23 @@
   'use strict';
   const padding = 6, gap = 4;
   const clamp = (n, low, high) => Math.max(low, Math.min(n, high));
-  function viewport() {
+  // WKWebView reports client rects relative to the visible area when the
+  // keyboard pans the page. Fixed CSS positions still use layout coordinates.
+  let origin;
+  function fixedOffset() {
     const view = window.visualViewport;
-    const left = view?.offsetLeft || 0, top = view?.offsetTop || 0;
+    if (!view?.offsetTop && !view?.offsetLeft) return {x:0,y:0};
+    if (!origin?.isConnected) {
+      origin = document.createElement('div');
+      origin.style.cssText = 'position:fixed;left:0;top:0;width:0;height:0;visibility:hidden;pointer-events:none';
+      document.body.append(origin);
+    }
+    const rect = origin.getBoundingClientRect();
+    return {x:-rect.left,y:-rect.top};
+  }
+  function viewport(offset = fixedOffset()) {
+    const view = window.visualViewport;
+    const left = (view?.offsetLeft || 0)-offset.x, top = (view?.offsetTop || 0)-offset.y;
     return {left, top, right:left + (view?.width || document.documentElement.clientWidth),
       bottom:top + (view?.height || document.documentElement.clientHeight)};
   }
@@ -46,7 +60,8 @@
       frame = 0;
       if (closed) return;
       if (!panel.isConnected || !trigger.isConnected) { hide(); return; }
-      const edges = boundary ? intersect(viewport(),boundary.getBoundingClientRect()) : viewport();
+      const fixed = fixedOffset(), bounds = viewport(fixed);
+      const edges = boundary ? intersect(bounds,boundary.getBoundingClientRect()) : bounds;
       const rect = visibleRect(trigger,edges);
       if (!rect) { hide(); return; }
       const left = edges.left + padding, right = edges.right - padding;
@@ -67,8 +82,8 @@
       const width = panel.offsetWidth, height = panel.offsetHeight;
       // Flip to the trailing edge when the menu would run past the window edge.
       const x = x1 + width <= right ? x1 : x2 - width;
-      panel.style.left = Math.round(clamp(x,left,right - width)) + 'px';
-      panel.style.top = Math.round(clamp(upward ? y1 - gap - height : y2 + gap,top,bottom - height)) + 'px';
+      panel.style.left = Math.round(fixed.x + clamp(x,left,right - width)) + 'px';
+      panel.style.top = Math.round(fixed.y + clamp(upward ? y1 - gap - height : y2 + gap,top,bottom - height)) + 'px';
     }
     function schedule() { if (!closed && !frame) frame = requestAnimationFrame(place); }
     document.addEventListener('scroll', event => {
@@ -90,5 +105,5 @@
     return !!trigger?.isConnected && !!visibleRect(trigger,
       boundary ? intersect(viewport(),boundary.getBoundingClientRect()) : viewport());
   }
-  window.LotsPopovers = Object.freeze({attach, visible});
+  window.LotsPopovers = Object.freeze({attach, visible, fixedOffset, viewport});
 })();

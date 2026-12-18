@@ -1855,6 +1855,7 @@
         lines.push('Last backup · '+new Date(config.last).toLocaleString());
         if (config.summary) lines.push(config.summary);
       }
+      if (config.warning) lines.push(config.warning);
       if (config.hours && !config.failed) {
         const next = nextBackup(config);
         lines.push(next <= Date.now() ? 'Due now' : 'Next backup · '+new Date(next).toLocaleString());
@@ -1873,7 +1874,11 @@
     try {
       const library = id === 'library';
       await flushDrafts(library ? undefined : id);
-      const result = await window.LotsExport.backup(id,config);
+      let status={};
+      const result = await window.LotsExport.backup(id,config,value=>{status=value});
+      delete config.warning;
+      if(status.missing)config.warning='Incomplete backup · '+status.missing+' unavailable file or link target(s). Note text was saved. Sync and download missing files, then back up again. Earlier copies were retained.';
+      else if(status.archivePending)config.warning='Backup verified. Older copies could not be archived. Check the Archived snapshots folder and its permissions.';
       const name = library ? result.name : result;
       if (library) config.summary = result.notes+' notes · '+result.files+' attachments · '+result.sharedBooks+' shared notebooks · '+result.skipped+' notes excluded';
       if (library && result.exclusions) {
@@ -1887,7 +1892,9 @@
       config.last = Date.now();
       config.name = name;
       config.failed = false;
-      config.history = [name,...(config.history||[])].slice(0,config.keep);
+      const history=[name,...(config.history||[])];
+      config.history = config.warning ? history : history.slice(0,config.keep);
+      if(config.warning)notify(config.warning);
     } catch (error) {
       config.failed = true;
       config.advice = backupAdvice(error);
@@ -1919,7 +1926,8 @@
     const status = existing.last ? new Date(existing.last).toLocaleString() : 'No completed backup';
     const scope = library ? 'Private and shared notebooks across all spaces' : escape(notebookPath(id))+' and nested notebooks';
     const close = modal(library ? 'Automatic backups' : 'Local backups','<p>'+scope+'. Copies are unencrypted. Choose a private local folder.</p>'+
-      '<p>Last success · '+escape(status)+(existing.failed?' · Latest attempt failed':'')+'</p>'+
+      (existing.warning?'<p role="alert">'+escape(existing.warning)+'</p>':'')+
+      '<p>Last snapshot · '+escape(status)+(existing.failed?' · Latest attempt failed':'')+'</p>'+
       '<p role="alert" data-folder-error'+(existing.failed && existing.advice?'':' hidden')+'>'+escape(existing.advice||'')+'</p>'+
       '<p data-destination role="status" style="overflow-wrap:anywhere">'+escape(existing.folder||'No destination selected')+'</p>'+
       '<button type="button" class="ln-button" data-folder>Choose folder…</button>'+
@@ -1951,7 +1959,7 @@
             }
             throw error;
           }
-          notify(library ? 'Library backup saved.' : 'Notebook backup saved.');
+          if(!config.warning)notify(library ? 'Library backup saved.' : 'Notebook backup saved.');
         }
       });
     const form = root.querySelector('.ln-dialog');
@@ -2905,7 +2913,7 @@
           if (['BACKUP_MISSING','BACKUP_ACCESS'].includes(error.code)) return backupSettings('library');
           throw error;
         }
-        notify('Library backup saved.');
+        if(!prefs.backups.library.warning)notify('Library backup saved.');
         return;
       case 'backup': return backupSettings(state.book);
       case 'export-portable':
@@ -2923,10 +2931,19 @@
         if (location && !root.hidden) notify('Saved Markdown with files and folders in '+location+'.');
         return;
       }
+      case 'verify-backup':
       case 'import-portable': {
         const plan = await window.LotsExport.choosePortable();
         if (!plan) return;
-        return modal('Import Markdown with files and folders','<p>Import '+Number(plan.count)+' notes and '+Number(plan.files)+
+        const warning=(plan.missing?'<p>Incomplete snapshot · '+Number(plan.missing)+' missing file or link target(s).</p>':'')+
+          (plan.withoutFiles?'<p>Attachments were intentionally excluded.</p>':'');
+        if(action==='verify-backup'){
+          notify('Checking backup files…');
+          await plan.verify();
+          return modal('Backup verification',warning+'<p>Checksums match for '+plan.count+' notes and '+plan.files+
+            ' files in '+plan.books+' notebooks. No changes were made.</p><p>'+plan.external+' external link destinations will be disconnected on restore.</p>','Done');
+        }
+        return modal('Import Markdown with files and folders',warning+'<p>Import '+Number(plan.count)+' notes and '+Number(plan.files)+
           ' files as a new private notebook?</p><p>Only import a trusted package. New notes will sync with your account.</p>'+
           (plan.external?'<p>'+Number(plan.external)+' link destinations outside the package will be disconnected.</p>':''),'Import',async () => {
             const folderId = await plan.restore();

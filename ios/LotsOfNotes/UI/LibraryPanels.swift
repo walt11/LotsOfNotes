@@ -736,7 +736,7 @@ extension LibraryView {
         let fullPath = notebook.map { bookPath($0,library) + " › " + $0.title }
         let subtitle = !match.isEmpty || filter == .notebook(note.notebookID) ? nil : notebook?.title
         let created = store.preferences.sortRule(for:library.sortKey(filter)).sort == .created
-        let time = created ? note.createdAt : note.updatedAt
+        let time = created ? note.createdAt : note.editedAt
         let date: Date? = time > 0 ? Date(timeIntervalSince1970:Double(time)/1000) : nil
         let stamp = date.map { (created ? "Created " : "Edited ") + $0.formatted(date:.abbreviated,time:.shortened) }
         let labels: [String] = [displayTitle(note), note.pinned ? "Pinned" : "", note.shortcut ? "Starred" : "", preview,

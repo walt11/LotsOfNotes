@@ -44,11 +44,33 @@
     }
     return paths;
   }
+  function validCover(value) {
+    return typeof value==='string' && value.length<=2000000 &&
+      /^(?:[a-z-]{1,40}|data:image\/(?:png|jpeg);base64,[A-Za-z0-9+/]+={0,2})$/.test(value);
+  }
+  // Only carry organization for included records. Never export catalog rows,
+  // account preferences, privacy settings or the IDs of excluded notes.
+  function organize(pkg,get){
+    const pages=new Map(pkg.notes.map(n=>[n.id,new Set(n.books)]));
+    for(const n of pkg.notes)if(get('pin.'+n.id)==='1')n.pinned=true;
+    for(const r of [...pkg.books,...pkg.notes])if(get('star.'+r.id)==='1')r.shortcut=true;
+    for(const b of pkg.books){
+      const cover=get('cover.'+b.id), sort=get('sort.book:'+b.id), order=get('order.'+b.id);
+      if(validCover(cover))b.cover=cover;
+      if(typeof sort==='string'&&/^(updated|created|title):(asc|desc)$/.test(sort))b.sort=sort;
+      if(typeof order==='string'){
+        const ids=[...new Set(order.split(',').filter(key=>pages.get(key)?.has(b.id)))];
+        if(ids.length)b.order=ids;
+      }
+    }
+  }
   function validate(p) {
     const goodID=s=>typeof s==='string' && id.test(s), title=s=>typeof s==='string' && !/[\r\n\u0000]/.test(s) && s.length<=8192;
     const time=t=>Number.isSafeInteger(t)&&t>=0&&t<=253402300799999;
     requireValue(p?.format==='LotsOfNotes/1' && [p.notes,p.books,p.files].every(a=>Array.isArray(a)&&a.length<=50000) && p.notes.length);
     requireValue(Array.isArray(p.external)&&p.external.length<=50000&&p.external.every(goodID));
+    if(p.missingFiles!==undefined)requireValue(Number.isSafeInteger(p.missingFiles)&&p.missingFiles>=0);
+    if(p.attachmentsIncluded!==undefined)requireValue(typeof p.attachmentsIncluded==='boolean');
     const ids=new Set(), folders=new Set(), files=new Set();
     for(const a of [...p.books,...p.notes,...p.files]){
       requireValue(goodID(a.id)&&!ids.has(a.id)&&title(a.title));
@@ -66,6 +88,16 @@
       // the import date and have no native Joplin to-do metadata.
       for(const stamp of [n.createdAt,n.editedAt])if(stamp!==undefined)requireValue(time(stamp)&&stamp>0);
       if(n.task!==undefined)requireValue(time(n.task?.due)&&time(n.task?.completed));
+    }
+    const pages=new Map(p.notes.map(n=>[n.id,new Set(n.books)]));
+    for(const n of p.notes) if(n.pinned!==undefined)requireValue(typeof n.pinned==='boolean');
+    for(const row of [...p.books,...p.notes])
+      if(row.shortcut!==undefined)requireValue(typeof row.shortcut==='boolean');
+    for(const b of p.books){
+      if(b.order!==undefined)requireValue(Array.isArray(b.order)&&b.order.length<=p.notes.length&&
+        new Set(b.order).size===b.order.length&&b.order.every(key=>pages.get(key)?.has(b.id)));
+      if(b.sort!==undefined)requireValue(typeof b.sort==='string'&&/^(updated|created|title):(asc|desc)$/.test(b.sort));
+      if(b.cover!==undefined)requireValue(validCover(b.cover));
     }
     for(const f of p.files)requireValue(hash.test(f.hash)&&safe(f.title));
     for(const [group,records] of [["Notes/",p.notes],["Assets/",p.files]])for(const r of records){
@@ -115,6 +147,6 @@
     const functions={paths,validate,restore,render};
     return JSON.stringify(functions[method](...args));
   }
-  globalThis.LotsPortableFormat=Object.freeze({paths,validate,restore,render,calls});
+  globalThis.LotsPortableFormat=Object.freeze({paths,validate,restore,render,calls,organize});
 })();
 

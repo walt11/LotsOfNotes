@@ -53,10 +53,10 @@ function stop() {
     if (port) adb('forward', '--remove', 'tcp:' + port);
     port = null;
 }
-async function js(expression) {
+async function js(expression, timeout = 14000) {
     return new Promise((resolve, reject) => {
         const id = ++seq;
-        const timer = setTimeout(() => reject(Error('WebView timeout')), 14000);
+        const timer = setTimeout(() => reject(Error('WebView timeout')), timeout);
         socket.onmessage = (e) => {
             const m = JSON.parse(e.data);
             if (id !== m.id) return;
@@ -81,7 +81,7 @@ async function until(expression) {
     }
     throw Error('Did not reach ' + expression);
 }
-const run = (body) => js('(async()=>{' + body + '})()');
+const run = (body, timeout) => js('(async()=>{' + body + '})()', timeout);
 try {
     await start();
     await run(`
@@ -281,6 +281,36 @@ try {
         return r.id;
     `);
     console.log('PASS tree folding, six themes, six tree styles, checklist, tag, save and search');
+    await run(`
+        await create('', 'Column drag', '<table><tbody><tr><td>Left</td><td>Right</td></tr></tbody></table>');
+        const cell=$('.lon-rich td');
+        const range=document.createRange();
+        range.selectNodeContents(cell);range.collapse(true);
+        getSelection().removeAllRanges();getSelection().addRange(range);
+        document.dispatchEvent(new Event('selectionchange'));
+    `);
+    await until("document.querySelector('[data-lon-column-grip]')?.getClientRects().length");
+    await wait(700);
+    const drag = await js(`(()=>{
+        const r=$('[data-lon-column-grip]').getBoundingClientRect();
+        return {x:Math.round((r.x+r.width/2)*devicePixelRatio),y:Math.round((r.y+r.height/2)*devicePixelRatio),
+            delta:Math.round(60*devicePixelRatio),before:$('.lon-rich td').getBoundingClientRect().width};
+    })()`);
+    // The first debugging socket can appear before Android applies the status bar inset.
+    offset = JSON.parse((await (await fetch('http://127.0.0.1:' + port + '/json')).json())[0].description);
+    const sx=offset.screenX+drag.x, sy=offset.screenY+drag.y;
+    adb('shell','input','swipe',String(sx),String(sy),String(sx+drag.delta),String(sy),'450');
+    await until("$('.lon-rich col[width]')");
+    await run(`
+        await flush();
+        const saved=lib.get(current.note);
+        if(!saved.body.includes('<col width='))throw Error('Missing column width');
+        await back();await openNote(saved);
+        if(Math.abs($('.lon-rich td').getBoundingClientRect().width-${drag.before}-60)>3)
+            throw Error('Changed column width after reopen');
+        await back();
+    `);
+    console.log('PASS touch drag resizes a table column and persists its width');
     stop();
     await start();
     assert.ok(await js("lib.get('" + id + "').body.includes('checked')"));
@@ -428,6 +458,10 @@ if(info.pageCount!==2||corners[0]===0)throw Error('Scan failed');
     await run(`
         await flush();const n=lib.get(current.note),h=await pack([n]);
         const id=uid();await native('commit',{handle:h,id,size:await native('length',{handle:h})});
+        const before=lib.rows.size;
+        const verified=await native('unpack',{id,verify:true});
+        if(lib.rows.size!==before||verified.files.some(f=>f.key)||verified.notes.some(n=>n.source!==undefined))
+            throw Error('Verification staged data or changed the library');
         const restored=await restorePackage(id),copy=lib.all(1).find(r=>lib.ancestors(r).includes(restored));
         if(!copy||copy.id===n.id||links(n)[0]===links(copy)[0]||!await native('exists',{id:links(copy)[0]}))throw Error('ZIP round trip failed');
         const count=lib.rows.size;
@@ -436,7 +470,37 @@ if(info.pageCount!==2||corners[0]===0)throw Error('Scan failed');
         if(!rejected||lib.rows.size!==count)throw Error('Invalid archive accepted');
         await back();current={scope:'home',query:''};stack=[];render();
     `);
-    console.log('PASS portable restore, fresh IDs and rejection of non-backup ZIP');
+    console.log('PASS portable verification without import, restore, fresh IDs and rejection of non-backup ZIP');
+    if (process.env.LOTS_TEST_LARGE_BACKUP === '1') {
+        // Two sparse 257 MiB inputs compress to a small ZIP. Exercise the
+        // aggregate restore limit without allocating half a GiB in WebView.
+        const ids = await run('return [uid(),uid(),uid()]');
+        const created = [];
+        try {
+            for (const id of ids) {
+                assert.match(id, /^[a-f0-9]{32}$/);
+                assert.equal(await run("return await native('exists',{id:'" + id + "'})"), false);
+                if (id !== ids[2]) adb('shell', 'run-as', pkg, 'truncate', '-s', '269484032', 'files/' + id);
+                created.push(id);
+            }
+            await run(`
+                const [first,second,id]=${JSON.stringify(ids)},book=uid(),text='large backup',before=lib.rows.size;
+                const pkg={format:'LotsOfNotes/1',books:[{id:book,title:'Large',parent:''}],external:[],
+                    notes:[{id:uid(),title:'Test',books:[book],tags:[],language:1,source:text,markdown:text,
+                        sourceHash:await hash(text),hash:await hash(text)}],
+                    files:[first,second].map(id=>({id,title:id+'.dat',hash:'0'.repeat(64)}))};
+                LotsPortableFormat.paths(pkg);
+                LotsPortableFormat.validate(pkg);
+                const handle=await native('pack',{pkg});
+                await native('commit',{handle,id,size:await native('length',{handle})});
+                const check=await native('unpack',{id,verify:true});
+                if(check.files.length!==2||lib.rows.size!==before)throw Error('Large backup verification failed');
+            `, 120000);
+            console.log('PASS 514 MiB attachment backup and streamed verification');
+        } finally {
+            for (const id of created) adb('shell', 'run-as', pkg, 'rm', '-f', 'files/' + id);
+        }
+    }
     const checkpoint = await run(`
         await link('lotsofnotes://action/new-note?title=Travel&text=%3Cb%3Etest');
         if(!sheet.open||sheet.querySelector('input').value!=='Travel'||sheet.querySelector('textarea').value!=='<b>test')throw Error('Capture route');

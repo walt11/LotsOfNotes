@@ -7,6 +7,7 @@ import plistlib
 import re
 import struct
 import subprocess
+import tempfile
 
 from build_mac import APP_VERSION, APP_BUILD, BUNDLE_ID, EXPECTED_HEADER, VERSION
 
@@ -49,6 +50,12 @@ def desktop_assets(developer_id=False):
     info = check_app(app, BUNDLE_ID, APP_VERSION, APP_BUILD, desktop=True)
     if developer_id:
         check_developer_id(app)
+    icon = app / 'Contents/Resources' / info['CFBundleIconFile']
+    with tempfile.TemporaryDirectory() as temporary:
+        rasters = Path(temporary) / 'decoded.iconset'
+        subprocess.run(['/usr/bin/iconutil', '-c', 'iconset', icon, '-o', rasters], check=True)
+        subprocess.run(['/usr/bin/xcrun', 'swift', ROOT / 'scripts/verify_icon.swift',
+                        ROOT / 'assets/Logo.png', icon, rasters], check=True)
     paths = [p for p in (ROOT / 'app').rglob('*') if p.is_file() and not p.name.startswith('.')]
     paths.extend((ROOT / 'scripts/runtime').glob('*.js'))
     hashes = {}

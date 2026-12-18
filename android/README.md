@@ -1,6 +1,12 @@
 # Lots of Notes for Android
 
-This is a development build for Android 10 and later with a current Android System WebView. It has a separate application ID, `net.lotsofnotes.android`. Build 12 uses version name 1.1. No Play Console release or production signing identity is configured.
+This is a development build for Android 10 and later with a current Android System WebView. It has a separate application ID, `net.lotsofnotes.android`. Build 13 uses version name 1.1. No Play Console release or production signing identity is configured.
+
+## Resize table columns
+
+In a writable note, drag the right edge of a cell with your mouse. On a touchscreen, tap a cell and drag the handle on its right edge. The guide shows the new width. Release to save, or use Undo to restore the previous width. Scroll horizontally inside a wide table to see the other columns.
+
+Choose **Table → Reset column widths** to restore automatic sizing. In a merged cell the handle adjusts the last column it covers. Plain Markdown tables cannot store column widths. Resizing uses the rich editor’s usual conversion to HTML.
 
 ## Edit photos on Mac, iOS and Android
 
@@ -42,6 +48,12 @@ The test variant exposes WebView debugging. The regular APK does not. The smoke 
 - Sync compares decoded item content and sorted fields alongside the raw server hash. Reordered properties and CRLF line endings do not by themselves indicate a concurrent edit. While edits are pending, Android saves a local copy of the last acknowledged version and records an attempted upload before sending it. A retry can recognize a previous upload even if its reply never reached the device. See [the sync review](SYNC-REVIEW.md).
 - The active app schedules sync after edits, on resume and every five minutes. Android JobScheduler provides periodic work and a short job for widget changes. Android determines when jobs run. A cold process needs a new key unlock before encrypted sync can run. A single WebView owns writes. Opening the activity supersedes a cold worker.
 - Downloads and storage shows upcoming checks. Cleanup checks metadata against the last synced digest and verifies that the server still serves the binary before removing an expired download. It skips pending, protected, shared and offline items. Select Keep offline on a notebook or note to retain files. Failed downloads retry on subsequent syncs.
+
+## Portable backup and restore
+
+Use **Export notes** with **Markdown with files and folders** for a restorable ZIP. Store it privately because it is unencrypted. Choose **Import portable ZIP** or **Import portable folder** and select **Verify backup** to check the contents without importing. Only import trusted packages. Review warnings about omitted files before creating a new private copy. The copy can sync with your account.
+
+New packages include notebook covers, pins, Quick Access, manual note order and per-notebook sorts. The ZIP picker accepts up to 512 MiB compressed. Attachments can total 2 GiB expanded with a 512 MiB limit per file. Use smaller selections if an individual text file or manifest exceeds 16 MiB, source text exceeds 24 million UTF-16 units, or the archive would contain over 65,535 entries.
 
 ## Workflows
 

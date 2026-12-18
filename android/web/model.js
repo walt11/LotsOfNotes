@@ -269,6 +269,10 @@ class Library {
     // A commit is synchronous on the bridge thread. Never present an edit
     // to the editor, sync or widget as saved until SQLite commits the batch.
     save(...items) {
+        return this.saveBatch(items);
+    }
+    // Large restored libraries must not exceed WebView's function argument limit.
+    saveBatch(items) {
         const batch = items.map((item) => [item.id, item.remove ? null : JSON.stringify(item)]);
         if (!this.db.commit(JSON.stringify(batch)))
             throw Error('Local save failed. Check available storage and retry.');

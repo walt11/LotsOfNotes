@@ -26,3 +26,31 @@
   .lon-editor [data-table-action] {min-height:44px;}
 }
 .lon-editor .lon-rich.lon-replacing-table table {display:table;}
+
+.lon-editor .lon-rich.lon-column-edge :is(td,th) {cursor:col-resize;}
+.lon-editor .lon-rich table:has(> colgroup > col[width]) {overflow-wrap:anywhere;}
+.lon-editor [data-lon-column-grip] {
+  position:fixed; z-index:5; width:16px; height:26px; transform:translate(-50%,-50%);
+  display:grid; place-items:center; cursor:col-resize; touch-action:none;
+  -webkit-user-select:none; user-select:none; -webkit-touch-callout:none;
+  color:var(--le-accent); app-region:no-drag;
+}
+.lon-editor [data-lon-column-grip][hidden] {display:none;}
+.lon-editor [data-lon-column-grip]::before {
+  content:''; width:4px; height:19px; border-radius:5px; background:currentColor;
+  box-shadow:0 0 0 1px var(--le-paper);
+}
+.lon-editor [data-lon-column-grip]:focus-visible {outline:2px solid currentColor; border-radius:5px;}
+.lon-editor [data-lon-column-grip].lon-sizing {transform:translateX(-50%);}
+.lon-editor [data-lon-column-grip].lon-sizing::before {height:100%; width:2px;}
+.lon-editor [data-lon-column-grip].lon-sizing::after {
+  content:attr(data-size); position:absolute; top:0; right:12px; background:var(--le-ink);
+  color:var(--le-paper); font:600 12px/1.3 system-ui; white-space:nowrap; padding:4px 7px; border-radius:6px;
+}
+@media (pointer:coarse) {
+  .lon-editor [data-lon-column-grip] {width:28px; height:38px;}
+  .lon-editor [data-lon-column-grip]::before {width:6px; height:23px;}
+}
+.lon-editor .lon-rich :is(td,th)[style*="--lon-cell-width"] {
+  box-sizing:border-box; min-width:var(--lon-cell-width); max-width:var(--lon-cell-width); width:var(--lon-cell-width);
+}

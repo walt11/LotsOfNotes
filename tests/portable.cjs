@@ -28,6 +28,11 @@ module.exports=async (core,api,withReadOnlyShare)=>{
     const n=await api.createNote(sub,'First (copy)',body,1);
     await api.organization.setMembership(n,root,true);
     await api.changeTag(n,{title:'travel'},true);
+    await api.organization.preference('pin.'+n,'1');
+    await api.organization.preference('star.'+target,'1');
+    await api.organization.cover(root,'book-blue');
+    await api.organization.arrange(root,[target,n]);
+    await api.organization.sort('book:'+sub,'title:asc');
     await core.Note.save({id:n,is_todo:1,todo_due:1700100000000,todo_completed:0,
       user_created_time:1700000000000,user_updated_time:1700010000000},{autoTimestamp:false});
     await core.Note.save({id:target,is_todo:1,todo_completed:1700200000000});
@@ -68,6 +73,9 @@ module.exports=async (core,api,withReadOnlyShare)=>{
     bridge.showOpenDialog=async()=>[path.join(dir,all.name)];
     const allPlan=await window.LotsExport.choosePortable();
     assert.equal(allPlan.count,3);
+    const originalCount=(await api.snapshot()).notes.length;
+    await allPlan.verify();
+    assert.equal((await api.snapshot()).notes.length,originalCount);
     const recovered=await allPlan.restore();
     const restored=await api.snapshot();
     const roots=restored.notebooks.filter(b=>b.parentId===recovered);
@@ -81,6 +89,50 @@ module.exports=async (core,api,withReadOnlyShare)=>{
     const snapshot = await window.LotsExport.backup(root,backup);
     assert.match(snapshot,/^Snapshot /);
     assert.equal(JSON.parse(await fs.readFile(path.join(dir,snapshot,'LotsOfNotes.json'),'utf8')).notes.length,2);
+    const originalSave=core.Note.save;
+    const initial=await api.snapshot();
+    bridge.showOpenDialog=async()=>[path.join(dir,snapshot)];
+    const interrupted=await window.LotsExport.choosePortable();
+    let writes=0;
+    core.Note.save=async function(...args){
+      if(++writes===2)throw Error('Simulated storage error');
+      return originalSave.apply(this,args);
+    };
+    try {await assert.rejects(interrupted.restore(),/rolled back.*Simulated storage error/);}
+    finally {core.Note.save=originalSave;bridge.showOpenDialog=async()=>[dir]}
+    const end=await api.snapshot();
+    assert.deepEqual(new Set(end.notes.map(r=>r.id)),new Set(initial.notes.map(r=>r.id)));
+    assert.deepEqual(new Set(end.notebooks.map(r=>r.id)),new Set(initial.notebooks.map(r=>r.id)));
+    const archive=path.join(dir,'Archived snapshots');
+    await fs.writeFile(archive,'unrelated');
+    let report;
+    const savedName=await window.LotsExport.backup(root,{...backup,keep:1,history:[snapshot]},r=>{report=r});
+    assert.equal(report.archivePending,true);
+    await fs.stat(path.join(dir,savedName,'LotsOfNotes.json'));
+    assert.equal(await fs.readFile(archive,'utf8'),'unrelated');
+    await fs.unlink(archive);
+    const incompleteRoot=await api.createNotebook('Broken links');
+    const broken=await api.createNote(incompleteRoot,'Broken','[missing](:/'+outside+')',1);
+    const spaceID=await api.organization.createSpace('Backup grouping');
+    await api.organization.assignNotebook(incompleteRoot,spaceID);
+    // This headless Joplin fixture has no HTML renderer. Limit this
+    // library snapshot to the Markdown notes under test.
+    window.LotsPrivacy.isNoteProtected=id=>![broken,n,target].includes(id);
+    const grouped=await window.LotsExport.backup('library',backup);
+    window.LotsPrivacy.isNoteProtected=blocked;
+    const groupedData=JSON.parse(await fs.readFile(path.join(dir,grouped.name,'LotsOfNotes.json'),'utf8'));
+    const group=groupedData.books.find(b=>b.title==='Backup grouping');
+    assert.ok(group && groupedData.books.find(b=>b.id===incompleteRoot).parent===group.id);
+    assert.ok(groupedData.missingFiles>=1 && groupedData.notes.some(r=>r.title==='Broken'));
+    const incomplete=await window.LotsExport.backup(incompleteRoot,{...backup,keep:1,history:[snapshot]},r=>{report=r});
+    assert.equal(report.missing,1);
+    await fs.stat(path.join(dir,snapshot,'LotsOfNotes.json'));
+    bridge.showOpenDialog=async()=>[path.join(dir,incomplete)];
+    const partial=await window.LotsExport.choosePortable();
+    assert.equal(partial.missing,1);
+    await partial.verify();
+    bridge.showOpenDialog=async()=>[dir];
+    console.log('PASS: verification without changes, interrupted restore rollback, unavailable link and archive collision.');
     const latest=await window.LotsExport.backup(root,{...backup,keep:1,attachments:false,history:[snapshot]});
     assert.equal(JSON.parse(await fs.readFile(path.join(dir,latest,'LotsOfNotes.json'),'utf8')).files.length,0);
     assert.ok((await fs.stat(path.join(dir,'Archived snapshots',snapshot))).isDirectory());
@@ -106,6 +158,11 @@ module.exports=async (core,api,withReadOnlyShare)=>{
     const copy=snap.notes.find(b=>b.notebookId===child.id),dest=snap.notes.find(b=>b.notebookId===parent.id);
     assert.ok(copy.body.includes(':/'+dest.id+'#Example'));
     assert.deepEqual(copy.tags,['travel']);
+    assert.equal(org.entries.get('pin.'+copy.id)?.v,'1');
+    assert.equal(org.entries.get('star.'+dest.id)?.v,'1');
+    assert.equal(org.entries.get('cover.'+parent.id)?.v,'book-blue');
+    assert.equal(org.entries.get('order.'+parent.id)?.v,dest.id+','+copy.id);
+    assert.equal(org.entries.get('sort.book:'+child.id)?.v,'title:asc');
     const saved=await core.Note.load(copy.id),done=await core.Note.load(dest.id);
     assert.ok(copy.nativeTask && !dest.nativeTask && done.is_todo);
     assert.equal(saved.todo_due,1700100000000);
@@ -119,6 +176,7 @@ module.exports=async (core,api,withReadOnlyShare)=>{
     assert.equal(await fs.readFile(core.Resource.fullPath(await core.Resource.load(fileID)),'utf8'),'Full resolution');
     bridge.showOpenDialog=async()=>[location];
     await fs.writeFile(path.join(location,json.files[0].path),'Different');
+    await assert.rejects((await window.LotsExport.choosePortable()).verify(),/checksum/);
     await assert.rejects((await window.LotsExport.choosePortable()).restore(),/checksum/);
     assert.equal((await api.snapshot()).notes.length,snap.notes.length);
     const original=json.notes[0].path;json.notes[0].path='../outside';

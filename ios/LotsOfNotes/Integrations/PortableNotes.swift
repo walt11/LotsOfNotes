@@ -29,7 +29,12 @@ private final class PackageFormat {
 }
 
 struct PortableNotes: Codable, Equatable {
-  struct Book: Codable, Equatable { let id, title, parent: String }
+  struct Book: Codable, Equatable {
+    let id, title, parent: String
+    var shortcut: Bool?
+    var cover, sort: String?
+    var order: [String]?
+  }
   struct ToDo: Codable, Equatable { let due, completed: Int64 }
   struct Page: Codable, Equatable {
     let id, title: String
@@ -37,6 +42,7 @@ struct PortableNotes: Codable, Equatable {
     let language: Int
     var createdAt, editedAt: Int64?
     var task: ToDo?
+    var pinned, shortcut: Bool?
     var path = "", sourceHash = "", hash = ""
   }
   struct Asset: Codable, Equatable {
@@ -50,6 +56,8 @@ struct PortableNotes: Codable, Equatable {
   var format = "LotsOfNotes/1"
   var books = [Book](), notes = [Page](), files = [Asset]()
   var external = [String]()
+  var missingFiles: Int?
+  var attachmentsIncluded: Bool?
   static var bad: LibraryError {
     .disk(
       "Invalid or incomplete package. Choose the folder containing LotsOfNotes.json and its original files."
@@ -105,7 +113,7 @@ struct PortableNotes: Codable, Equatable {
     let temp: URL
     func remove() { try? FileManager.default.removeItem(at: temp) }
   }
-  func prepare(from root: URL) throws -> Prepared {
+  func prepare(from root: URL, verifyOnly: Bool = false) throws -> Prepared {
     let fmt = try PackageFormat()
     guard try fmt.run("validate", [object()], as: Bool.self) else { throw Self.bad }
     let manager = FileManager.default
@@ -121,6 +129,10 @@ struct PortableNotes: Codable, Equatable {
     for f in files {
       try Task.checkCancellation()
       let url = try Self.file(root, f.path, limit: Int(UInt32.max) - 1)
+      if verifyOnly {
+        guard try Self.fileDigest(url) == f.hash else { throw Self.changed }
+        continue
+      }
       let copy = temp.appendingPathComponent(f.id)
       try manager.copyItem(at: url, to: copy)
       guard try Self.fileDigest(Self.file(temp, f.id, limit: Int(UInt32.max) - 1)) == f.hash else {
@@ -140,7 +152,8 @@ struct PortableNotes: Codable, Equatable {
         try Self.fileDigest(Self.file(root, page.path)) == page.hash,
         let source = String(data: bytes, encoding: .utf8)
       else { throw Self.changed }
-      bodies[page.id] = try fmt.run("restore", [source, page.language, map], as: String.self)
+      let restored = try fmt.run("restore", [source, page.language, map], as: String.self)
+      if !verifyOnly { bodies[page.id] = restored }
     }
     keep = true
     return Prepared(manifest: self, map: map, bodies: bodies, temp: temp)
@@ -157,6 +170,7 @@ struct PortableNotes: Codable, Equatable {
     let fmt = try PackageFormat()
     let allBooks = Dictionary(uniqueKeysWithValues: store.notebooks.map { ($0.id, $0) })
     let allTags = Dictionary(uniqueKeysWithValues: store.tags.map { ($0.id, $0.title) })
+    let selectedIDs = Set(selection.map(\.id))
     func include(_ id: String, depth: Int = 0) throws {
       if recorded.contains(id) { return }
       guard depth < 64, let b = allBooks[id], b.deletedAt == 0, b.shareID.isEmpty,
@@ -164,7 +178,11 @@ struct PortableNotes: Codable, Equatable {
         store.canRead(notebookID: id)
       else { throw LibraryError.disk("Portable export requires unprotected private notebooks.") }
       if let parent = b.parentID, !parent.isEmpty { try include(parent, depth: depth + 1) }
-      package.books.append(.init(id: id, title: b.title, parent: b.parentID ?? ""))
+      let order = store.manualOrders[id]?.filter { selectedIDs.contains($0) }
+      package.books.append(.init(id: id, title: b.title, parent: b.parentID ?? "",
+        shortcut: b.shortcut ? true : nil, cover: store.coverValues[id],
+        sort: store.preferences.listSorts?[LibraryPreferences.notebookSortKey(id)]?.wire,
+        order: order?.isEmpty == false ? order : nil))
       recorded.insert(id)
     }
     // A hidden Joplin row must not turn a whole-book export into a silently partial backup.
@@ -197,7 +215,8 @@ struct PortableNotes: Codable, Equatable {
           id: n.id, title: n.title, books: bookIDs,
           tags: n.tagIDs.compactMap { allTags[$0] }.sorted(), language: n.markupLanguage,
           createdAt: n.createdAt > 0 ? n.createdAt : nil,
-          editedAt: editedAt > 0 ? editedAt : (n.updatedAt > 0 ? n.updatedAt : nil), task: task))
+          editedAt: editedAt > 0 ? editedAt : (n.updatedAt > 0 ? n.updatedAt : nil), task: task,
+          pinned: n.pinned ? true : nil, shortcut: n.shortcut ? true : nil))
       for id in store.resourceIDs(in: row).sorted() where files[id] == nil {
         if store.data.items[id]?.type == 1 { continue }
         guard let r = store.resource(id: id, noteID: n.id) else {
@@ -287,6 +306,14 @@ struct PortableNotes: Codable, Equatable {
 }
 
 extension LibraryStore {
+  // The interactive editor limits new names to 128 characters. Preserve
+  // longer synced names already validated against the portable schema.
+  private static func importedName(_ text: String) throws -> String {
+    guard !text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,
+          !text.contains(where: { $0.isNewline }), !text.contains("\0"),
+          text.utf16.count <= 8192 else { throw LibraryError.invalidName }
+    return text
+  }
   // Every destination has a fresh ID. Files, joins, memberships, and outbound
   // changes are committed with the notes. A failure rolls the batch back.
   @discardableResult func importPortable(_ batch: PortableNotes.Prepared) throws -> String {
@@ -303,8 +330,17 @@ extension LibraryStore {
           throw PortableNotes.bad
         }
         enqueue(
-          Self.newRow(2, title: try Self.name(b.title), fields: ["parent_id": parent], id: id),
+          Self.newRow(2, title: try Self.importedName(b.title), fields: ["parent_id": parent], id: id),
           in: &state)
+      }
+      for b in pkg.books {
+        guard let id = map[b.id] else { throw PortableNotes.bad }
+        if let cover = b.cover { try setOrganization("cover." + id, cover, in:&state) }
+        if let sort = b.sort { try setOrganization("sort.book:" + id, sort, in:&state) }
+        if let order = b.order, !order.isEmpty {
+          try setOrganization("order." + id, order.compactMap { map[$0] }.joined(separator:","), in:&state)
+        }
+        if b.shortcut == true { try setOrganization("star." + id, "1", in:&state) }
       }
       for f in pkg.files {
         guard let id = map[f.id] else { throw PortableNotes.bad }
@@ -341,11 +377,13 @@ extension LibraryStore {
         // newRow already supplied a current sync revision. Keep the separate
         // original user timestamp so a second export preserves it too.
         enqueue(note, in: &state, touch: false)
+        if n.pinned == true { try setOrganization("pin." + id, "1", in:&state) }
+        if n.shortcut == true { try setOrganization("star." + id, "1", in:&state) }
         for book in n.books.dropFirst() {
           guard let other = map[book] else { throw PortableNotes.bad }
           try setOrganization("member." + id + "." + other, "", in: &state)
         }
-        for name in Set(try n.tags.map { try Self.name($0).lowercased() }) {
+        for name in Set(try n.tags.map { try Self.importedName($0).lowercased() }) {
           if tags[name] == nil {
             let row = Self.newRow(5, title: name)
             enqueue(row, in: &state)

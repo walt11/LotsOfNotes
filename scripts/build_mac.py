@@ -20,7 +20,7 @@ PRODUCT_NAME = "Lots of Notes"
 BUNDLE_ID = "net.lotsofnotes.mac-desktop"
 VERSION = "3.7.24"
 APP_VERSION = "1.1.0"
-APP_BUILD = "49"
+APP_BUILD = "51"
 EXPECTED_HEADER = "d85f871a957954e20d13b017ed8e845097d1a6396a404b72a7afd8bfeb674343"
 BLOCK_SIZE = 4 * 1024 * 1024
 
@@ -191,22 +191,21 @@ def add_changes(archive, runtime_only):
 
 def make_icon(output, temporary):
     source = ROOT / 'assets/Logo.png'
-    if not source.exists():
-        return
-    # Modern ICNS stores PNG rasters under size-specific four-byte tags.
-    payload = bytearray()
-    for tag, size in [('icp4', 16), ('icp5', 32), ('icp6', 64), ('ic07', 128),
-                      ('ic08', 256), ('ic09', 512), ('ic10', 1024)]:
-        destination = temporary / f'{size}.png'
-        if size == 1024:
-            data = source.read_bytes()
-        else:
-            subprocess.run(['/usr/bin/sips', '-s', 'format', 'png', '-z', str(size), str(size),
-                            str(source), '--out', str(destination)], check=True,
-                           stdout=subprocess.DEVNULL)
-            data = destination.read_bytes()
-        payload.extend(tag.encode() + struct.pack('>I', len(data) + 8) + data)
-    output.write_bytes(b'icns' + struct.pack('>I', len(payload) + 8) + payload)
+    # Let Icon Services encode the legacy small sizes as well as Retina
+    # representations. Raw PNGs tagged icp4/icp5/icp6 can decode as noise.
+    iconset = temporary / 'LotsOfNotes.iconset'
+    iconset.mkdir()
+    for points in (16, 32, 128, 256, 512):
+        for scale in (1, 2):
+            size = points * scale
+            suffix = '@2x' if scale == 2 else ''
+            destination = iconset / f'icon_{points}x{points}{suffix}.png'
+            if size == 1024:
+                shutil.copyfile(source, destination)
+            else:
+                subprocess.run(['/usr/bin/sips', '-s', 'format', 'png', '-z', str(size), str(size),
+                                source, '--out', destination], check=True, stdout=subprocess.DEVNULL)
+    run('/usr/bin/iconutil', '-c', 'icns', iconset, '-o', output)
 
 
 def signing_identity(destination, temporary):

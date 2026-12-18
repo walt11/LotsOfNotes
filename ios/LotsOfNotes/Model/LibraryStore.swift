@@ -181,6 +181,7 @@ import Foundation
       updated.title = row.title
       updated.body = row.body
       updated.updatedAt = row.libraryUpdated
+      updated.userEditedAt = row.libraryUserEdited
       updated.markupLanguage = Int(row.fields["markup_language"] ?? "") ?? 1
       let target = projection.firstIndex {
         $0.updatedAt < updated.updatedAt
@@ -458,7 +459,8 @@ import Foundation
         pinned: organization.flags["pin."+row.id] ?? state.settings.pinned.contains(row.id),
         shortcut: organization.flags["star."+row.id] ?? state.settings.shortcuts.contains(row.id), locked: isProtected(noteID: row.id),
         readOnly: row.fields["is_conflict"] == "1" || book.readOnly || row.fields["is_read_only"] == "1",
-        isConflict: row.fields["is_conflict"] == "1", nativeTask: row.fields["is_todo"] == "1" && (Int64(row.fields["todo_completed"] ?? "") ?? 0) == 0)
+        isConflict: row.fields["is_conflict"] == "1", nativeTask: row.fields["is_todo"] == "1" && (Int64(row.fields["todo_completed"] ?? "") ?? 0) == 0,
+        userEditedAt: row.libraryUserEdited)
     }
     let visibleIDs = Dictionary(uniqueKeysWithValues: visible.map { ($0.id, $0) })
     manualOrders = organization.orders.reduce(into: [:]) { result, entry in

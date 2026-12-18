@@ -26,6 +26,10 @@ struct PortableImportView: View {
             LabeledContent("Notebooks", value: String(package.books.count))
             LabeledContent("Notes", value: String(package.notes.count))
             LabeledContent("Attachments", value: String(package.files.count))
+            if let missing = package.missingFiles, missing > 0 {
+              Text("Incomplete backup · \(missing) unavailable files or link targets.")
+            }
+            if package.attachmentsIncluded == false { Text("Attachments were excluded from this backup.") }
             if !package.external.isEmpty {
               Text(
                 "\(package.external.count) link destinations outside this package will be disconnected."
@@ -43,6 +47,8 @@ struct PortableImportView: View {
           ProgressView("Verifying files…")
         } else if let chosen, package != nil, !completed {
           Section {
+            Button("Verify backup") { read(chosen, restore: false, verifyOnly: true) }
+              .disabled(privacy.appLocked)
             Button("Import into a new notebook") { read(chosen, restore: true) }
               .disabled(privacy.appLocked)
           } footer: {
@@ -81,10 +87,10 @@ struct PortableImportView: View {
     chosen = nil
     package = nil
   }
-  private func read(_ folder: URL, restore: Bool) {
+  private func read(_ folder: URL, restore: Bool, verifyOnly: Bool = false) {
     guard !privacy.appLocked, job == nil else { return }
     let expected = package
-    if !restore {
+    if !restore && !verifyOnly {
       chosen = nil
       package = nil
     }
@@ -100,9 +106,9 @@ struct PortableImportView: View {
           () throws -> (PortableNotes, PortableNotes.Prepared?) in
           try Task.checkCancellation()
           let details = try PortableNotes.manifest(at: folder)
-          if restore {
+          if restore || verifyOnly {
             guard let expected, details == expected else { throw PortableNotes.changed }
-            return (details, try details.prepare(from: folder))
+            return (details, try details.prepare(from: folder, verifyOnly: verifyOnly))
           }
           return (details, nil)
         }
@@ -111,7 +117,9 @@ struct PortableImportView: View {
         defer { batch?.remove() }
         try Task.checkCancellation()
         guard !privacy.appLocked else { return }
-        if let batch {
+        if verifyOnly {
+          message = "All included note and file checksums match. Nothing was imported."
+        } else if let batch {
           let title = try store.importPortable(batch)
           message = "Imported \(details.notes.count) notes into \(title)."
           completed = true

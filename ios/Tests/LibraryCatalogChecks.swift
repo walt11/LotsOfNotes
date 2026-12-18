@@ -1,9 +1,40 @@
 import Foundation
 
 @main struct LibraryCatalogChecks {
+    @MainActor static func checkEditedOrder(_ directory: URL) throws {
+        let store = try LibraryStore(directory:directory)
+        let book = try store.createNotebook(title:"Ordering")
+        let a = try store.createNote(notebookID:book.id,title:"A",body:"Old")
+        let b = try store.createNote(notebookID:book.id,title:"B",body:"New")
+        // A sync-only revision should not make the oldest edit appear first.
+        try store.transaction(local:false) { state in
+            state.items[a.id]?.fields["updated_time"] = "3000"
+            state.items[a.id]?.fields["user_updated_time"] = "1000"
+            state.items[b.id]?.fields["updated_time"] = "2000"
+            state.items[b.id]?.fields["user_updated_time"] = "0"
+        }
+        @MainActor func order(_ source: LibraryStore) -> [String] {
+            LibraryCatalog(store:source,space:"personal").notes(.all,query:"",preferences:source.preferences).map(\.id)
+        }
+        precondition(order(store) == [b.id,a.id])
+        var rule = store.preferences
+        rule.changeSort(for:nil,field:.updated,descending:false)
+        try store.setPreferences(rule)
+        precondition(order(store) == [a.id,b.id])
+        rule.changeSort(for:nil,descending:true)
+        try store.setPreferences(rule)
+        let reopened = try LibraryStore(directory:directory)
+        precondition(order(reopened) == [b.id,a.id])
+        let edited = try reopened.saveNote(id:a.id,title:"A",body:"Changed",expectedUpdatedAt:3000,typing:true)
+        precondition(edited.editedAt == edited.updatedAt && order(reopened) == [a.id,b.id])
+        try reopened.setNotePinned(id:b.id,true)
+        precondition(order(reopened) == [b.id,a.id])
+    }
+
     @MainActor static func main() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("lots-catalog-" + UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
+        try checkEditedOrder(directory.appendingPathComponent("edited"))
         let store = try LibraryStore(directory: directory)
         var sample = LibraryNote(id:"test",title:"Sample",body:"Pick up the permit by six.",notebookID:"test",
             shareID:"",createdAt:1,updatedAt:1,deletedAt:0,markupLanguage:2,tagIDs:[],notebookIDs:[],

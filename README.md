@@ -10,6 +10,12 @@ For the native iPhone and iPad application, open `ios/LotsOfNotes.xcodeproj`. Th
 
 The [Android development build](android/README.md) supports Android 10 and later with a current Android System WebView. It uses a development signing key and is intended for testing.
 
+## Resize table columns
+
+In a writable note, drag the right edge of a cell with your mouse. On a touchscreen, tap a cell and drag the handle on its right edge. The guide shows the new width. Release to save, or use Undo to restore the previous width. Scroll horizontally inside a wide table to see the other columns.
+
+Choose **Table → Reset column widths** to restore automatic sizing. In a merged cell the handle adjusts the last column it covers. Plain Markdown tables cannot store column widths. Resizing uses the rich editor’s usual conversion to HTML.
+
 ## Edit photos on Mac, iOS and Android
 
 Select a downloaded photo in a writable note and choose **… → Crop & Rotate**. Drag a corner to crop or drag inside the frame to reposition it. Rotate in quarter turns. **Save** applies the framing to this placement only. Reopen the editor to adjust it, or choose **Revert to original** from the photo menu. **Save edited copy** exports the visible area and **Save original** exports the unchanged attachment.
@@ -135,7 +141,13 @@ The Mac app checks while open and unlocked and catches up on overdue runs at lau
 
 **Copies are unencrypted.** The newest 3, 10, 30 or 90 snapshots stay in the chosen folder. Older copies move to **Archived snapshots** and still use disk space. Check the last success and excluded count under **Backups**. A failed scheduled run retries after at least five minutes while eligible. For collections exceeding 256 MiB of note text, use individual **Notebook actions → Local backups** schedules on smaller branches.
 
-Use **Restore from folder** and select the dated folder containing **LotsOfNotes.json**. Keep the package intact. Restore verifies checksums and creates a private copy with new IDs, which can sync as new notes. The original library stays in place.
+Choose **Verify backup** to check a dated folder without importing it. The app also verifies each new snapshot before publishing it. Verification checks the manifest structure and compares the original note text, Markdown and included files with their SHA-256 checksums. Only restore packages you trust. These checks detect damage but cannot authenticate who created the folder.
+
+**Incomplete backup** means a link target or attachment could not be retrieved. The note source is preserved. Restore disconnects unavailable links, so keep earlier copies until a complete backup succeeds. Sync, download missing attachments or repair dead note links and try again. An incomplete run skips archiving. If only archiving fails, the new snapshot remains available and the next complete run retries archiving.
+
+New packages preserve pins, Quick Access entries for included notes and notebooks, notebook covers, manual note order and notebook sort overrides. Full Mac backups group top-level notebooks from custom spaces under named private folders. This keeps imported copies together without changing your live spaces. Backups exclude device preferences, revision history, sharing permissions and credentials.
+
+Use **Restore from folder** and select the dated folder containing **LotsOfNotes.json**. Keep the package intact. Restore verifies checksums and creates a private copy with new IDs, which can sync as new notes. The original library stays in place. If a write fails, the app attempts to roll back the new notes and notebooks. If the app quits unexpectedly, locks or detects changes to imported content, review the remaining **Restoring notes** folder. Rename it to keep that partial copy or move it to Trash before retrying the same package.
 
 ## Import from UpNote
 

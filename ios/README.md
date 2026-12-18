@@ -18,6 +18,12 @@ Opening a note starts a new history. The rich editor retains up to 100 steps, fe
 
 When you tap near the bottom of a note, the editor scrolls the insertion point above the keyboard and formatting toolbar. You can still scroll away to read another part of the note.
 
+## Resize table columns
+
+In a writable note, drag the right edge of a cell with your mouse. On a touchscreen, tap a cell and drag the handle on its right edge. The guide shows the new width. Release to save, or use Undo to restore the previous width. Scroll horizontally inside a wide table to see the other columns.
+
+Choose **Table → Reset column widths** to restore automatic sizing. In a merged cell the handle adjusts the last column it covers. Plain Markdown tables cannot store column widths. Resizing uses the rich editor’s usual conversion to HTML.
+
 ## Run in Xcode
 
 1. Extract the complete project. Keep the `app` and `ios` directories beside each other because both clients use the same editing engine.
@@ -58,7 +64,7 @@ Insert a collapsible section with **More → Collapsible section** in the format
 
 Choose **Markdown with files and folders (ZIP)** from the note export menu or turn on **Markdown with files and folders** in **Export notes**. A notebook with no active search offers **Include nested notebooks**. This makes an unencrypted ZIP of private notes, source, tags, notebook paths, memberships, original files, note dates and Joplin task data. Older packages without the optional dates and task fields remain readable. Missing bytes must download successfully. Locked or shared items and conflicts require separate review.
 
-In Files, extract the ZIP. Choose **Import portable folder** and select the folder containing LotsOfNotes.json. A Mac portable folder works directly. Check the counts and choose **Import into a new notebook**. Verified copies get new IDs and sync through your connected account. Outside links are disconnected. Restore only trusted packages. For edited Markdown use the ordinary file importer. A ZIP is limited to less than 4 GiB per entry and overall, and 65,535 files. For either platform, use smaller packages if note source exceeds 256 MiB total, an individual text file exceeds 64 MiB or the manifest exceeds 16 MiB.
+In Files, extract the ZIP. Choose **Import portable folder** and select the folder containing LotsOfNotes.json. A Mac portable folder works directly. **Verify backup** checks the included files without importing them. Review any warnings about missing files or disconnected links. A checksum match cannot recover excluded files or authenticate the source. New packages preserve pins, Quick Access, covers, manual note order and per-notebook sorts. Import preserves existing long notebook and tag names. Check the counts and choose **Import into a new notebook**. Verified copies get new IDs and sync through your connected account. Outside links are disconnected. Restore only trusted packages. For edited Markdown use the ordinary file importer. A ZIP is limited to less than 4 GiB per entry and overall, and 65,535 files. For either platform, use smaller packages if note source exceeds 256 MiB total, an individual text file exceeds 64 MiB or the manifest exceeds 16 MiB.
 
 ## Recovery, search and capture
 

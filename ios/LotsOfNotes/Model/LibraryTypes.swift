@@ -8,6 +8,9 @@ struct LibraryNote: Identifiable, Equatable {
   var notebookIDs: Set<String>
   var pinned, shortcut, locked, readOnly, isConflict: Bool
   var nativeTask = false
+  // updatedAt remains the revision used for optimistic writes and sync.
+  var userEditedAt: Int64?
+  var editedAt: Int64 { userEditedAt ?? updatedAt }
 
   func matchesWidgetScope(_ scope:String, protectedBook:(String)->Bool) -> Bool {
     switch scope {
@@ -131,6 +134,10 @@ extension JoplinSyncItem {
     guard type == 2 else { return nil }
     return ["title":title, "parent_id":libraryParent, "share_id":libraryShare,
             "deleted_time":String(libraryDeleted)]
+  }
+  var libraryUserEdited: Int64? {
+    guard let time = Int64(fields["user_updated_time"] ?? ""), time > 0 else { return nil }
+    return time
   }
   var libraryUpdated: Int64 { Int64(fields["updated_time"] ?? "") ?? 0 }
   var libraryDeleted: Int64 { Int64(fields["deleted_time"] ?? "") ?? 0 }
