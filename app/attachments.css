@@ -236,3 +236,48 @@ dialog.lon-crop { padding:0; border:none; border-radius:18px; color:#fff; backgr
 .lon-crop-handle[data-corner$=l] { left:-22px; }
 .lon-crop-handle[data-corner$=r] { right:-22px; }
 .lon-crop-handle:is([data-corner=tr],[data-corner=bl]) { cursor:nesw-resize; }
+
+#lots-app .lon-file[data-media] {
+  width:min(430px,100%); min-width:0; border:1px solid var(--rule); border-radius:12px;
+  background:var(--paper); padding:6px; box-sizing:border-box;
+}
+#lots-app .lon-file[data-media] .lon-file-meta {display:none}
+#lots-app .lon-av-player {display:block;min-width:0;white-space:normal;line-height:1.35;color:var(--ink)}
+#lots-app .lon-screen {display:grid;place-items:center;position:relative;overflow:hidden;border-radius:8px}
+#lots-app .lon-av-player video {width:100%;max-height:60vh;background:#12151b}
+#lots-app .lon-av-player canvas {width:100%;height:34px;color:var(--accent,#2871c2);cursor:pointer}
+#lots-app .lon-transport, #lots-app .lon-recording {
+  display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding:6px 4px;font:12px system-ui;font-variant-numeric:tabular-nums;
+}
+#lots-app .lon-av-player input[type=range] {width:50px;max-width:100%;margin:0;min-width:0;accent-color:var(--accent,#2871c2);touch-action:pan-y}
+#lots-app .lon-av-player input:first-of-type {flex:1 1 75px}
+#lots-app .lon-av-player button,#lots-app .lon-recording button {
+  min-height:34px;min-width:34px;width:auto;padding:4px 7px;border:none;border-radius:10px;
+  font:600 14px system-ui;background:var(--hover,#eee);color:inherit;cursor:pointer;
+}
+#lots-app .lon-av-player .lon-play {background:#146bc2;color:white;border-radius:50%}
+#lots-app .lon-screen .lon-play {position:absolute;width:48px;height:48px;background:#171d2ccc;font-size:21px}
+#lots-app .lon-recording {order:-1;justify-content:center;background:var(--paper);color:var(--ink);border-bottom:1px solid var(--rule)}
+#lots-app .lon-recording span {color:#d04444;font-weight:600}
+#lots-app .lon-timeline {
+  flex:1 0 100%;display:flex;align-items:center;gap:8px;min-width:0;white-space:nowrap;
+}
+#lots-app .lon-screen:has(canvas:not([hidden]))::after {
+  content:"";position:absolute;inset:0;pointer-events:none;
+  background:linear-gradient(to right,currentColor var(--played,0%),transparent var(--played,0%));opacity:.14;
+}
+#lots-app .lon-av-player .lon-transport {justify-content:center;gap:4px}
+#lots-app .lon-av-player .lon-transport > input {flex:1 1 48px;max-width:90px}
+#lots-app .lon-av-player .lon-transport button {min-height:36px;padding:4px 6px;font-size:13px}
+#lots-app .lon-av-player .lon-transport .lon-play {width:36px}
+#lots-app .lon-av-player button:disabled {opacity:.45;cursor:default}
+#lots-app .lon-av-player [hidden] {display:none!important}
+#lots-app .lon-av-player .lon-repeat {
+  display:flex;flex-wrap:wrap;align-items:center;gap:4px;padding:6px;
+  background:var(--hover);border-radius:10px;font:13px system-ui;
+}
+#lots-app .lon-repeat span {flex-basis:100%;font-variant-numeric:tabular-nums}
+#lots-app .lon-av-player .lon-repeating,#lots-app .lon-repeat button[aria-pressed=true] {
+  background:#146bc2;color:white;
+}
+#lots-app .lon-timeline {flex-wrap:wrap}

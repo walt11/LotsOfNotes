@@ -51,6 +51,11 @@
     }
     window.notesAPI = {
         formulaMarkup:(tex,block)=>window.LotsFormula.markup(window.katex,tex,block),
+        mediaRange:(id,note,size,offset,length)=>send('mediaRange',{id,note,size,offset,length}),
+        mediaPosition:(id,seconds)=>send('mediaPosition',seconds===undefined?{id}:{id,seconds}),
+        audio:payload=>send('audio',payload),
+        voice:action=>send('voice',{action}),
+        pip:window.Device && (()=>send('pip')),
         saveAttachmentLabel:'Save to Files…',
         saveAttachment:(id,note,framing='')=>send('saveAttachment',{id,note,framing}),
         attachmentInfo:(id,note)=>send('metadata',{id,note}),
@@ -210,6 +215,7 @@
     }
     host.addEventListener('touchstart', event => {
         toolTouch = null;
+        if (event.target.closest('.lon-av-player,.lon-recording')) return;
         if (event.touches.length !== 1) return;
         // A tap on any part of an attachment can focus its editable parent.
         // Consume completed taps even on blank space. Only replay controls,

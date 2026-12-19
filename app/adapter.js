@@ -1032,6 +1032,14 @@
             info.local = true;
             info.size = stat.size;
             info.previewSupported = stat.size > 0 && stat.size <= limits[kind];
+            if (includeBytes?.media && window.LotsMedia?.type(info)) {
+                const {start,length,size} = includeBytes;
+                if (size !== stat.size || !Number.isSafeInteger(start) || !Number.isInteger(length) ||
+                    start < 0 || length < 1 || length > 262144 || start > size-length) return null;
+                const bytes = Buffer.alloc(length);
+                if ((await handle.read(bytes,0,length,start)).bytesRead !== length) return null;
+                return {bytes};
+            }
             if (kind === 'file') return {info:disposition(info,'unsupported')};
             if (stat.size > limits[kind]) return {info:disposition(info,'too-large')};
             const readyInfo = disposition(info,'ready');
@@ -1053,6 +1061,18 @@
         }
     }
 
+    async function mediaRange(id,noteId,size,start,length) {
+        await ready;
+        const epoch=previewEpoch;
+        const item=await localAttachment(id,noteId,{media:true,size,start,length});
+        if (!item?.bytes || epoch!==previewEpoch) throw unavailableAttachment();
+        return item.bytes;
+    }
+    async function mediaPosition(id, seconds) {
+        const key='lots.resume.'+id;
+        if (seconds === undefined) return Number(localStorage.getItem(key)) || 0;
+        if (seconds>0) localStorage.setItem(key,String(seconds)); else localStorage.removeItem(key);
+    }
     async function attachmentInfo(id, noteId) {
         await ready;
         const epoch = previewEpoch;
@@ -1492,6 +1512,7 @@
         restoreNotebook: id => setNotebookTrash(id, true),
         ready, snapshot, createNotebook, renameNotebook, createNote, chooseMarkdownFiles, saveNote, trashNote, restoreNote, emptyTrash,
         shareNotebook, invitations, settings, sync, pickAttachment, pickRichAttachment, resourceURL, openResource, openExternal,
+        mediaRange, mediaPosition, voice:(action,id)=>window.LotsMedia.voice(action,id,pickDroppedAttachment),
         attachmentInfo, previewAttachment, downloadAttachment, saveAttachment, viewAttachments,
         configureCache:(ids,days)=>attachmentCache.configure(ids,days),
         sweepAttachmentCache: () => attachmentCache.sweep(),

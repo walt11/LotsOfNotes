@@ -85,7 +85,7 @@ private struct SelectedPhotosPicker: UIViewControllerRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator(onResult) }
     func makeUIViewController(context: Context) -> PHPickerViewController {
         var config = PHPickerConfiguration()
-        config.filter = .images
+        config.filter = .any(of:[.images,.videos])
         config.selectionLimit = 0
         config.selection = .ordered
         config.preferredAssetRepresentationMode = .current
@@ -115,15 +115,15 @@ private struct SelectedPhotosPicker: UIViewControllerRepresentable {
             }
         }
         private func stage(_ provider: NSItemProvider) async throws -> CaptureAttachment {
-            guard let type = provider.registeredTypeIdentifiers.compactMap({UTType($0)}).first(where:{$0.conforms(to:.image)}) else {
-                throw CaptureProblem.unsupported("One of the selected items is not an image.")
+            guard let type = provider.registeredTypeIdentifiers.compactMap({UTType($0)}).first(where:{$0.conforms(to:.image) || $0.conforms(to:.movie)}) else {
+                throw CaptureProblem.unsupported("One of the selected items is not an image or video.")
             }
-            let name = provider.suggestedName ?? "Photo"
+            let name = provider.suggestedName ?? (type.conforms(to:.movie) ? "Video" : "Photo")
             return try await withCheckedThrowingContinuation { continuation in
                 provider.loadFileRepresentation(forTypeIdentifier:type.identifier) { url,error in
                     do {
                         if let error { throw error }
-                        guard let url else { throw CaptureProblem.unsupported("The selected photo could not be opened.") }
+                        guard let url else { throw CaptureProblem.unsupported("The selected item could not be opened.") }
                         // NSItemProvider removes the temporary URL when this callback returns.
                         continuation.resume(returning:try CaptureAttachment.copying(url,name:name,type:type))
                     } catch { continuation.resume(throwing:error) }

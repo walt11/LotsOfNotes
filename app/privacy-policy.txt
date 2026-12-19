@@ -1,5 +1,5 @@
 Privacy Policy
-Effective December 16, 2026
+Effective December 19, 2026
 
 Where your notes live
 Lots of Notes stores your library on your device. You can write and read notes offline without a Lots of Notes account. The app does not operate a developer-hosted notes service, sell your personal data, or use your notes for advertising.
@@ -18,6 +18,12 @@ The iOS app, share extension, and widgets use shared storage on your device for 
 
 Locks and encryption
 If you enable an app lock, the operating system checks your identity. Lots of Notes receives the result, not your biometric data. Access locks restrict what the app displays. They do not encrypt exported files or backups. Joplin end-to-end encryption is a separate sync setting. Without it, the server operator may be able to read synced content.
+
+Media and microphone
+The microphone is used when you choose to record a voice memo. Saved recordings become note attachments and follow the same sync, sharing and backup settings as your note. Attached audio and video play locally. Playback positions are stored on this device. Online video links connect to YouTube or Vimeo when you open the player.
+
+Mac software updates
+Distribution builds check GitHub for stable releases daily and download verified updates automatically. GitHub and its download providers receive normal network information including your IP address. Update requests contain no notes, files or sign-in details. Change these options in Settings → Software Updates.
 
 External services
 Opening a web link or playing an embedded video can send your IP address and request details to the site or media provider. A browser clipper sends the content you select to the paired Mac app. Apple or your operating system may process diagnostics and backups according to your settings. GitHub hosts the public version of this page and receives web requests when you visit it. Reading the built-in policy does not load the website.

@@ -18,6 +18,16 @@ Opening a note starts a new history. The rich editor retains up to 100 steps, fe
 
 When you tap near the bottom of a note, the editor scrolls the insertion point above the keyboard and formatting toolbar. You can still scroll away to read another part of the note.
 
+## Media in notes
+
+Use the paperclip and choose a file to attach audio or video. Tap Play on a downloaded attachment. Tap **1×** to change speed or drag the timeline to seek. Keep the note open to listen in the background. Closing or locking the note stops playback.
+
+Use **↶10** and **10↷** to skip ten seconds in either direction. Tap a point on the audio waveform to jump there. **Mute** silences the player and **Unmute** restores the previous volume.
+
+For a local audio or video attachment, choose **Repeat → Entire file** to keep playing it. To review a passage, start playback, pause at the beginning of the passage, and choose **Repeat → Set start**. Move the timeline forward at least half a second and choose **Set end**. Press Play if paused. Choose **Off** to continue normally. Moving the timeline outside the selected passage also ends the loop. Repeat settings clear when you close the player.
+
+Open the editor’s **More formatting (…)** menu and select **Record voice memo**. Use **Pause** and **Resume** to take a break without adding silence. Choose **Stop & attach** to keep the memo. Leaving the app during capture discards the unfinished recording. Choose **Video link** for an online YouTube or Vimeo player. See [media support and size limits](../README.md#play-media-and-record-voice-memos).
+
 ## Resize table columns
 
 In a writable note, drag the right edge of a cell with your mouse. On a touchscreen, tap a cell and drag the handle on its right edge. The guide shows the new width. Release to save, or use Undo to restore the previous width. Scroll horizontally inside a wide table to see the other columns.

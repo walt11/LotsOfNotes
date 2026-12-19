@@ -500,6 +500,75 @@ final class AttachmentWritingTests: XCTestCase {
         XCTAssertEqual(reopened as? Bool, true)
     }
 
+    func testNativeAudioAndAuthorizedReads() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at:root,withIntermediateDirectories:true)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let suite="audio-test."+UUID().uuidString
+        let defaults=try XCTUnwrap(UserDefaults(suiteName:suite))
+        defer {defaults.removePersistentDomain(forName:suite)}
+        let store=try LibraryStore(directory:root.appendingPathComponent("store"))
+        let book=try store.createNotebook(title:"Media")
+        let original=try store.createNote(notebookID:book.id,title:"Player",body:"")
+        let url=root.appendingPathComponent("Silence.wav")
+        var wav=Data("RIFF".utf8)
+        func word(_ value:UInt32) {withUnsafeBytes(of:value.littleEndian){wav.append(contentsOf:$0)}}
+        word(64036);wav.append(Data("WAVEfmt ".utf8))
+        word(16);word(65537);word(8000);word(16000);word(1048578)
+        wav.append(Data("data".utf8));word(64000);wav.append(Data(count:64000))
+        try wav.write(to:url)
+        let item=try store.attachFile(url,to:original.id)
+        let key="media.resume."+item.id
+        defer {UserDefaults.standard.removeObject(forKey:key)}
+        let body="<p><a href=':/\(item.id)'>Silence.wav</a></p>"
+        let note=try store.saveNote(id:original.id,title:original.title,body:body,expectedUpdatedAt:original.updatedAt,markupLanguage:2)
+        let privacy=MobilePrivacy(store:store,defaults:defaults)
+        let sync=JoplinSync(store:store,defaults:defaults,readCredentials:{nil},writeCredentials:{_ in},deleteCredentials:{})
+        let writer=MobileWriter()
+        writer.store=store;writer.privacy=privacy;writer.sync=sync
+        let web=writer.makeWebView()
+        let window=WriterPage(scene:try await hostScene(),web:web)
+        defer {writer.clear();writer.detach(web);window.close();withExtendedLifetime((privacy,sync)) {}}
+        writer.update(note:note,settings:[:])
+        for _ in 0..<200 {
+            if try await web.evaluateJavaScript("!!document.querySelector('.lon-play')") as? Bool == true {break}
+            try await Task.sleep(nanoseconds:100_000_000)
+        }
+        let ok=try await web.callAsyncJavaScript("""
+            const data=await notesAPI.mediaRange(id,note,64044,0,4);
+            if(atob(data)!=='RIFF') return false;
+            const control=(action,params={})=>notesAPI.audio({id,action,token:'test',...params});
+            const state=await control('play',{speed:1.25,volume:0});
+            const paused=await control('pause');
+            const seek=await control('seek',{time:2});
+            const range={repeat:true,loopStart:1,loopEnd:2};
+            await control('repeat',range);
+            await control('play',{...range,speed:1,volume:0});
+            await new Promise(resolve=>setTimeout(resolve,1500));
+            const looped=await control('status');
+            await control('repeat',{repeat:false});
+            await new Promise(resolve=>setTimeout(resolve,1100));
+            const continued=await control('status');
+            await control('stop');
+            return looped.playing && looped.time>=1 && looped.time<2 && continued.time>2 &&
+                state.playing && !paused.playing && Math.abs(seek.time-2)<0.1 && state.duration===4;
+            """,arguments:["id":item.id,"note":note.id],in:nil,contentWorld:.page)
+        XCTAssertTrue(ok as? Bool == true)
+        XCTAssertEqual(store.note(id:note.id)?.body,note.body)
+        XCTAssertEqual(try Data(contentsOf:url),wav)
+    }
+
+    func testLocalMediaInWebKit() async throws {
+        let page = try await openEditor()
+        defer { page.close() }
+        try await page.open(noteID:String(repeating:"d",count:32), html:"<p>Test host</p>")
+        let url = try XCTUnwrap(Bundle(for:Self.self).url(forResource:"attachment-tail-browser",withExtension:"js"))
+        let script = try String(contentsOf:url,encoding:.utf8)
+        let result = try await page.web.callAsyncJavaScript(script + "\nreturn await runMediaRegression()",
+            arguments:[:],in:nil,contentWorld:.page)
+        XCTAssertTrue((result as? String)?.contains("privacy cleanup passed") == true)
+    }
+
     func testSharedAttachmentRegressionInIOSWebKit() async throws {
         let page = try await openEditor()
         defer { page.close() }

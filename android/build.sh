@@ -16,7 +16,7 @@ assets="$work/assets"
 mkdir -p "$work/classes" "$work/dex" "$assets" "$work/res"
 cp -R android/res/ "$work/res/"
 cp -R app/covers "$assets/"
-cp app/{editor,attachments,table-editor}.{js,css} app/{portable-format,markdown,popovers,inspector,formula,xps,code-syntax}.js app/vendor/* app/privacy-policy.txt "$assets/"
+cp app/{editor,attachments,table-editor}.{js,css} app/{media,portable-format,markdown,popovers,inspector,formula,xps,code-syntax}.js app/vendor/* app/privacy-policy.txt "$assets/"
 cp ios/LotsOfNotes/Editor/{PhoneWriter.js,PhoneWriter.css,Vendor/*} android/web/* "$assets/"
 python3 - "$assets" <<'PY'
 import sys,json

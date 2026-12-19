@@ -27,7 +27,9 @@
 	<key>BGTaskSchedulerPermittedIdentifiers</key>
 	<array><string>net.lotsofnotes.ios.attachment-cleanup</string></array>
 	<key>UIBackgroundModes</key>
-	<array><string>fetch</string></array>
+	<array><string>fetch</string><string>audio</string></array>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>Record a voice memo to attach to your note.</string>
 	<key>LSApplicationCategoryType</key>
 	<string>public.app-category.productivity</string>
 	<key>UILaunchScreen</key>

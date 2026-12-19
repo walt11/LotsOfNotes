@@ -58,6 +58,7 @@ def desktop_assets(developer_id=False):
                         ROOT / 'assets/Logo.png', icon, rasters], check=True)
     paths = [p for p in (ROOT / 'app').rglob('*') if p.is_file() and not p.name.startswith('.')]
     paths.extend((ROOT / 'scripts/runtime').glob('*.js'))
+    paths.append(ROOT / 'scripts/runtime/stable-public.pem')
     hashes = {}
     with (app / 'Contents/Resources/app.asar').open('rb') as archive:
         tag, size, _, length = struct.unpack('<4I', archive.read(16))
@@ -65,6 +66,10 @@ def desktop_assets(developer_id=False):
         if tag != 4 or sha(header) != info['ElectronAsarIntegrity']['Resources/app.asar']['hash']:
             raise ValueError('The packaged resource index does not match the signed bundle.')
         entries = json.loads(header)['files']['lots']
+        config = entries['files']['mac-version.json']
+        archive.seek(8 + size + int(config['offset']))
+        if json.loads(archive.read(config['size'])) != dict(version=APP_VERSION, build=int(APP_BUILD), distribution=developer_id):
+            raise ValueError('Incorrect stable updater configuration')
         for path in sorted(paths):
             entry = entries
             relative = path.relative_to(ROOT / 'app') if path.is_relative_to(ROOT / 'app') else Path(path.name)

@@ -39,6 +39,8 @@ async function start() {
         if (!page) await wait(200);
     }
     assert.equal(page?.url, expected);
+    // The asset URL is published before the first WebView navigation commits.
+    if (process.env.LOTS_MEDIA_ONLY) await wait(5500);
     offset = JSON.parse(page.description);
     socket = new WebSocket(page.webSocketDebuggerUrl);
     await new Promise((resolve, reject) => {
@@ -84,6 +86,70 @@ async function until(expression) {
 const run = (body, timeout) => js('(async()=>{' + body + '})()', timeout);
 try {
     await start();
+    if (process.env.LOTS_MEDIA_ONLY) {
+        console.log('Offline WebView ready');
+        await run("const book=await lib.notebook('Audio test');await go(book.id);await create('','Audio playback');",30000);
+        console.log('Opened disposable note');
+        // A silent twelve-second PCM file. Never record from the host microphone.
+        await run(`
+            const bytes=new Uint8Array(192044), view=new DataView(bytes.buffer);
+            for(const [o,label] of [[0,'RIFF'],[8,'WAVEfmt '],[36,'data']])
+                Array.from(label).forEach((c,i)=>bytes[o+i]=c.charCodeAt(0));
+            [192036,16,65537,8000,16000,1048578,192000].forEach((v,i)=>view.setUint32([4,16,20,24,28,32,40][i],v,true));
+            const handle=await native('temporary'),id=uid(),size=bytes.length;
+            const chunk=btoa(Array.from(bytes,b=>String.fromCharCode(b)).join(''));
+            await native('append',{handle,chunk});
+            await native('commit',{id,handle,size});
+            await attach([{id,size,title:'Silent.wav',mime:'audio/wav'}]);
+            await flush();
+        `,30000);
+        console.log('Saved synthetic audio');
+        await until("!!$('.lon-av-player canvas:not([hidden])')");
+        await js("$('.lon-play').click()");
+        await until("$('.lon-play')?.title==='Pause'");
+        await js("$('.lon-play').click()");
+        await until("$('.lon-play')?.title==='Play'");
+        await js("$('.lon-av-player [title=\"Forward 10 seconds\"]').click()");
+        await until("+$('.lon-av-player input').value>=10");
+        await js("$('.lon-av-player [title=\"Back 10 seconds\"]').click()");
+        await until("+$('.lon-av-player input').value<2");
+        await run(`
+            const seek=$('.lon-av-player input');
+            if (+seek.max<11.9) throw Error('Native media duration unavailable');
+            seek.value=2;seek.dispatchEvent(new Event('input',{bubbles:true}));
+            $('.lon-av-player [title="Playback speed"]').click();
+            if (lib.get(current.note).body.includes('lon-av-player')) throw Error('Playback controls leaked into note');
+        `);
+        await until("$('.lon-transport span').textContent.startsWith('0:02') && $('.lon-transport button[title=\"Playback speed\"]').textContent==='1.25×'");
+        await js("$('.lon-play').click()");
+        await until("$('.lon-play')?.title==='Pause'");
+        adb('shell','input','keyevent','HOME');
+        await wait(1100);
+        assert.match(adb('shell','dumpsys','activity','services',pkg),/AudioService/);
+        adb('shell','am','start','-n',pkg+'/.MainActivity');
+        await until("+$('.lon-av-player input').value>3");
+        await js("$('.lon-play').click()");
+        await until("$('.lon-play')?.title==='Play'");
+        await run(`
+            const control=title=>$('.lon-av-player [title="'+title+'"]').click();
+            const seek=$('.lon-av-player input');
+            const go=t=>{seek.value=t;seek.dispatchEvent(new Event('input',{bubbles:true}));};
+            control('Repeat options');
+            go(1);control('Set start at current position');
+            go(2);control('Set end at current position');
+        `);
+        await wait(500);
+        await js("$('.lon-play').click()");
+        await until("$('.lon-play')?.title==='Pause'");
+        await wait(2100);
+        assert.ok(await js("+$('.lon-av-player input').value>=.9 && +$('.lon-av-player input').value<2.2"),'Passage playback escaped the loop');
+        await js("$('.lon-av-player [title=\"Turn repeat off\"]').click()");
+        await until("+$('.lon-av-player input').value>2.5");
+        await js("$('.lon-play').click()");
+        console.log('PASS local audio waveform, playback, pause, seek, rate, background service and repeat');
+        stop();
+        process.exit(0);
+    }
     await run(`
         const original=server, previous={connected:!!prefs.connected,upload:!!prefs.upload,cursor:prefs.cursor||'',unreadable:prefs.unreadable||[],lastDownloadCheck:prefs.lastDownloadCheck||0,lastSync:prefs.lastSync||0};
         const book=make(2,'Progressive '+uid().slice(0,5));

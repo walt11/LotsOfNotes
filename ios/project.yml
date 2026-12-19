@@ -47,6 +47,8 @@ targets:
         buildPhase: resources
       - path: ../app/xps.js
         buildPhase: resources
+      - path: ../app/media.js
+        buildPhase: resources
       - path: ../app/attachments.js
         buildPhase: resources
       - path: ../app/attachments.css

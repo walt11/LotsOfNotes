@@ -10,6 +10,20 @@ For the native iPhone and iPad application, open `ios/LotsOfNotes.xcodeproj`. Th
 
 The [Android development build](android/README.md) supports Android 10 and later with a current Android System WebView. It uses a development signing key and is intended for testing.
 
+## Play media and record voice memos
+
+Use the paperclip to attach a local audio or video file. On mobile, use **Photo library** for videos or **Choose file** for audio and video. Download missing attachments before going offline. Tap Play in the note to start. Drag the timeline, change speed with **1×**, or adjust volume. On iOS, use the device volume buttons for video. The last playback position stays on this device.
+
+Use **↶10** and **10↷** to skip ten seconds in either direction. Tap a point on the audio waveform to jump there. **Mute** silences the player and **Unmute** restores the previous volume.
+
+For a local audio or video attachment, choose **Repeat → Entire file** to keep playing it. To review a passage, start playback, pause at the beginning of the passage, and choose **Repeat → Set start**. Move the timeline forward at least half a second and choose **Set end**. Press Play if paused. Choose **Off** to continue normally. Moving the timeline outside the selected passage also ends the loop. Repeat settings clear when you close the player.
+
+Choose **More formatting (…) → Record voice memo**. Allow microphone access. Use **Pause** and **Resume** to take a break without adding silence. Choose **Stop & attach** or **Cancel**. Keep the note open while recording. Recordings are limited to 30 minutes. Mac saves WAV and mobile saves AAC in M4A. Treat the saved file like any other attachment when sharing, backing up or syncing a notebook.
+
+Audio can continue while the app is in the background with the note open. Closing or locking a note stops playback. Use the full-screen and picture-in-picture controls for video where the device supports them. **More formatting (…) → Video link** adds a YouTube or Vimeo play link. Opening it contacts the provider in a separate in-app viewer. Availability depends on the network and the provider's embed permissions.
+
+Playback depends on device codecs. Try MP3, AAC, WAV or H.264 MP4 for cross-platform use. Small local files up to 12 MiB load a preview when visible. Waveforms depend on the web audio decoder. Larger files load on demand. Video and Mac audio playback are limited to 256 MiB. Use the attachment menu to save an original file that the player cannot decode.
+
 ## Resize table columns
 
 In a writable note, drag the right edge of a cell with your mouse. On a touchscreen, tap a cell and drag the handle on its right edge. The guide shows the new width. Release to save, or use Undo to restore the previous width. Scroll horizontally inside a wide table to see the other columns.
@@ -25,6 +39,16 @@ The note stores the framing alongside its original photo reference. The full att
 ## Open the Mac app
 
 Open `dist/LotsOfNotes.app` in Finder. To build from source, extract the entire source kit and double-click **Build and Open.command**. The build requires Apple Silicon Joplin Desktop 3.7.24 in Applications, Python 3 and Apple's Command Line Tools with Swift. It verifies the upstream archive, builds the native macOS authentication helper and signs the bundle locally. Local builds reuse the previous app’s signing certificate and store its public fingerprint in the project’s local build cache so clean builds keep the same identity. For a first build with multiple Apple Development certificates, choose a fingerprint from `security find-identity -v -p codesigning` and set `LOTSOFNOTES_SIGN_IDENTITY` before building. Use `-` for an ad hoc build, which may prompt for Keychain access again after updates.
+
+### Stable Mac updates
+
+Install the first updater-enabled, notarized Mac build in Applications. Choose **Lots of Notes → Check for Updates…** or **Settings → Software Updates**. Distribution builds check the 100 most recent GitHub releases daily while the workspace is open. Turn off automatic downloads to be asked first, or disable daily checks to check manually. A staged update installs on normal quit. Finish backups and restores, allow sync to finish, close detached writers and save outstanding drafts before restarting. Development builds and disposable test profiles never check for releases.
+
+Only published stable Apple Silicon Mac releases with both a higher three-part version and higher numeric build qualify. The app verifies an Ed25519 signature over the exact release URL, file length and SHA-256 digest, checks the downloaded ZIP, and passes the verified file to Electron through a temporary local endpoint. Squirrel.Mac checks the application signature. The stock Joplin updater remains off.
+
+For maintainers, increment both values in `scripts/build_mac.py`. After Developer ID verification and approved notarization, staple the ticket and run `node scripts/prepare_stable_mac.cjs`. This local step checks Gatekeeper and the ticket and generates a ZIP and signed release marker under `dist/stable-*`. Keep the private key at `~/.config/lotsofnotes/stable-ed25519.pem` outside the repository and back it up securely. Clients trust the corresponding public key bundled in the app. Losing the private key requires a manual upgrade to trust a new one.
+
+Only after explicit public release approval for that build, use the printed tag, attach the unchanged ZIP, and include the marker from `release-notes.md` unchanged in the GitHub release description. Leave draft and prerelease off when ready to distribute. Pushing source alone never publishes an update. Run `python3 tests/mac_update_smoke.py` after a locally signed development build to exercise native replacement using temporary apps and a unique bundle identifier.
 
 ### Developer ID signing
 

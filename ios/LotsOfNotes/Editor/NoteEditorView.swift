@@ -1,6 +1,6 @@
 import SwiftUI
 import QuickLook
-import SafariServices
+import WebKit
 
 private struct AttachmentFilePicker: UIViewControllerRepresentable {
     let url: URL
@@ -10,10 +10,25 @@ private struct AttachmentFilePicker: UIViewControllerRepresentable {
     func updateUIViewController(_ controller: UIDocumentPickerViewController, context: Context) {}
 }
 
-private struct VideoPlayerSheet: UIViewControllerRepresentable {
+// The online player has no editor message handlers or access to the library.
+private struct VideoPlayerSheet: UIViewRepresentable {
     let url: URL
-    func makeUIViewController(context:Context) -> SFSafariViewController { SFSafariViewController(url:url) }
-    func updateUIViewController(_ controller:SFSafariViewController,context:Context) {}
+    func makeUIView(context:Context) -> WKWebView {
+        let config=WKWebViewConfiguration()
+        config.websiteDataStore = .nonPersistent()
+        config.allowsInlineMediaPlayback=true
+        config.allowsPictureInPictureMediaPlayback=true
+        let view=WKWebView(frame:.zero,configuration:config)
+        let html="""
+        <meta name="viewport" content="width=device-width,initial-scale=1">
+        <body style="margin:0;background:black">
+        <iframe src="\(url.absoluteString)" style="width:100%;height:100%;border:0"
+          allow="fullscreen; picture-in-picture; encrypted-media" allowfullscreen></iframe>
+        """
+        view.loadHTMLString(html,baseURL:URL(string:"https://net.lotsofnotes.ios/"))
+        return view
+    }
+    func updateUIView(_ view:WKWebView,context:Context) {}
 }
 
 struct NoteEditorView<LibraryActions: View>: View {
@@ -156,6 +171,7 @@ struct NoteEditorView<LibraryActions: View>: View {
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .background {
+                writer.discardRecording(notify:true)
                 writer.finishPick(nil)
                 if writer.sheet == .pickNote { writer.sheet = nil }
                 if privacy.appLockEnabled || privacy.isProtected(noteID:noteID) {
