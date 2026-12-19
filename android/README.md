@@ -6,7 +6,7 @@ This is a development build for Android 10 and later with a current Android Syst
 
 Use the paperclip and choose a file to attach audio or video. Tap Play on a downloaded attachment. Tap **1×** to change speed or drag the timeline to seek. Keep the note open to listen in the background. Closing or locking the note stops playback.
 
-For audio, choose **… → Compact** for a single play/pause button beside the attachment menu. Switch back to **Player** to see the timeline without interrupting playback.
+For audio, choose **… → Compact** for a play/pause button beside the filename and attachment menu. Switch back to **Player** to see the timeline without interrupting playback.
 
 Open an audio or video attachment’s **…** menu and choose **Text link** to show only the filename and attachment controls. Tap the filename to play it temporarily, then choose **Hide player**. Choose **… → Player** to keep the controls visible. In a read-only note, changes last only for that view.
 

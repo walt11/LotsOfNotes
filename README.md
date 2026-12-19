@@ -14,7 +14,7 @@ The [Android development build](android/README.md) supports Android 10 and later
 
 Use the paperclip to attach a local audio or video file. On mobile, use **Photo library** for videos or **Choose file** for audio and video. Download missing attachments before going offline. Tap Play in the note to start. Drag the timeline, change speed with **1×**, or adjust volume. On iOS, use the device volume buttons for video. The last playback position stays on this device.
 
-For audio, choose **… → Compact** for a single play/pause button beside the attachment menu. Switch back to **Player** to see the timeline without interrupting playback.
+For audio, choose **… → Compact** for a play/pause button beside the filename and attachment menu. Switch back to **Player** to see the timeline without interrupting playback.
 
 Open an audio or video attachment’s **…** menu and choose **Text link** to show only the filename and attachment controls. Tap the filename to play it temporarily, then choose **Hide player**. Choose **… → Player** to keep the controls visible. In a read-only note, changes last only for that view.
 
@@ -96,7 +96,7 @@ In **Find and Replace**, enable **Match case** or **Whole words** to narrow matc
 
 ### Library and search
 
-On Mac, pinch the trackpad, hold Shift and scroll a mouse wheel, or press Shift with plus or minus to zoom the workspace. When typing, use Command with plus or minus or Shift with the numeric keypad so you can still enter `+` and `_`. Click the zoom percentage or press Command–0 to restore 100%. In **Settings → Appearance → Shift + scroll**, choose **Scroll horizontally** to use wide tables without zooming. Zoom leaves note formatting unchanged.
+On Mac, pinch the trackpad, hold Shift and scroll a mouse wheel, or press Shift with plus or minus to zoom only the note title and contents. When typing, use Command with plus or minus or Shift with the numeric keypad so you can still enter `+` and `_`. Click the zoom percentage or press Command–0 to restore 100%. In **Settings → Appearance → Shift + scroll**, choose **Scroll horizontally** to use wide tables without zooming. Zoom leaves note formatting unchanged.
 
 Toggle the sidebar with the toolbar button or **View → Toggle Sidebar**. It opens over the library in narrow windows. Use the chevrons to collapse sections and expand notebook trees. Drag pane dividers to resize, or choose **View → Reset Pane Widths**. The list’s **Sort and display notes** menu switches between previews and compact rows and sets sorting for the current notebook or tag. Pin a note to group it above others or click its star for **Quick Access**.
 

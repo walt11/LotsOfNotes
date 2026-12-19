@@ -521,10 +521,12 @@ async function runMediaRegression() {
         editor.open({...note,body:compactBody},{readOnly:false});
         await until(()=>q('.lon-file[data-audio-button] audio')?.duration>1);
         const shown=sel=>q(sel)?.getBoundingClientRect().width>0;
-        assert(shown('.lon-play') && shown('.lon-file-more') && !shown('.lon-file-open') &&
+        assert(shown('.lon-play') && shown('.lon-file-more') && shown('.lon-file-open') &&
             !shown('.lon-timeline') && !shown('.lon-screen') && !shown('.lon-file-grip') &&
             !shown('[title="Playback speed"]'),'Unexpected compact controls');
-        assert(q('.lon-file').getBoundingClientRect().width<120,'Oversized compact player');
+        const playRect=q('.lon-play').getBoundingClientRect(), nameRect=q('.lon-file-open').getBoundingClientRect();
+        assert(q('.lon-file-open').textContent==='Tone.wav' && nameRect.left>=playRect.right &&
+            nameRect.top<playRect.bottom && nameRect.bottom>playRect.top,'Compact filename missing or misplaced');
         assert(q('.lon-play').getAttribute('aria-label').includes('Tone.wav'),'Missing accessible file name');
         style('Player');
         assert(shown('.lon-timeline'),'Player controls did not return');

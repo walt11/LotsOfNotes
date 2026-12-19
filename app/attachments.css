@@ -289,12 +289,14 @@ dialog.lon-crop { padding:0; border:none; border-radius:18px; color:#fff; backgr
   width:auto;flex-direction:row;align-items:center;padding:0;gap:2px;
   border:none;background:none;vertical-align:middle;
 }
-#lots-app .lon-file[data-audio-button] .lon-file-header {padding:0;flex:none}
-#lots-app .lon-file[data-audio-button] .lon-file-header > :not(.lon-file-more),
+#lots-app .lon-file[data-audio-button] .lon-file-header {padding:0;flex:0 1 auto;flex-wrap:nowrap;gap:4px}
+#lots-app .lon-file[data-audio-button] .lon-file-open {flex:0 1 auto;text-decoration:none}
+#lots-app .lon-file[data-audio-button] .lon-file-more {flex:none}
+#lots-app .lon-file[data-audio-button] .lon-file-header > :not(.lon-file-more,.lon-file-open),
 #lots-app .lon-file[data-audio-button] .lon-screen,
 #lots-app .lon-file[data-audio-button] .lon-transport > :not(.lon-play),
 #lots-app .lon-file[data-audio-button] .lon-repeat {display:none}
-#lots-app .lon-file[data-audio-button] .lon-av-player {order:-1;min-width:36px}
+#lots-app .lon-file[data-audio-button] .lon-av-player {order:-1;flex:none;min-width:36px}
 #lots-app .lon-file[data-audio-button] .lon-transport {padding:0;justify-content:start}
 #lots-app .lon-file[data-audio-button] [role=status]:not(:empty) {display:block;max-width:240px;overflow-wrap:anywhere}
 @media (pointer:coarse) {
