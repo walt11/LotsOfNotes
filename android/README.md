@@ -1,10 +1,16 @@
 # Lots of Notes for Android
 
-This is a development build for Android 10 and later with a current Android System WebView. It has a separate application ID, `net.lotsofnotes.android`. Build 15 uses version name 1.1. No Play Console release or production signing identity is configured.
+This is a development build for Android 10 and later with a current Android System WebView. It has a separate application ID, `net.lotsofnotes.android`. Build 16 uses version name 1.1. No Play Console release or production signing identity is configured.
 
 ## Media in notes
 
 Use the paperclip and choose a file to attach audio or video. Tap Play on a downloaded attachment. Tap **1×** to change speed or drag the timeline to seek. Keep the note open to listen in the background. Closing or locking the note stops playback.
+
+For audio, choose **… → Compact** for a single play/pause button beside the attachment menu. Switch back to **Player** to see the timeline without interrupting playback.
+
+Open an audio or video attachment’s **…** menu and choose **Text link** to show only the filename and attachment controls. Tap the filename to play it temporarily, then choose **Hide player**. Choose **… → Player** to keep the controls visible. In a read-only note, changes last only for that view.
+
+AMR narrowband and wideband recordings (including .amr and .awb) play offline after download. The player decodes a temporary copy on the device and keeps the original attachment intact. Decoded AMR audio is limited to 96 MiB, approximately 104 minutes for narrowband and 52 minutes for wideband. Use the attachment menu to save longer recordings.
 
 Use **↶10** and **10↷** to skip ten seconds in either direction. Tap a point on the audio waveform to jump there. **Mute** silences the player and **Unmute** restores the previous volume.
 

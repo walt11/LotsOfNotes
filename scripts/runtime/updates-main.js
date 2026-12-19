@@ -54,9 +54,10 @@ function install({app, ipcMain, trustedWorkspace, root, writingPanes, shellWindo
       message:'Lots of Notes ' + available.version + ' (build ' + available.build + ')',
       detail:ready ? 'The update is ready. It will install when you quit.' : 'A stable update is available.',
       buttons:[ready ? 'Restart and Update' : 'Download Update','Later'],cancelId:1,defaultId:1});
-    if (response === 0) await (ready ? quit(true) : check(true,true));
+    if (response === 0) await (ready ? quit(true) : check('download',true));
   }
-  async function check(manual, requested = false) {
+  async function check(source, requested = false) {
+    const manual = source !== 'automatic';
     if (!enabled || busy) { if (manual) alert(message); return; }
     if (ready) return prompt();
     busy = true;
@@ -68,8 +69,10 @@ function install({app, ipcMain, trustedWorkspace, root, writingPanes, shellWindo
       failure = 'Could not save update settings. Check available disk space and folder permissions.';
       prefs.checked = Date.now();
       save();
-      if (!available) message = 'You’re up to date.';
-      else if (requested || (prefs.automatic && prefs.download)) {
+      if (!available) {
+        message = 'You’re up to date.';
+        if (source === 'settings') return;
+      } else if (requested || (prefs.automatic && prefs.download)) {
         failure = 'Could not create a temporary update folder. Check available disk space.';
         const folder = fs.mkdtempSync(path.join(app.getPath('temp'),'lots-stable-'));
         try {
@@ -106,7 +109,7 @@ function install({app, ipcMain, trustedWorkspace, root, writingPanes, shellWindo
         prefs[action] = value;
         save();
       }
-      if (action === 'check') void check(true,!!available);
+      if (action === 'check') void check('settings',!!available);
       if (action === 'restart' && ready) void quit(true);
     }
     return status();
@@ -123,13 +126,13 @@ function install({app, ipcMain, trustedWorkspace, root, writingPanes, shellWindo
       const now = Date.now();
       if (prefs.automatic && !ready && !busy && workspace().length &&
           (now - prefs.checked >= 86400000 || now < prefs.checked) && now - lastAttempt >= 3600000)
-        void check(false);
+        void check('automatic');
     };
     app.whenReady().then(() => {
       setTimeout(tick,30000).unref();
       setInterval(tick,300000).unref();
     });
   }
-  return () => check(true);
+  return () => check('menu');
 }
 module.exports = {install};

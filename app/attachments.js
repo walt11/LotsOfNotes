@@ -185,9 +185,18 @@
     function defaultMode(r) {
       return ['image','xps','pdf'].includes(r.info.kind) ? 'medium' : 'text';
     }
+    function displayStyle(r) {
+      return (!editable() ? r.sessionStyle : undefined) ?? r.chip.dataset.lonAttachmentStyle;
+    }
+    function mediaLink(r) {
+      return displayStyle(r)==='compact' && !!window.LotsMedia?.type(r.info);
+    }
+    function audioButton(r) {
+      return displayStyle(r)==='audio-button' && window.LotsMedia?.type(r.info).startsWith('audio/');
+    }
     function layoutFor(r) {
       if (r.media || r.info.kind === 'image') return '';
-      const layout = (!editable() ? r.sessionStyle : undefined) ?? r.chip.dataset.lonAttachmentStyle;
+      const layout = displayStyle(r);
       // Old notes stored only the size. Keep text links compact and honor
       // existing preview sizes without rewriting the saved attachment.
       if (r.info.kind === 'xps' && r.sessionMode && r.sessionMode !== 'text') return 'preview';
@@ -272,7 +281,7 @@
         panel.append(b);
         return b;
       }
-      item(r.media ? 'Open original…' : r.info.kind === 'xps' ? 'Open original externally…' : r.frame ? 'Open original' : r.info.kind === 'image' ? 'Open image' : 'Open attachment', () => { dismiss(); acquire(r,true); });
+      item(window.LotsMedia?.type(r.info) ? 'Open original…' : r.info.kind === 'xps' ? 'Open original externally…' : r.frame ? 'Open original' : r.info.kind === 'image' ? 'Open image' : 'Open attachment', () => { dismiss(); acquire(r,true); });
       if (r.info.kind === 'image' && r.chip.dataset.lonImage && editable() && options.editPhoto) {
         async function edit(reset) {
           dismiss();
@@ -317,8 +326,11 @@
       if (r.info.kind !== 'image') {
         const filename = element('span','lon-file-filename',r.name);
         panel.prepend(filename);
-        if (!r.media) panel.append(element('span','lon-file-section',editable() ? 'Display style' : 'Display style for this view'));
-        for (const [style,label] of r.media ? [] : layouts) {
+        const media=window.LotsMedia?.type(r.info);
+        const mediaChoices=[['','Player'],['compact','Text link']];
+        if (media?.startsWith('audio/')) mediaChoices.splice(1,0,['audio-button','Compact']);
+        panel.append(element('span','lon-file-section',editable() ? 'Display style' : 'Display style for this view'));
+        for (const [style,label] of media ? mediaChoices : layouts) {
           if (style === 'preview' && !renderable(r) && !r.info.previewSupported) continue;
           const b = item(label, () => {
             dismiss();
@@ -326,6 +338,7 @@
             // renders a thumbnail, but can have a larger saved size to keep.
             const size = style === 'preview' && r.chip.dataset.lonAttachmentMode === 'thumbnail'
               ? 'medium' : '';
+            r.expandedMedia=false;
             if (editable() && options.setStyle) {
               r.sessionMode = '';
               r.sessionStyle = undefined;
@@ -336,8 +349,9 @@
             }
             updateMode(r);
           });
-          b.dataset.layout = style;
-          b.setAttribute('aria-pressed',String(style === layoutFor(r)));
+          b.dataset.layout = media && !style ? 'player' : style;
+          const chosen=media ? (audioButton(r)?'audio-button':mediaLink(r)?'compact':'') : layoutFor(r);
+          b.setAttribute('aria-pressed',String(style === chosen));
         }
       }
       if ((r.info.kind === 'image' || layoutFor(r) === 'preview') && r.verified && renderable(r)) {
@@ -651,7 +665,7 @@
           failedDownloads.has(r.id) || transfers.has(r.id) || !live(r)) return false;
       if (openNoteDownloads()) return true;
       return downloadMode() === 'visible' && r.inViewport && r.visible && !document.hidden &&
-        !r.chip.closest('[inert],[hidden]') && (window.LotsMedia?.type(r.info) || (r.info.previewSupported === true && modeFor(r) !== 'text'));
+        !r.chip.closest('[inert],[hidden]') && ((window.LotsMedia?.type(r.info) && !mediaLink(r)) || (r.info.previewSupported === true && modeFor(r) !== 'text'));
     }
     function cancelAuto(r) {
       r.autoTicket = null;
@@ -719,7 +733,7 @@
       r.download.textContent = label[state] || '';
       r.download.setAttribute('aria-label', (label[state] || 'Download')+' '+r.label);
       r.open.disabled = state === 'encrypted';
-      const verb = r.media ? 'Play ' : r.info.kind === 'xps' ? 'Preview inline ' :
+      const verb = (r.media || (!state && mediaLink(r))) ? 'Play ' : r.info.kind === 'xps' ? 'Preview inline ' :
         state && state !== 'encrypted' ? 'Download and open ' : 'Open ';
       if (!state && r.info.kind === 'xps' && (r.previewFailed || r.info.state !== 'ready')) {
         r.transfer.hidden = false;
@@ -907,8 +921,39 @@
       if (next === r.page) return;
       r.deferred = false; request(r,next);
     }
+    function removePlayer(r) {
+      r.media?.destroy();
+      r.media=null;
+      r.collapseMedia?.remove();
+      r.collapseMedia=null;
+      r.widget?.removeAttribute('data-media');
+    }
+    function updatePlayer(r) {
+      const link=mediaLink(r);
+      if (!link) r.expandedMedia=false;
+      const show=(!link || r.expandedMedia) && r.info.local && !cacheState(r) &&
+        window.LotsMedia?.type(r.info) && window.notesAPI?.mediaRange;
+      if (!show || (!!r.collapseMedia !== link && r.media)) removePlayer(r);
+      if (!show || r.media) return;
+      r.media=window.LotsMedia.mount(r.widget,r.info,r.noteId,()=>live(r));
+      r.widget.setAttribute('data-media','');
+      if (link) {
+        const close=control('Hide player','Hide player');
+        close.className='lon-hide-player';
+        r.collapseMedia=close;
+        close.onclick=e=>{
+          e.stopPropagation();
+          r.expandedMedia=false;
+          updateMode(r);
+        };
+        r.widget.append(close);
+      }
+    }
     function updateMode(r) {
       if (!r.widget || !live(r)) return;
+      updatePlayer(r);
+      // Keep the same playback session when switching between player sizes.
+      r.widget.toggleAttribute('data-audio-button',!!r.media && audioButton(r));
       const mode = renderable(r) ? modeFor(r) : 'text';
       const image = r.info.kind === 'image';
       const original = image && mode !== 'text' && (!editable() && r.sessionMode
@@ -959,7 +1004,14 @@
         e.preventDefault();
         if (r.media) r.media.play();
         else if (window.LotsMedia?.type(r.info)) {
-          acquire(r,false).then(()=>{if (live(r)) r.media?.play();});
+          const play=()=>{
+            if (!live(r) || cacheState(r)) return;
+            r.expandedMedia=mediaLink(r);
+            updateMode(r);
+            r.media?.play();
+          };
+          if (cacheState(r)) acquire(r,false).then(play);
+          else play();
         }
         else if (r.info.kind === 'xps') previewXPS(r);
         else acquire(r,true);
@@ -1047,16 +1099,10 @@
         r.page = 1; r.total = 0;
       }
       if (!transferStates.has(info.state)) {r.downloadError = ''; failedDownloads.delete(r.id);}
-      const media = info.local && !transferStates.has(info.state) && window.LotsMedia?.type(info);
-      if (r.media && (!media || r.info.size !== info.size || r.info.mime !== info.mime)) {
-        r.media.destroy(); r.media=null;
-      }
+      if (r.media && (r.info.size!==info.size || r.info.mime!==info.mime || r.info.title!==info.title))
+        removePlayer(r);
       r.info = info;
       build(r);
-      if (media && !r.media && window.notesAPI?.mediaRange) {
-        r.media = window.LotsMedia.mount(r.widget,info,r.noteId,()=>live(r));
-      }
-      r.widget.toggleAttribute('data-media',!!r.media);
       r.name = info.title?.trim() || r.name;
       r.meta.textContent = description(info);
       updateMode(r);
@@ -1127,7 +1173,7 @@
       cancelAuto(r);
       clearTimeout(r.poll);
       r.nameObserver?.disconnect();
-      r.media?.destroy();
+      removePlayer(r);
       release(r); r.widget?.remove();
       if (r.attrs) {
         for (const [name,value] of [['role',r.attrs.role],['tabindex',r.attrs.tab],['contenteditable',r.attrs.editable]]) {

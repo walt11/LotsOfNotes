@@ -19,8 +19,8 @@ MAC_NAME = "LotsOfNotes"
 PRODUCT_NAME = "Lots of Notes"
 BUNDLE_ID = "net.lotsofnotes.mac-desktop"
 VERSION = "3.7.24"
-APP_VERSION = "1.1.3"
-APP_BUILD = "54"
+APP_VERSION = "1.1.4"
+APP_BUILD = "55"
 EXPECTED_HEADER = "d85f871a957954e20d13b017ed8e845097d1a6396a404b72a7afd8bfeb674343"
 BLOCK_SIZE = 4 * 1024 * 1024
 
@@ -138,7 +138,7 @@ html[data-lots-window] body > :not(#lots-app) { display:none !important }
         tags.append((folder / 'view.html').read_text())
     for name in ['menu-keys.js', 'privacy.js', 'publish.js', 'account.js', 'templates.js', 'history.js',
                  'organization.js', 'import-upnote.js', 'markdown.js', 'portable-format.js', 'portable.js', 'export.js', 'adapter.js', 'formula.js', 'popovers.js',
-                 'xps.js', 'media.js', 'attachments.js', 'table-editor.js', 'vendor/highlight.min.js', 'code-syntax.js', 'editor.js',
+                 'xps.js', 'vendor/amr-core.min.js', 'media.js', 'attachments.js', 'table-editor.js', 'vendor/highlight.min.js', 'code-syntax.js', 'editor.js',
                  'library-state.js', 'note-tools.js', 'inspector.js', 'writing-settings.js', 'tutorial.js',
                  'saved-searches.js', 'conflict-compare.js', 'find-replace.js', 'clipper.js', 'notebook-covers.js', 'app.js']:
         if name == 'menu-keys.js' or (folder / name).exists():

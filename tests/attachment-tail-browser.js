@@ -440,16 +440,22 @@ async function runMediaRegression() {
         Array.from(label).forEach((c,i)=>tone[offset+i]=c.charCodeAt(0));
     [32036,16,65537,8000,16000,1048578,32000].forEach((v,i)=>view.setUint32([4,16,20,24,28,32,40][i],v,true));
     for(let i=0;i<16000;i++) view.setInt16(44+2*i,Math.sin(i*0.3)*1200,true);
-    let position=0.5, mode='audio', changes=0, editor;
+    const amr=new Uint8Array(6+100*13);
+    amr.set([35,33,65,77,82,10]);
+    for(let n=6;n<amr.length;n+=13) amr[n]=4;
+    let position=0.5, mode='audio', changes=0, reads=0, editor;
     try {
         window.notesAPI={...original,audio:null,mediaPosition:async(_,value)=>position=value??position,
             mediaRange:async(r,n,size,offset,length)=>{
-                assert(n===id && r===file && size===tone.length,'Wrong media reference');
-                return tone.slice(offset,offset+length);
+                reads++;
+                const bytes=mode==='amr'?amr:tone;
+                assert(n===id && r===file && size===bytes.length,'Wrong media reference');
+                return bytes.slice(offset,offset+length);
             }};
         editor=window.LotsEditor.mount(host,{onChange:()=>changes++,attachmentInfo:async rid=>({
-            id:rid,title:mode==='audio'?'Tone.wav':'Clip.mp4',size:mode==='audio'?tone.length:20000000,
-            mime:mode==='audio'?'audio/wav':'video/mp4',kind:'file',local:true,state:'unsupported'}),
+            id:rid,title:mode==='amr'?'Memo.AMR':mode==='audio'?'Tone.wav':'Clip.mp4',
+            size:mode==='amr'?amr.length:mode==='audio'?tone.length:20000000,
+            mime:mode==='amr'?'application/octet-stream':mode==='audio'?'audio/wav':'video/mp4',kind:'file',local:true,state:'unsupported'}),
             previewAttachment:async()=>null});
         const q=s=>host.querySelector(s);
         const note={id,title:'Media',markupLanguage:2,body:'<p><a href=":/'+file+'">Attachment</a></p>'};
@@ -485,11 +491,57 @@ async function runMediaRegression() {
         q('[title="Unmute"]').click();
         assert(!player.muted && +volume.value===.4,'Volume restore failed');
         assert(!changes && !editor.snapshot().body.includes('lon-av-player'),'Media controls changed note content');
+        function style(label) {
+            q('.lon-file-more').click();
+            if (mode==='video') assert(!q('[title="Compact"]'),'Audio button offered for video');
+            const choice=q('[title="'+label+'"]');
+            assert(choice,'Missing media display choice '+label);
+            choice.click();
+        }
+        style('Text link');
+        assert(!q('.lon-av-player') && !player.getAttribute('src'),'Text link retained its audio player');
+        const body=editor.snapshot().body;
+        assert(body.includes('data-lon-attachment-style="compact"'),'Missing saved media style '+body);
+        const before=reads;
+        editor.open({...note,body},{readOnly:false});
+        await until(()=>q('.lon-file[data-layout="compact"]'));
+        assert(!q('audio') && reads===before,'Reopened link loaded audio');
+        const priorChanges=changes;
+        q('.lon-file-open').click();
+        await until(()=>q('audio')?.duration>1);
+        q('.lon-hide-player').click();
+        assert(!q('audio') && !q('.lon-hide-player') && changes===priorChanges && editor.snapshot().body===body,'Temporary play rewrote note');
+        style('Player');
+        await until(()=>q('audio'));
+        assert(!editor.snapshot().body.includes('data-lon-attachment-style'),'Player choice did not persist');
+        const same=q('audio');
+        style('Compact');
+        const compactBody=editor.snapshot().body;
+        assert(compactBody.includes('data-lon-attachment-style="audio-button"') && q('audio')===same,'Compact interrupted audio or did not persist');
+        editor.open({...note,body:compactBody},{readOnly:false});
+        await until(()=>q('.lon-file[data-audio-button] audio')?.duration>1);
+        const shown=sel=>q(sel)?.getBoundingClientRect().width>0;
+        assert(shown('.lon-play') && shown('.lon-file-more') && !shown('.lon-file-open') &&
+            !shown('.lon-timeline') && !shown('.lon-screen') && !shown('.lon-file-grip') &&
+            !shown('[title="Playback speed"]'),'Unexpected compact controls');
+        assert(q('.lon-file').getBoundingClientRect().width<120,'Oversized compact player');
+        assert(q('.lon-play').getAttribute('aria-label').includes('Tone.wav'),'Missing accessible file name');
+        style('Player');
+        assert(shown('.lon-timeline'),'Player controls did not return');
+        mode='amr';
+        editor.open(note,{readOnly:false});
+        await until(()=>q('audio')?.duration>1);
+        assert(Math.abs(q('audio').duration-2)<.05,'AMR duration');
         mode='video';
         editor.open(note,{readOnly:true});
         await until(()=>q('video'));
         assert(!player.getAttribute('src'),'Player was not released');
         assert(q('video').controls && q('video').playsInline && q('[title="Full screen"]'),'Missing video controls');
+        const count=changes;
+        style('Text link');
+        assert(!q('video') && changes===count,'Read-only video link');
+        style('Player');
+        assert(q('video') && changes===count,'Read-only video player');
         window.dispatchEvent(new Event('lots-privacy-change'));
         assert(!q('video'),'Locked media was retained');
         return 'Inline audio, waveform, resume, speed, seeking, read-only video and privacy cleanup passed.';

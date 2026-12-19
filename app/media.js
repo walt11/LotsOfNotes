@@ -13,10 +13,65 @@
   function type(info) {
     const ext = info.title?.split('.').pop().toLowerCase();
     const mime = (info.mime || '').split(';')[0].toLowerCase();
+    if (ext==='amr' || ext==='awb' || /^audio\/(?:x-)?amr(?:-wb)?$/.test(mime.trim())) return 'audio/amr';
     if (/^(audio|video)\//.test(mime)) return mime;
     const format = {m4a:'audio/mp4',mp3:'audio/mpeg',wav:'audio/wav',aac:'audio/aac',flac:'audio/flac',
       oga:'audio/ogg',ogg:'audio/ogg',opus:'audio/ogg',mp4:'video/mp4',m4v:'video/mp4',mov:'video/quicktime',webm:'video/webm'};
     return Object.hasOwn(format,ext) ? format[ext] : '';
+  }
+  function wavHeader(bytes,sampleRate) {
+    const header=new DataView(new ArrayBuffer(44));
+    const text=(index,s)=>Array.from(s).forEach((c,i)=>header.setUint8(index+i,c.charCodeAt(0)));
+    const word=(i,v)=>header.setUint32(i,v,true);
+    text(0,'RIFF');word(4,bytes+36);text(8,'WAVEfmt ');word(16,16);
+    word(20,65537);word(24,sampleRate);word(28,2*sampleRate);
+    word(32,2+(16<<16));text(36,'data');word(40,bytes);
+    return header;
+  }
+  // AMR files use a magic header followed by 20 ms mono speech frames.
+  // Decode into a temporary PCM WAV. Never replace the original attachment.
+  async function decodeAMR(bytes,valid,progress) {
+    const magic=String.fromCharCode(...bytes.subarray(0,9));
+    const wide=magic.startsWith('#!AMR-WB\n');
+    if (!wide && !magic.startsWith('#!AMR\n')) throw Error('Invalid AMR header');
+    const first=wide?9:6, samples=wide?320:160, rate=samples*50;
+    const sizes=wide?[18,24,33,37,41,47,51,59,61,6,0,0,0,0,1,1]:
+      [13,14,16,18,20,21,27,32,6,0,0,0,0,0,0,1];
+    let frames=0;
+    for (let i=first;i<bytes.length;) {
+      const size=sizes[(bytes[i]>>3)&15];
+      if (bytes[i]&0x83 || !size || i+size>bytes.length) throw Error('Invalid AMR frame');
+      if (++frames*samples*2>96*MB) throw Error('AMR duration');
+      i+=size;
+    }
+    if (!frames) throw Error('Empty AMR file');
+    const core=window.LotsAMRCore(), codec=wide?core.wb:core.nb;
+    const handle=codec.init(), input=core.alloc(64);
+    if (!handle || !input) throw Error('AMR allocation');
+    const heap=new Uint8Array(core.buffer), parts=[wavHeader(frames*samples*2,rate)];
+    let offset=first, last=performance.now();
+    try {
+      for (let i=0;i<frames;) {
+        if (!valid()) return null;
+        const block=new Int16Array(Math.min(50,frames-i)*samples);
+        for (let j=0;j<block.length;j+=samples,i++) {
+          const size=sizes[(bytes[offset]>>3)&15];
+          heap.fill(0,input,input+64);
+          heap.set(bytes.subarray(offset,offset+size),input);
+          if (codec.decode(handle,input,size)!==samples) throw Error('AMR decoding');
+          const pcm=new Float32Array(core.buffer,codec.output(),samples);
+          for (let k=0;k<samples;k++) block[j+k]=Math.max(-32768,Math.min(32767,Math.round(pcm[k]*32768)));
+          offset+=size;
+        }
+        parts.push(block);
+        if (performance.now()-last>15) {
+          progress(Math.floor(100*i/frames));
+          await new Promise(resolve=>setTimeout(resolve,0));
+          last=performance.now();
+        }
+      }
+      return new Blob(parts,{type:'audio/wav'});
+    } finally {codec.close(handle);core.free(input);}
   }
   function node(parent,tag,label,text) {
     const el = document.createElement(tag);
@@ -50,7 +105,8 @@
   }
   function mount(parent,info,note,live) {
     const api = window.notesAPI, id=info.id, mime=type(info), video=mime.startsWith('video/');
-    const native = !video && api.audio;
+    const amr=mime==='audio/amr';
+    const native = !video && !amr && api.audio;
     const box=node(parent,'span'); box.className='lon-av-player';
     box.contentEditable='false';
     const valid=()=>!disposed && box.isConnected && live();
@@ -85,7 +141,7 @@
     const gain=node(row,'input','Volume');
     gain.type='range'; gain.min=0;gain.max=1;gain.step=0.05;gain.value=1;
     // iOS video uses system volume. Muting is supported independently.
-    if (video && api.audio && !api.pip) gain.hidden=true;
+    if (!native && api.audio && !api.pip) gain.hidden=true;
     // Repeat settings belong to this player only. Never serialize them to the note.
     let start=null, end=null, whole=false, loopTimer;
     const repeat=node(timeline,'button','Repeat options','Repeat');
@@ -158,7 +214,12 @@
     };
     setRepeat(null,null);
     const message=node(box,'span'); message.setAttribute('role','status');
-    function fail() { if(valid()) message.textContent='Cannot play this format here. Use … to save the original.'; }
+    function fail(error) {
+      if (!valid()) return;
+      if (error?.message==='AMR duration') message.textContent='This recording is too long to decode here. Use … to save the original.';
+      else if (error?.name==='NotAllowedError') message.textContent='Tap Play to start playback.';
+      else message.textContent='Cannot play this format here. Use … to save the original.';
+    }
     function paint() {
       seek.disabled=back.disabled=forward.disabled=mark.disabled=!duration;
       seek.setAttribute('aria-valuetext',clock(time)+' of '+clock(duration));
@@ -234,7 +295,9 @@
           if (!native) message.textContent='Loading '+Math.floor(100*offset/info.size)+'%';
         }
         if (!valid()) return;
-        const blob=new Blob(parts,{type:mime});
+        const blob=amr ? await decodeAMR(new Uint8Array(await new Blob(parts).arrayBuffer()),valid,
+          percent=>{message.textContent='Decoding audio '+percent+'%';}) : new Blob(parts,{type:mime});
+        if (!valid() || !blob) return;
         if (wave) void waveform(blob,wave);
         if (!player) return;
         const resume=await api.mediaPosition(id).catch(()=>0);
@@ -263,7 +326,7 @@
           if (!url) await read();
           if (valid() && active===controller) await player.play();
         }
-      } catch {fail();} finally {play.disabled=false;}
+      } catch (error) {fail(error);} finally {play.disabled=false;}
     };
     seek.oninput=()=>{
       time=+seek.value;
@@ -328,15 +391,17 @@
     }
     paint();
     let observer;
-    if (info.size<=12*MB) {
+    if (info.size<=(amr?0.5:12)*MB) {
       const schedule=()=>{
         observer?.disconnect();
-        prefetch=prefetch.then(()=>{if(valid() && !pending) return read();}).catch(()=>{if(!native)fail();});
+        prefetch=prefetch.then(()=>{if(valid() && !pending) return read();}).catch(error=>{if(!native)fail(error);});
       };
       if (typeof IntersectionObserver==='function') {
         observer=new IntersectionObserver(entries=>{if(entries.some(entry=>entry.isIntersecting)) schedule();});
         observer.observe(box);
       } else schedule();
+    } else if (amr && info.size>10*MB) {
+      fail(Error("AMR duration")); play.disabled=true;
     } else if (!native && info.size>256*MB) {
       message.textContent='Over the 256 MiB playback limit. Use … to save the original.';
       play.disabled=true;
@@ -467,13 +532,8 @@
     if (action!=='finish') return;
     const bytes=chunks.reduce((sum,part)=>sum+part.byteLength,0);
     if (!bytes) throw Error('Record a little longer before saving.');
-    const header=new DataView(new ArrayBuffer(44));
-    const text=(index,s)=>Array.from(s).forEach((c,i)=>header.setUint8(index+i,c.charCodeAt(0)));
-    const word=(i,v)=>header.setUint32(i,v,true);
-    text(0,'RIFF');word(4,bytes+36);text(8,'WAVEfmt ');word(16,16);
-    word(20,65537);word(24,ctx.sampleRate);word(28,2*ctx.sampleRate);
-    word(32,2+(16<<16));text(36,'data');word(40,bytes);
+    const header=wavHeader(bytes,ctx.sampleRate);
     return attach(id,new File([header,...chunks],'Voice memo '+Date.now()+'.wav',{type:'audio/wav'}));
   }
-  window.LotsMedia={type,mount,record,voice,cancel:()=>recording?.(),pause:()=>active?.pause()};
+  window.LotsMedia={type,decodeAMR,mount,record,voice,cancel:()=>recording?.(),pause:()=>active?.pause()};
 })();

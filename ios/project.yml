@@ -47,6 +47,10 @@ targets:
         buildPhase: resources
       - path: ../app/xps.js
         buildPhase: resources
+      - path: ../app/vendor/amr-core.min.js
+        buildPhase: resources
+      - path: ../app/vendor/amr-LICENSE.txt
+        buildPhase: resources
       - path: ../app/media.js
         buildPhase: resources
       - path: ../app/attachments.js

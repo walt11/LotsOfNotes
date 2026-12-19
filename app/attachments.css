@@ -281,3 +281,22 @@ dialog.lon-crop { padding:0; border:none; border-radius:18px; color:#fff; backgr
   background:#146bc2;color:white;
 }
 #lots-app .lon-timeline {flex-wrap:wrap}
+#lots-app .lon-file .lon-hide-player {color:var(--accent,#146bc2);padding:6px 10px;font-size:13px;}
+
+/* Compact audio retains the file menu and any errors. Hide the other controls
+   from both the visual layout and keyboard navigation. */
+#lots-app .lon-file[data-audio-button] {
+  width:auto;flex-direction:row;align-items:center;padding:0;gap:2px;
+  border:none;background:none;vertical-align:middle;
+}
+#lots-app .lon-file[data-audio-button] .lon-file-header {padding:0;flex:none}
+#lots-app .lon-file[data-audio-button] .lon-file-header > :not(.lon-file-more),
+#lots-app .lon-file[data-audio-button] .lon-screen,
+#lots-app .lon-file[data-audio-button] .lon-transport > :not(.lon-play),
+#lots-app .lon-file[data-audio-button] .lon-repeat {display:none}
+#lots-app .lon-file[data-audio-button] .lon-av-player {order:-1;min-width:36px}
+#lots-app .lon-file[data-audio-button] .lon-transport {padding:0;justify-content:start}
+#lots-app .lon-file[data-audio-button] [role=status]:not(:empty) {display:block;max-width:240px;overflow-wrap:anywhere}
+@media (pointer:coarse) {
+  #lots-app .lon-file[data-audio-button] .lon-transport .lon-play {width:44px;min-height:44px}
+}

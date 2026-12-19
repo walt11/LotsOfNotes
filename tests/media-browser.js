@@ -91,7 +91,39 @@ async function exerciseMacMedia() {
         const video=find('video');
         editor.clear();
         if (!video.paused || video.hasAttribute('src')) throw Error('Video remained active after close');
-        return 'PASS: synthetic microphone recording, real resource save, audio transport, offline video decode and cleanup';
+        for (const wide of [false,true]) {
+            const magic=new TextEncoder().encode(wide?'#!AMR-WB\n':'#!AMR\n');
+            const size=wide?18:13, bytes=new Uint8Array(magic.length+100*size);
+            bytes.set(magic);
+            for(let i=magic.length;i<bytes.length;i+=size) bytes[i]=4;
+            const title=wide?'Recording.awb':'Recording.amr';
+            const file=await api.pickDroppedAttachment(id,new File([bytes],title,{type:'application/octet-stream'}));
+            const body='<p><a href=":/'+file.id+'">'+title+'</a></p>';
+            await api.saveNote(id,{body});
+            editor.open({id,notebookId,title:'Local media',markupLanguage:2,body},{readOnly:false});
+            await until(()=>find('audio')?.duration>1,'AMR duration');
+            find('[title="Mute"]').click();
+            const clip=find('audio');
+            find('.lon-file-more').click();
+            find('[title="Compact"]').click();
+            find('.lon-play').click();
+            await until(()=>clip.currentTime>.1,'Compact AMR playback');
+            find('.lon-play').click();
+            if (!clip.paused) throw Error('Compact AMR pause');
+            const position=clip.currentTime;
+            find('.lon-file-more').click();
+            find('[title="Player"]').click();
+            if (find('audio')!==clip || clip.currentTime!==position) throw Error('Lost AMR position');
+            find('.lon-file-more').click();
+            find('[title="Text link"]').click();
+            const saved=editor.snapshot().body;
+            if (find('audio') || !saved.includes('data-lon-attachment-style="compact"')) throw Error('AMR link');
+            await api.saveNote(id,{body:saved});
+            const original=await api.mediaRange(file.id,id,bytes.length,0,bytes.length);
+            if (!bytes.every((v,i)=>original[i]===v)) throw Error('Original AMR changed');
+            editor.clear();
+        }
+        return 'PASS: voice memos, audio controls, video, AMR-NB/WB playback, text links and original bytes';
     } finally {
         navigator.mediaDevices.getUserMedia=old;
         await ctx.close();
