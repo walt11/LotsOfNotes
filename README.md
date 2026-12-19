@@ -14,6 +14,12 @@ The [Android development build](android/README.md) supports Android 10 and later
 
 Use the paperclip to attach a local audio or video file. On mobile, use **Photo library** for videos or **Choose file** for audio and video. Download missing attachments before going offline. Tap Play in the note to start. Drag the timeline, change speed with **1×**, or adjust volume. On iOS, use the device volume buttons for video. The last playback position stays on this device.
 
+For audio, choose **… → Compact** for a single play/pause button beside the attachment menu. Switch back to **Player** to see the timeline without interrupting playback.
+
+Open an audio or video attachment’s **…** menu and choose **Text link** to show only the filename and attachment controls. Tap the filename to play it temporarily, then choose **Hide player**. Choose **… → Player** to keep the controls visible. In a read-only note, changes last only for that view.
+
+AMR narrowband and wideband recordings (including .amr and .awb) play offline after download. The player decodes a temporary copy on the device and keeps the original attachment intact. Decoded AMR audio is limited to 96 MiB, approximately 104 minutes for narrowband and 52 minutes for wideband. Use the attachment menu to save longer recordings.
+
 Use **↶10** and **10↷** to skip ten seconds in either direction. Tap a point on the audio waveform to jump there. **Mute** silences the player and **Unmute** restores the previous volume.
 
 For a local audio or video attachment, choose **Repeat → Entire file** to keep playing it. To review a passage, start playback, pause at the beginning of the passage, and choose **Repeat → Set start**. Move the timeline forward at least half a second and choose **Set end**. Press Play if paused. Choose **Off** to continue normally. Moving the timeline outside the selected passage also ends the loop. Repeat settings clear when you close the player.

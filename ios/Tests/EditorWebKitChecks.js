@@ -23,7 +23,7 @@ function run() {
         return Promise.resolve(null);
     }}}};`);
     const files = ['ios/LotsOfNotes/Editor/Vendor/marked.min.js','ios/LotsOfNotes/Editor/Vendor/katex.min.js',
-        'app/markdown.js','tests/section-markdown-browser.js','app/popovers.js','app/inspector.js','app/formula.js','app/xps.js','app/media.js','app/attachments.js','app/table-editor.js',
+        'app/markdown.js','tests/section-markdown-browser.js','app/popovers.js','app/inspector.js','app/formula.js','app/xps.js','app/vendor/amr-core.min.js','app/media.js','app/attachments.js','app/table-editor.js',
         'app/vendor/highlight.min.js','app/code-syntax.js','app/editor.js',
         'ios/LotsOfNotes/Editor/PhoneWriter.js','tests/table-edit-browser.js','tests/attachment-tail-browser.js','tests/code-block-browser.js','tests/text-color-browser.js','tests/editor-protection-browser.js',
         'tests/link-editing-browser.js','tests/editor-undo-browser.js','tests/visual-writer-browser.js'];

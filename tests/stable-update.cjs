@@ -64,8 +64,9 @@ test('daily checks, opt-out, trusted IPC and safe restart',async t=>{
   const autoUpdater = new EventEmitter();
   let tick, handle, checks=0, installs=0, safe=false;
   const content = {executeJavaScript:async()=>safe};
+  const dialogs=[];
   const electron = {autoUpdater,BrowserWindow:{getAllWindows:()=>[{webContents:content}]},
-    dialog:{showMessageBox:async()=>({response:1})}};
+    dialog:{showMessageBox:async options=>{dialogs.push(options);return {response:1};}}};
   const mock = {...stable,latest:async()=>{checks++;return item;},download:async()=>{},
     verifyBundle:async()=>{},stage:async()=>{}};
   autoUpdater.quitAndInstall = () => installs++;
@@ -77,7 +78,7 @@ test('daily checks, opt-out, trusted IPC and safe restart',async t=>{
       electron,'./mac-version.json':{...current,distribution:true},'./stable-update.js':mock
     })[name] || require(name)
   });
-  output.exports.install({app,root,ipcMain:{handle:(_,fn)=>{handle=fn;}},trustedWorkspace:e=>e===content,
+  const menuCheck=output.exports.install({app,root,ipcMain:{handle:(_,fn)=>{handle=fn;}},trustedWorkspace:e=>e===content,
     writingPanes:new Map(),shellWindows:new Set([content])});
   const settle=()=>new Promise(resolve=>setImmediate(resolve));
   await settle();
@@ -92,6 +93,26 @@ test('daily checks, opt-out, trusted IPC and safe restart',async t=>{
   tick();
   assert.equal(checks,1);
   assert.equal(handle(content).ready,false);
+  assert.equal(dialogs.pop().buttons[0],'Download Update');
+  const availableRelease=mock.latest;
+  mock.latest=async()=>null;
+  for (let i=0;i<2;i++) {
+    handle(content,'check');
+    await settle();
+    assert.equal(handle(content).message,'You’re up to date.');
+    assert.equal(handle(content).busy,false);
+    assert.equal(dialogs.length,0);
+  }
+  await menuCheck();
+  assert.equal(dialogs.pop().detail,'You’re up to date.');
+  mock.latest=async()=>{throw Error('offline');};
+  handle(content,'check');
+  await settle();
+  assert.match(dialogs.pop().detail,/Could not check GitHub/);
+  mock.latest=availableRelease;
+  handle(content,'check');
+  await settle();
+  assert.equal(dialogs.pop().buttons[0],'Download Update');
   // A failed cleanup must neither mask a rejection nor invalidate a staged update.
   const cleanup=mock.removeTemporaryTree;
   let cleanups=0,stages=0;

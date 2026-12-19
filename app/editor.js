@@ -7,7 +7,7 @@
 
   const ID = /^[a-f0-9]{32}$/i;
   const attachmentModes = new Set(['text', 'thumbnail', 'small', 'medium', 'large']);
-  const attachmentStyles = new Set(['row','compact','full','preview']);
+  const attachmentStyles = new Set(['row','compact','full','preview','audio-button']);
   function copyAttachmentMode(source, target, reference) {
     if (!/^:\/[0-9a-f]{32}$/i.test(reference)) return;
     if ((target.localName === 'img' || target.dataset.lonImage) && window.LotsAttachments?.framing(source.dataset.lonFraming))

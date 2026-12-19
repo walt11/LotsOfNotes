@@ -78,6 +78,8 @@
 		D6C4467287D36E2A184D1E46 /* NoteFileExporter.swift in Sources */ = {isa = PBXBuildFile; fileRef = BC691631CBF003844C89BBDD /* NoteFileExporter.swift */; };
 		D7B181426E62D101793AE5DE /* JoplinSync.swift in Sources */ = {isa = PBXBuildFile; fileRef = 387463C3C39995E00DE58E81 /* JoplinSync.swift */; };
 		DC7E49F8DE6F8BFDC56C5D49 /* markdown.js in Resources */ = {isa = PBXBuildFile; fileRef = 71E6B9DDAD1F7AC1B430E01F /* markdown.js */; };
+		50548B535BD98C52354DF16B /* amr-LICENSE.txt in Resources */ = {isa = PBXBuildFile; fileRef = C50D9C2568B0DE186319EF3A /* amr-LICENSE.txt */; };
+		B0FAC6CC6F8BF82651EE98BB /* amr-core.min.js in Resources */ = {isa = PBXBuildFile; fileRef = A79D682D311F3BB40A58EB56 /* amr-core.min.js */; };
 		DCBED34192388D51B20FA87D /* highlight.min.js in Resources */ = {isa = PBXBuildFile; fileRef = E794876F7E6E204A85E08D85 /* highlight.min.js */; };
 		DDC3967A455E7DDDBBDC5DD1 /* LibraryEditing.swift in Sources */ = {isa = PBXBuildFile; fileRef = CBC7CC35D5B4B4C33107CC66 /* LibraryEditing.swift */; };
 		DF47DF35A01C670A1C56D3C2 /* LibrarySync.swift in Sources */ = {isa = PBXBuildFile; fileRef = FD2A2C2022FBEF76962FDDEA /* LibrarySync.swift */; };
@@ -213,6 +215,8 @@
 		5842946FC1BC3781D035F95D /* ConflictComparison.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConflictComparison.swift; sourceTree = "<group>"; };
 		E4B116976FC06C2D873E2C7C /* LibraryBatch.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryBatch.swift; sourceTree = "<group>"; };
 		E6E004D53D5325359C6BF141 /* LibraryTypes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryTypes.swift; sourceTree = "<group>"; };
+		A79D682D311F3BB40A58EB56 /* amr-core.min.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; path = "amr-core.min.js"; sourceTree = "<group>"; };
+		C50D9C2568B0DE186319EF3A /* amr-LICENSE.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = "amr-LICENSE.txt"; sourceTree = "<group>"; };
 		E794876F7E6E204A85E08D85 /* highlight.min.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; path = highlight.min.js; sourceTree = "<group>"; };
 		EBF7DCAE7B4BC605ABC0731D /* ShareViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShareViewController.swift; sourceTree = "<group>"; };
 		ED43589B85A5231A549C6D52 /* JoplinSharing.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JoplinSharing.swift; sourceTree = "<group>"; };
@@ -312,6 +316,8 @@
 			isa = PBXGroup;
 			children = (
 				4BEE1634F43C1DB830421E44 /* highlight-LICENSE.txt */,
+				A79D682D311F3BB40A58EB56 /* amr-core.min.js */,
+				C50D9C2568B0DE186319EF3A /* amr-LICENSE.txt */,
 				E794876F7E6E204A85E08D85 /* highlight.min.js */,
 			);
 			path = vendor;
@@ -639,6 +645,8 @@
 				3A48F2DAD23E2D103B807778 /* editor.js in Resources */,
 				EDB4DFA2DFA665AAA81113AD /* formula.js in Resources */,
 				6992946D0B89D72900E7139F /* highlight-LICENSE.txt in Resources */,
+				50548B535BD98C52354DF16B /* amr-LICENSE.txt in Resources */,
+				B0FAC6CC6F8BF82651EE98BB /* amr-core.min.js in Resources */,
 				DCBED34192388D51B20FA87D /* highlight.min.js in Resources */,
 				507609FB8DA98744707722CA /* inspector.js in Resources */,
 				3DC94C4DBDF49A28EC80E75C /* katex.min.js in Resources */,

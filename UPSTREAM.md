@@ -23,3 +23,9 @@ The Lots of Notes logo and notebook covers were created for this project. The co
 The Mac app runs a separate LotsXPSPreview filter for XPS and OXPS. It takes document bytes on standard input and emits a page count and a single PNG. It has no document path, network service or general-purpose document opener.
 
 The first build downloads the pinned MuPDF 1.28.7 source archive from Artifex, verifies its SHA-256 and builds static libraries under ~/Library/Caches/LotsOfNotes. Subsequent builds reuse that cache. The app includes the filter source, build script, upstream source reference and AGPL license in Contents/Resources/XPS. Keep these with the signed helper.
+
+## Local AMR playback
+
+The three editors use OpenCORE AMR 0.1.6 from [@audio/decode-amr 1.3.1](https://www.npmjs.com/package/@audio/decode-amr/v/1.3.1). The upstream npm tarball has SHA-256 `281c3ed0162f48cdace2b763acc741af51f458b2c458deb3a71f3933dd8645a3`. The Apache 2.0 notice is packaged in `app/vendor/amr-LICENSE.txt`.
+
+The bundled decoder is static JavaScript to work with the editor’s existing content security policy. The WebAssembly payload from `src/amr.wasm.js` was translated using Binaryen 132.0.0 with `wasm2js -O3 --enable-bulk-memory --enable-sign-ext --enable-nontrapping-float-to-int`. A local factory exposes only the heap, allocator and two codec interfaces. Terser 5.51.4 minifies the result with compression disabled. Framing, bounds checks, cancellation and PCM conversion live in `app/media.js`. Run `node tests/amr.cjs` to compare both formats against PCM hashes from the original decoder.
