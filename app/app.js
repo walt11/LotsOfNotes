@@ -3859,22 +3859,23 @@
       focusRow(index + (event.key === 'ArrowDown' ? 1 : -1));
     }
   });
-  // Zoom the whole workspace without changing note formatting.
-  const frame = paneIPC && require('electron').webFrame;
-  if (frame) {
+  // Keep zoom outside the saved document and the Electron window.
+  if (paneIPC) {
+    let noteZoom = 1;
     const indicator = document.createElement('button');
     indicator.type='button';
     indicator.className='ln-zoom-reset';
-    indicator.title='Reset zoom (⌘0)';
+    indicator.title='Reset note zoom (⌘0)';
     $('.ln-title-spacer').after(indicator);
     function updateZoom() {
-      const percent=Math.round(frame.getZoomFactor()*100);
+      const percent=Math.round(noteZoom*100);
       indicator.hidden=percent===100;
       indicator.textContent=percent+'% · Reset';
       indicator.setAttribute('aria-label','Zoom '+percent+' percent. Reset zoom');
     }
     function zoom(factor) {
-      frame.setZoomFactor(Math.min(2, Math.max(0.6, factor)));
+      noteZoom = Math.min(2, Math.max(0.6, factor));
+      root.style.setProperty('--note-zoom', String(noteZoom));
       updateZoom();
     }
     indicator.onclick=()=>zoom(1);
@@ -3889,7 +3890,7 @@
       if (!reset && !step) return;
       e.preventDefault();
       e.stopImmediatePropagation();
-      zoom(reset ? 1 : (Math.round(frame.getZoomFactor() * 10) + step) / 10);
+      zoom(reset ? 1 : (Math.round(noteZoom * 10) + step) / 10);
     }, true);
     window.addEventListener('wheel', e => {
       // Chromium delivers trackpad pinches as Ctrl-wheel. Shift may remap the wheel to X.
@@ -3897,10 +3898,10 @@
       if (e.shiftKey && !e.ctrlKey && prefs.writing?.horizontalScroll) return;
       const units = e.deltaMode === 1 ? 32 : e.deltaMode === 2 ? 100 : 1;
       const delta = (e.deltaY || (e.shiftKey && e.deltaX)) * units;
-      if (!delta || (delta>0 && frame.getZoomFactor()<=0.60001) || (delta<0 && frame.getZoomFactor()>=1.99999)) return;
+      if (!delta) return;
       e.preventDefault();
       e.stopImmediatePropagation();
-      zoom(frame.getZoomFactor() * Math.exp(-delta * (e.ctrlKey ? 0.01 : 0.001)));
+      zoom(noteZoom * Math.exp(-delta * (e.ctrlKey ? 0.01 : 0.001)));
     }, { capture: true, passive: false });
   }
   document.addEventListener('keydown', e => {

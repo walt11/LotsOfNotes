@@ -398,6 +398,7 @@
 }
 #lots-app .ln-crumb:hover {color:var(--accent);}
 #lots-app .ln-crumb .ln-i {width:10px;height:10px;}
+#lots-app .ln-write .lon-page { zoom: var(--note-zoom, 1); }
 #lots-app .ln-write { flex: 1; min-width: 0; min-height: 0; }
 
 /* The shelf gives each notebook its familiar binding and miniature landscape. */

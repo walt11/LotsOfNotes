@@ -110,7 +110,7 @@
         <label for="ln-theme">Accent</label><select id="ln-theme" data-pref="theme"><option value="blue">Blue</option><option value="sage">Sage</option><option value="plum">Plum</option><option value="graphite">Graphite</option></select>
         <label for="ln-tutorial">Joplin tutorial notes</label><select id="ln-tutorial" data-pref="showTutorials"><option value="false">Hide</option><option value="true">Show</option></select>
         <label for="ln-shift">Shift + scroll</label><select id="ln-shift" data-pref="horizontalScroll">
-          <option value="false">Zoom workspace</option><option value="true">Scroll horizontally</option>
+          <option value="false">Zoom note</option><option value="true">Scroll horizontally</option>
         </select>
         <p class="ln-reset-info">Reset theme, tree, window and accent. Tutorial and scrolling preferences stay the same.</p>
         <button type="button" data-reset-appearance>Restore appearance defaults</button>

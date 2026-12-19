@@ -241,6 +241,7 @@ def exercise(app, profile):
         driver.click('.ln-first-note button')
         driver.set_text(title_selector, note_title)
         driver.set_text(body_selector, body)
+        exercise_zoom(driver)
         driver.wait(note_visible, "The new note did not appear in the note list")
         driver.wait(single_default, "Creating the first note unexpectedly created another default notebook")
         driver.js("""(() => {
@@ -392,32 +393,40 @@ def exercise_zoom(driver):
 
     driver.js("document.activeElement.blur()")
     key("0", "Digit0", 4)
-    base = driver.js("window.devicePixelRatio")
+    scale = "Number(getComputedStyle(document.querySelector('.ln-write .lon-page')).zoom)"
+    base = 1
+    chrome = """[devicePixelRatio, ...['.ln-sidebar','.ln-results','.ln-editorbar','.ln-write .lon-tools'].map(
+        s=>document.querySelector(s).getBoundingClientRect().height)]"""
+    fixed = driver.js(chrome)
+    title = "document.querySelector('.ln-write .lon-title').getBoundingClientRect().height"
+    original = driver.js(title)
+    assert original > 0
     key("+", "Equal")
-    driver.wait(f"devicePixelRatio > {base}", "Shift plus did not zoom in")
+    driver.wait(f"{scale} > {base}", "Shift plus did not zoom in")
     driver.wait("document.querySelector('.ln-zoom-reset').innerText.includes('110%')", "Missing zoom indicator")
+    assert driver.js(title) > original and driver.js(chrome) == fixed, "Zoom must affect only the note"
     driver.click('.ln-zoom-reset')
-    driver.wait(f"devicePixelRatio === {base}", "Zoom reset button did not work")
+    driver.wait(f"{scale} === {base}", "Zoom reset button did not work")
     key("+", "Equal")
-    driver.wait(f"devicePixelRatio > {base}", "Could not zoom after resetting")
+    driver.wait(f"{scale} > {base}", "Could not zoom after resetting")
     key("_", "Minus")
-    driver.wait(f"devicePixelRatio === {base}", "Shift minus did not zoom out")
+    driver.wait(f"{scale} === {base}", "Shift minus did not zoom out")
     send("dispatchMouseEvent", type="mouseWheel", x=200, y=200, deltaX=0, deltaY=-100, modifiers=8)
-    driver.wait(f"devicePixelRatio > {base}", "Shift wheel did not zoom in")
+    driver.wait(f"{scale} > {base}", "Shift wheel did not zoom in")
     key("0", "Digit0", 4)
-    driver.wait(f"devicePixelRatio === {base}", "Command zero did not reset zoom")
+    driver.wait(f"{scale} === {base}", "Command zero did not reset zoom")
     send("synthesizePinchGesture", x=200, y=200, scaleFactor=1.25, gestureSourceType="mouse")
-    driver.wait(f"devicePixelRatio > {base}", "Trackpad pinch did not zoom in")
+    driver.wait(f"{scale} > {base}", "Trackpad pinch did not zoom in")
     key("0", "Digit0", 4)
-    driver.wait(f"devicePixelRatio === {base}", "Pinch zoom did not reset")
+    driver.wait(f"{scale} === {base}", "Pinch zoom did not reset")
     send("synthesizePinchGesture", x=200, y=200, scaleFactor=0.8, gestureSourceType="mouse")
-    driver.wait(f"devicePixelRatio < {base}", "Trackpad pinch did not zoom out")
+    driver.wait(f"{scale} < {base}", "Trackpad pinch did not zoom out")
     key("0", "Digit0", 4)
-    driver.wait(f"devicePixelRatio === {base}", "Pinch out did not reset")
+    driver.wait(f"{scale} === {base}", "Pinch out did not reset")
     send("dispatchMouseEvent", type="mouseWheel", x=200, y=200, deltaX=0, deltaY=100, modifiers=8)
-    driver.wait(f"devicePixelRatio < {base}", "Shift wheel did not zoom out")
+    driver.wait(f"{scale} < {base}", "Shift wheel did not zoom out")
     key("0", "Digit0", 4)
-    driver.wait(f"devicePixelRatio === {base}", "Wheel zoom did not reset")
+    driver.wait(f"{scale} === {base}", "Wheel zoom did not reset")
     assert driver.js("""(() => {
         const field = document.querySelector('input[data-action="search"]');
         field.focus();
@@ -441,8 +450,8 @@ def exercise_zoom(driver):
     driver.click('.ln-settings-panel [data-close]')
     assert driver.js("""document.querySelector('#lots-app').dispatchEvent(
         new WheelEvent('wheel',{bubbles:true,cancelable:true,shiftKey:true,deltaX:80}))"""), "Shift horizontal scroll was intercepted"
-    assert driver.js(f"devicePixelRatio === {base}"), "Shift horizontal scrolling zoomed the app"
-    print("Workspace keyboard, Shift wheel, horizontal scroll preference and pinch zoom passed")
+    assert driver.js(f"{scale} === {base}"), "Shift horizontal scrolling zoomed the app"
+    print("Note-only keyboard, Shift wheel, horizontal scroll preference and pinch zoom passed")
 
 
 def exercise_wide_workspace(executable, profile):
@@ -565,7 +574,6 @@ def main():
         with launch(exe, profile) as driver:
             assert_workspace(driver)
             check_compose_button(driver)
-            exercise_zoom(driver)
             code = (ROOT / "tests/code-block-browser.js").read_text()
             print(driver.js(code + "\nrunCodeBlockBrowserRegression(false)", timeout=60))
             for module, check in [("link-editing", "runLinkEditingRegression"),
