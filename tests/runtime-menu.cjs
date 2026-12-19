@@ -64,7 +64,9 @@ test('the private profile keeps its branded menu across startup, sync updates, a
     const code = fs.readFileSync(path.join(__dirname, '../scripts/runtime/main-entry.js'), 'utf8');
     vm.runInNewContext(code, {
       process: input, __dirname: '/bundle/lots',
-      require: name => name === 'electron' ? electron : name === '../main.bundle.js' ? {} : ['./updates-main.js','./privacy-main.js','./export-main.js','./clipper-main.js'].includes(name) ? {install() {}} : require(name),
+      require: name => name === './mac-version.json' ? {build:2} :
+        name === './update-progress.js' ? require('../scripts/runtime/update-progress.js') :
+        name === 'electron' ? electron : name === '../main.bundle.js' ? {} : ['./updates-main.js','./privacy-main.js','./export-main.js','./clipper-main.js'].includes(name) ? {install() {}} : require(name),
     });
     assert.deepEqual(input.argv.slice(1), ['--profile', path.join(fs.realpathSync(root), 'profile')]);
     const event = { sender: contents, senderFrame: nativeFrame };
@@ -84,7 +86,12 @@ test('the private profile keeps its branded menu across startup, sync updates, a
     assert.equal(installed.length, 1);
     assert.equal(installed[0][0].label, 'Lots of Notes');
     app.emit('ready');
+    const pending = path.join(root,'restart-2.pending');
+    fs.writeFileSync(pending,'');
+    ipcMain.emit('lotsofnotes:shell-visible', subframe, true);
+    assert.ok(fs.existsSync(pending));
     ipcMain.emit('lotsofnotes:shell-visible', event, true);
+    assert.ok(!fs.existsSync(pending));
     let revealed;
     const fixture=path.join(root,'Example.txt');
     fs.writeFileSync(fixture,'Temporary test file');

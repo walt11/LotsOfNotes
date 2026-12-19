@@ -278,7 +278,7 @@
             box.disabled = !info.enabled || (box.dataset.update === 'download' && !info.automatic);
           }
           check.disabled = !info.enabled || info.busy;
-          check.textContent = info.ready ? 'Restart and Update' : info.available && !info.busy ? 'Download Update' : 'Check for Updates';
+          check.textContent = info.ready && info.busy ? 'Restarting…' : info.ready ? 'Restart and Update' : info.available && !info.busy ? 'Download Update' : 'Check for Updates';
           check.onclick = () => refreshUpdates(info.ready ? 'restart' : 'check');
           updateTimer = setTimeout(() => refreshUpdates(),info.busy ? 500 : 3000);
         } catch { status.textContent = 'Unable to load or save update settings.'; }

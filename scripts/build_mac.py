@@ -19,8 +19,8 @@ MAC_NAME = "LotsOfNotes"
 PRODUCT_NAME = "Lots of Notes"
 BUNDLE_ID = "net.lotsofnotes.mac-desktop"
 VERSION = "3.7.24"
-APP_VERSION = "1.1.5"
-APP_BUILD = "56"
+APP_VERSION = "1.1.6"
+APP_BUILD = "57"
 EXPECTED_HEADER = "d85f871a957954e20d13b017ed8e845097d1a6396a404b72a7afd8bfeb674343"
 BLOCK_SIZE = 4 * 1024 * 1024
 
@@ -115,7 +115,7 @@ def add_app_files(archive, runtime_only):
     for entry in sorted(folder.rglob('*')):
         if entry.is_file() and not entry.name.startswith('.'):
             archive.put(f"lots/{entry.relative_to(folder).as_posix()}", entry.read_bytes())
-    for name in ['main-entry.js', 'stable-update.js', 'updates-main.js', 'stable-public.pem', 'menu-keys.js', 'privacy-main.js', 'export-main.js', 'clipper-main.js', 'sync-policy.js', 'attachment-cache.js', 'upnote-index.js']:
+    for name in ['main-entry.js', 'stable-update.js', 'updates-main.js', 'update-progress.js', 'stable-public.pem', 'menu-keys.js', 'privacy-main.js', 'export-main.js', 'clipper-main.js', 'sync-policy.js', 'attachment-cache.js', 'upnote-index.js']:
         archive.put('lots/' + name, (ROOT / 'scripts/runtime' / name).read_bytes())
     markup = archive.read('index.html').decode()
     if not runtime_only:
@@ -300,6 +300,19 @@ def customize_bundle(app, temporary, archive_hash, identity, developer_id=False)
             '-module-cache-path', temporary / 'swift-module-cache',
             ROOT / 'scripts/runtime' / filename, '-o', helper)
         run('/usr/bin/codesign', '--force', '--sign', identity, *signing, helper)
+    # ShipIt waits for processes with the host bundle identifier to quit.
+    # The restart panel must have its own identity to survive the replacement.
+    progress = contents / 'Helpers/LotsUpdateProgress.app'
+    binary = progress / 'Contents/MacOS/LotsUpdateProgress'
+    binary.parent.mkdir(parents=True)
+    (progress / 'Contents/Info.plist').write_bytes(plistlib.dumps(dict(
+        CFBundleIdentifier=BUNDLE_ID + '.update-progress', CFBundleExecutable=binary.name,
+        CFBundleName='Lots of Notes Update', CFBundlePackageType='APPL', LSUIElement=True,
+        CFBundleShortVersionString=APP_VERSION, CFBundleVersion=APP_BUILD)))
+    run('/usr/bin/xcrun', 'swiftc', '-O', '-target', 'arm64-apple-macos12.0',
+        '-module-cache-path', temporary / 'swift-module-cache',
+        ROOT / 'scripts/runtime/update-progress.swift', '-o', binary)
+    run('/usr/bin/codesign', '--force', '--sign', identity, *signing, progress)
     xps = contents / 'MacOS/LotsXPSPreview'
     run('python3', ROOT / 'scripts/build_xps.py', xps)
     run('/usr/bin/codesign', '--force', '--sign', identity, *signing, xps)
