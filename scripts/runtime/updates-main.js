@@ -24,16 +24,18 @@ function install({app, ipcMain, trustedWorkspace, root, writingPanes, shellWindo
   let message = enabled ? 'Ready to check for updates.' :
     'Automatic updates require a distribution build installed in Applications.';
   const status = () => ({...prefs,enabled,version:current.version,build:current.build,
-    busy,ready,message,available:available?.version});
+    busy:busy || quitting || restartPending,ready,
+    message:restartPending ? 'Installing the update… Lots of Notes will reopen automatically.' :
+      quitting ? 'Preparing to restart…' : message,available:available?.version});
   function workspace() {
     return BrowserWindow.getAllWindows().filter(w => shellWindows.has(w.webContents));
   }
   function alert(text) {
     dialog.showMessageBox({type:'info',message:'Software Updates',detail:text,buttons:['OK']});
   }
-  let quitting = false, approvedQuit = false;
+  let quitting = false, approvedQuit = false, restartPending = false, stopProgress;
   async function quit(restart) {
-    if (quitting) return;
+    if (quitting || restartPending) return;
     quitting = true;
     try {
       const windows = workspace();
@@ -42,9 +44,26 @@ function install({app, ipcMain, trustedWorkspace, root, writingPanes, shellWindo
         if (!await w.webContents.executeJavaScript('window.lotsPrepareUpdate?.()')) throw Error();
       }
       approvedQuit = true;
-      if (restart) autoUpdater.quitAndInstall();
-      else app.quit();
+      if (restart) {
+        restartPending = true;
+        stopProgress = require('./update-progress.js').start(root,available);
+        const attempt = stopProgress;
+        autoUpdater.quitAndInstall();
+        // A cancelled quit can leave this process running. Allow a fresh safety check.
+        setTimeout(() => {
+          if (!restartPending || stopProgress !== attempt) return;
+          restartPending = false;
+          stopProgress?.();
+          message = 'Restart interrupted. Please try again.';
+        },15000).unref();
+      } else app.quit();
     } catch {
+      if (restartPending) {
+        stopProgress?.();
+        restartPending = false;
+        alert('The update could not start. Please try again.');
+        return;
+      }
       alert('Finish syncing, backups and restores, save any drafts and close detached writers before updating.');
     } finally { quitting = approvedQuit = false; }
   }
@@ -115,9 +134,13 @@ function install({app, ipcMain, trustedWorkspace, root, writingPanes, shellWindo
     return status();
   });
   if (enabled) {
-    autoUpdater.on('error',() => { message = 'Update failed. Please try again.'; });
+    autoUpdater.on('error',() => {
+      stopProgress?.();
+      restartPending = false;
+      message = 'Update failed. Please try again.';
+    });
     app.on('before-quit',event => {
-      if (ready && !approvedQuit && workspace().length) {
+      if (ready && !approvedQuit && !restartPending && workspace().length) {
         event.preventDefault();
         void quit(false);
       }

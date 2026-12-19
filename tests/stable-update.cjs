@@ -62,7 +62,7 @@ test('daily checks, opt-out, trusted IPC and safe restart',async t=>{
   t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
   const app = Object.assign(new EventEmitter(),{getPath:()=>root,whenReady:()=>Promise.resolve()});
   const autoUpdater = new EventEmitter();
-  let tick, handle, checks=0, installs=0, safe=false;
+  let tick, handle, checks=0, installs=0, safe=false, starts=0, stops=0;
   const content = {executeJavaScript:async()=>safe};
   const dialogs=[];
   const electron = {autoUpdater,BrowserWindow:{getAllWindows:()=>[{webContents:content}]},
@@ -75,7 +75,9 @@ test('daily checks, opt-out, trusted IPC and safe restart',async t=>{
   require('node:vm').runInNewContext(fs.readFileSync(require.resolve('../scripts/runtime/updates-main'),'utf8'),{
     module:output,process:{execPath:'/Applications/fixture',env:{},arch:'arm64'},
     setTimeout:timer,setInterval:timer,require:name=>({
-      electron,'./mac-version.json':{...current,distribution:true},'./stable-update.js':mock
+      electron,'./update-progress.js':{start(dir,release){
+        assert.equal(dir,root);assert.equal(release,item);starts++;return ()=>stops++;
+      }},'./mac-version.json':{...current,distribution:true},'./stable-update.js':mock
     })[name] || require(name)
   });
   const menuCheck=output.exports.install({app,root,ipcMain:{handle:(_,fn)=>{handle=fn;}},trustedWorkspace:e=>e===content,
@@ -134,8 +136,24 @@ test('daily checks, opt-out, trusted IPC and safe restart',async t=>{
   handle(content,'restart');
   await settle();
   assert.equal(installs,0);
+  assert.equal(starts,0);
   safe=true;
   handle(content,'restart');
   await settle();
   assert.equal(installs,1);
+  assert.equal(starts,1);
+  assert.equal(handle(content,'restart').busy,true);
+  await settle();
+  assert.equal(installs,1);
+  const oldTimeout = tick;
+  autoUpdater.emit('error',Error('restart failed'));
+  assert.equal(stops,1);
+  assert.equal(handle(content).busy,false);
+  handle(content,'restart');
+  await settle();
+  oldTimeout();
+  assert.equal(handle(content).busy,true);
+  tick();
+  assert.equal(handle(content).busy,false);
+  assert.equal(stops,2);
 });

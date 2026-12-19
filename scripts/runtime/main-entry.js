@@ -189,7 +189,10 @@ ipcMain.on('lotsofnotes:shell-visible', (event, visible) => {
   let file;
   try { file = fileURLToPath(frame.url); } catch { return; }
   if (file !== path.join(__dirname, '..', 'index.html')) return;
-  if (visible === true) shellWindows.add(event.sender);
+  if (visible === true) {
+    shellWindows.add(event.sender);
+    require('./update-progress.js').finish(root,require('./mac-version.json').build);
+  }
   else {
     shellWindows.delete(event.sender);
     videos.get(event.sender)?.destroy();
