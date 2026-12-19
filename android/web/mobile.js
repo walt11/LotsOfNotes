@@ -1193,7 +1193,7 @@ async function attach(files, newNote = false) {
 }
 async function pick(kind, newNote = false) {
     const session = generation,
-        files = await native('pick', { mime: kind === 'photo' ? 'image/*' : '*/*' });
+        files = await native('pick', { mime: '*/*', photos: kind === 'photo' });
     if (session === generation) await attach(files, newNote);
 }
 async function camera(scan, newNote = false) {
@@ -1251,6 +1251,14 @@ async function attachment(name, p, r, session) {
         } else await native('save', { id, title, mime });
         return;
     }
+    if (name === 'mediaRange' && local)
+        return native('range',{id,size,offset:p.offset,length:p.length});
+    if (name === 'audio' && local && lib.visible(r)) return native('audio',p);
+    if (name === 'mediaPosition') {
+        const key='lots.resume.'+id;
+        if (p.seconds!==undefined) localStorage.setItem(key,String(p.seconds));
+        return Number(localStorage.getItem(key))||0;
+    }
     if (name === 'xpsRange') return native('range', p);
     const meta = {
         id,
@@ -1268,10 +1276,25 @@ async function attachment(name, p, r, session) {
 }
 async function message({ name, noteID, generation: session, payload: p }) {
     if (name === 'ready') return;
+    // A retiring editor can only stop its own player, even after the active
+    // note has switched. All read and playback requests still need access.
+    if (name === 'audio' && p.action === 'stop') return native('audio',p);
+    if (name === 'voice' && p.action === 'cancel') return native('voice',p);
     if (!noteID || session !== generation || current.note !== noteID || locked)
         throw Error('Note unavailable');
     const r = lib.get(noteID);
     switch (name) {
+        case 'voice': {
+            if (!lib.writable(r) && p.action !== 'cancel') throw Error('Choose a writable note.');
+            const result=await native('voice',p);
+            if (p.action !== 'finish') return result;
+            if (session!==generation || noteID!==current.note) throw Error('Note changed.');
+            await attach([result]);
+            return null;
+        }
+        case 'pip':
+            if (prefs.appLock || lib.protected(r)) throw Error('Picture in picture is unavailable for locked notes.');
+            return native('pip');
         case 'change':
             return lib.change(noteID, p.title, p.body, p.markupLanguage);
         case 'position':
@@ -1326,8 +1349,8 @@ async function message({ name, noteID, generation: session, payload: p }) {
                 ['Scan document', () => camera(true)],
                 ['Drawing', () => drawing()],
             ]);
+        case 'video': return native('video',p);
         case 'external':
-        case 'video':
             return p.url?.startsWith('lotsofnotes://') ? link(p.url) : native('external', { url: p.url });
         case 'keyboard':
             if (p.action === 'find') return findInNote();
@@ -2875,11 +2898,13 @@ function lockScreen() {
     );
 }
 function leave() {
+    window.LotsMedia?.cancel();
     if (prefs.backgroundSync && prefs.connected)
         flush()
             .then(() => automatic(true))
             .catch(() => {});
     if (!lib.unlocked && !prefs.appLock) return;
+    native('stopAudio').catch(()=>{});
     lib.unlocked = false;
     locked = !!prefs.appLock;
     close();

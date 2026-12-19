@@ -25,8 +25,8 @@ enum AttachmentThumbnail {
     }
 
     // Only a bounded range crosses the WebKit bridge, even on the largest page.
-    static func xpsRange(url: URL, offset: Int, length: Int, expectedSize: Int) throws -> Data {
-        guard expectedSize > 0, expectedSize <= limit("xps"), (1...262144).contains(length),
+    static func xpsRange(url: URL, offset: Int, length: Int, expectedSize: Int, maximum: Int64 = limit("xps")) throws -> Data {
+        guard expectedSize > 0, expectedSize <= maximum, (1...262144).contains(length),
               offset >= 0, offset <= expectedSize - length else { throw CocoaError(.fileReadCorruptFile) }
         let file = try FileHandle(forReadingFrom: url)
         defer { try? file.close() }

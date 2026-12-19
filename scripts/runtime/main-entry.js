@@ -76,11 +76,13 @@ function historyItems(send) {
   return [send('Undo', 'undo', 'Command+Z'), send('Redo', 'redo', 'Command+Shift+Z')];
 }
 
+const checkUpdates = require('./updates-main.js').install({app, ipcMain, trustedWorkspace, root, writingPanes, shellWindows});
+const updateMenu = () => ({label:'Check for Updates…', click:checkUpdates});
 function getWorkspaceMenu() {
   if (workspaceMenu) return workspaceMenu;
   workspaceMenu = Menu.buildFromTemplate([
     { label: 'Lots of Notes', submenu: [
-      { role: 'about' }, { type: 'separator' },
+      { role: 'about' }, updateMenu(), { type: 'separator' },
       command('Settings…', 'settings', 'Command+,'),
       { type: 'separator' }, { role: 'services' }, { type: 'separator' },
       { role: 'hide' }, { role: 'hideOthers' }, { role: 'unhide' },
@@ -148,7 +150,7 @@ function getWriterMenu(owner, child) {
     else if (shellWindows.has(owner)) owner.send('lots:writer-command',action);
   }});
   const menu = Menu.buildFromTemplate([
-    {label:'Lots of Notes',submenu:[{role:'about'}, {role:'services'}, {role:'hide'}, {role:'quit'}]},
+    {label:'Lots of Notes',submenu:[{role:'about'},updateMenu(), {role:'services'}, {role:'hide'}, {role:'quit'}]},
     {label:'File',submenu:[send('Save Note','save','Command+S'), send('Sync Now','sync'), {role:'close'}]},
     {label:'Edit',submenu:[...historyItems(send),{type:'separator'},{role:'cut'},{role:'copy'},
       {role:'paste'},{role:'selectAll'},{type:'separator'},send('Find in Note…','find','Command+F'),
@@ -249,12 +251,14 @@ ipcMain.on('lots:video',(event,url)=>{
   const web=player.webContents;
   web.session.setPermissionRequestHandler((_wc,_p,respond)=>respond(false));
   web.session.setPermissionCheckHandler(()=>false);
-  web.session.on('will-download',event=>event.preventDefault());
+  const isolated=web.session, blockDownload=event=>event.preventDefault();
+  isolated.on('will-download',blockDownload);
+  player.once('closed',()=>isolated.removeListener('will-download',blockDownload));
   web.setWindowOpenHandler(()=>({action:'deny'}));
   web.on('will-navigate',event=>event.preventDefault());
   web.on('will-redirect',event=>event.preventDefault());
   player.once('closed',()=>{ if (videos.get(owner)===player) videos.delete(owner); });
-  player.loadURL(url).catch(()=>{ if(!player.isDestroyed()) player.destroy(); });
+  player.loadURL(url,{httpReferrer:'https://net.lotsofnotes.mac-desktop/'}).catch(()=>{ if(!player.isDestroyed()) player.destroy(); });
 });
 require('./export-main.js').install({ipcMain, shellWindows});
 require('./clipper-main.js').install({app, ipcMain, BrowserWindow, shellWindows, indexFile:path.join(__dirname, '..', 'index.html')});

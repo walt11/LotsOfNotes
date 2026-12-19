@@ -77,7 +77,7 @@ public final class MainActivity extends Activity {
                 this::onBackPressed
             );
         configure(this, view);
-        view.setWebChromeClient(new WebChromeClient());
+        view.setWebChromeClient(cinema());
         view.addJavascriptInterface(new Bridge(), "Device");
         setContentView(view);
         if (Build.VERSION.SDK_INT >= 30) {
@@ -135,6 +135,7 @@ public final class MainActivity extends Activity {
 
     @Override
     public void onBackPressed() {
+        if (full!=null) {exitFull();return;}
         if (ready) js("mobile.back()");
         else super.onBackPressed();
     }
@@ -148,6 +149,7 @@ public final class MainActivity extends Activity {
     @Override
     protected void onStop() {
         super.onStop();
+        if (microphone!=null) {discardMemo();js("window.LotsMedia?.cancel()");}
         if (ready && pending == 0) {
             background = true;
             js("mobile.leave()");
@@ -165,6 +167,7 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        discardMemo();AudioService.release(this);
         LibraryJob.detach(this);
         io.shutdown();
         view.destroy();
@@ -403,12 +406,116 @@ public final class MainActivity extends Activity {
         }
     }
 
+    private android.media.MediaRecorder microphone;
+    private File memo;
+    private int permissionRequest;
+    private View full;
+    private WebChromeClient.CustomViewCallback fullCallback;
+
+    private WebChromeClient cinema() {
+        return new WebChromeClient() {
+            @Override public void onShowCustomView(View v,CustomViewCallback callback) {
+                if (full!=null) {callback.onCustomViewHidden();return;}
+                full=v;fullCallback=callback;
+                addContentView(v,new ViewGroup.LayoutParams(-1,-1));
+            }
+            @Override public void onHideCustomView() {exitFull();}
+        };
+    }
+    private void exitFull() {
+        if (full==null) return;
+        ((ViewGroup)full.getParent()).removeView(full);
+        full=null;fullCallback.onCustomViewHidden();fullCallback=null;
+    }
+    private void embed(String url) throws IOException {
+        if (!url.matches("https://(www[.]youtube-nocookie[.]com/embed/[a-zA-Z0-9_-]{11}|player[.]vimeo[.]com/video/[0-9]{5,15})"))
+            throw new IOException();
+        // Separate WebView, without editor bridges or local file access.
+        WebView player=new WebView(this);
+        player.getSettings().setJavaScriptEnabled(true);
+        player.getSettings().setAllowContentAccess(false);
+        player.getSettings().setAllowFileAccess(false);
+        player.setWebViewClient(new WebViewClient(){
+            @Override public boolean shouldOverrideUrlLoading(WebView v,WebResourceRequest r) {
+                return r.isForMainFrame() || !"https".equals(r.getUrl().getScheme());
+            }
+        });
+        Dialog dialog=new Dialog(this,android.R.style.Theme_Material_NoActionBar);
+        dialog.setContentView(player);
+        dialog.setOnDismissListener(d->{player.stopLoading();player.destroy();});
+        player.loadDataWithBaseURL("https://net.lotsofnotes.android/",
+            "<body style='margin:0;background:black'><iframe width='100%' height='100%' frameborder='0' allowfullscreen src='"+url+"'></iframe></body>",
+            "text/html","UTF-8",null);
+        dialog.show();
+    }
+    private void discardMemo() {
+        if (microphone!=null) {microphone.release();microphone=null;}
+        if (memo!=null) {memo.delete();memo=null;}
+    }
+    private void beginMemo(int id) {
+        try {
+            if (microphone!=null || isFinishing() || background) throw new IOException();
+            memo=File.createTempFile("voice-",".m4a",getCacheDir());
+            microphone=new android.media.MediaRecorder();
+            microphone.setAudioSource(android.media.MediaRecorder.AudioSource.MIC);
+            microphone.setOutputFormat(android.media.MediaRecorder.OutputFormat.MPEG_4);
+            microphone.setAudioEncoder(android.media.MediaRecorder.AudioEncoder.AAC);
+            microphone.setAudioSamplingRate(44100);
+            microphone.setAudioEncodingBitRate(96000);
+            microphone.setMaxDuration(1805000);
+            microphone.setOutputFile(memo);
+            microphone.prepare();microphone.start();
+            reply(id,true,null);
+        } catch (Exception e) {discardMemo();fail(id,e);}
+    }
+    @Override public void onRequestPermissionsResult(int code,String[] permissions,int[] results) {
+        if (code!=42) {super.onRequestPermissionsResult(code,permissions,results);return;}
+        int id=permissionRequest;permissionRequest=0;
+        if (id==0) return;
+        if (results.length>0 && results[0]==0) beginMemo(id);
+        else reply(id,null,"Allow microphone access to record a voice memo.");
+    }
+    private void voice(int id,String action) throws Exception {
+        if ("start".equals(action)) {
+            if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)!=0) {
+                permissionRequest=id;
+                requestPermissions(new String[]{android.Manifest.permission.RECORD_AUDIO},42);
+            } else beginMemo(id);
+            return;
+        }
+        if ("pause".equals(action) || "resume".equals(action)) {
+            if (microphone==null) throw new IOException();
+            if ("pause".equals(action)) microphone.pause();
+            else microphone.resume();
+            reply(id,true,null);
+            return;
+        }
+        try {
+            if ("cancel".equals(action)) {reply(id,true,null);return;}
+            if (!"finish".equals(action) || microphone==null) throw new IOException();
+            microphone.stop();
+            String key=randomId();
+            File target=file(key);
+            if (!memo.renameTo(target)) throw new IOException();
+            reply(id,new JSONObject().put("id",key).put("title","Voice memo "+System.currentTimeMillis()+".m4a")
+                .put("size",target.length()).put("mime","audio/mp4"),null);
+        } finally {discardMemo();}
+    }
+
     void ui(int id, String action, JSONObject data) {
         try {
             switch (action) {
                 case "ready":
                     ready = true;
                     receive();
+                    break;
+                case "voice": voice(id,data.getString("action"));return;
+                case "audio": reply(id,AudioService.command(this,data),null);return;
+                case "stopAudio": AudioService.release(this);break;
+                case "video": embed(data.getString("url"));break;
+                case "pip":
+                    if (full==null || !enterPictureInPictureMode(new PictureInPictureParams.Builder().build()))
+                        throw new IOException();
                     break;
                 case "appSettings":
                     startActivity(
@@ -504,6 +611,8 @@ public final class MainActivity extends Activity {
                             .addCategory(Intent.CATEGORY_OPENABLE)
                             .setType(data.optString("mime", "*/*"))
                             .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+                        if (data.optBoolean("photos"))
+                            intent.putExtra(Intent.EXTRA_MIME_TYPES,new String[]{"image/*","video/*"});
                     } else {
                         code = SAVE;
                         intent = new Intent(Intent.ACTION_CREATE_DOCUMENT)

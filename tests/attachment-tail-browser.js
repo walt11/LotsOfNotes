@@ -419,3 +419,79 @@ async function runAttachmentTailBrowserRegression() {
         return 'Final images, PDF previews and text attachments support click, Down arrow and normal typing, including insertion and native undo/redo. Empty typing lines do not modify saved notes.';
     } finally {editor.clear();host.remove();}
 }
+
+// A generated tone, no user files, input device or external network.
+async function runMediaRegression() {
+    const assert=(v,msg)=>{if (!v) throw Error(msg);};
+    async function until(predicate) {
+        for (let n=0;n<160;n++) {
+            if (predicate()) return;
+            await new Promise(resolve=>setTimeout(resolve,50));
+        }
+        throw Error('Timed out waiting for '+predicate);
+    }
+    const host=document.createElement('section');
+    Object.assign(host.style,{position:'fixed',inset:'10px',zIndex:30});
+    document.getElementById('lots-app').append(host);
+    const original=window.notesAPI, id='d'.repeat(32), file='f'.repeat(32);
+    const tone=new Uint8Array(44+32000);
+    const view=new DataView(tone.buffer);
+    for(const [offset,label] of [[0,'RIFF'],[8,'WAVEfmt '],[36,'data']])
+        Array.from(label).forEach((c,i)=>tone[offset+i]=c.charCodeAt(0));
+    [32036,16,65537,8000,16000,1048578,32000].forEach((v,i)=>view.setUint32([4,16,20,24,28,32,40][i],v,true));
+    for(let i=0;i<16000;i++) view.setInt16(44+2*i,Math.sin(i*0.3)*1200,true);
+    let position=0.5, mode='audio', changes=0, editor;
+    try {
+        window.notesAPI={...original,audio:null,mediaPosition:async(_,value)=>position=value??position,
+            mediaRange:async(r,n,size,offset,length)=>{
+                assert(n===id && r===file && size===tone.length,'Wrong media reference');
+                return tone.slice(offset,offset+length);
+            }};
+        editor=window.LotsEditor.mount(host,{onChange:()=>changes++,attachmentInfo:async rid=>({
+            id:rid,title:mode==='audio'?'Tone.wav':'Clip.mp4',size:mode==='audio'?tone.length:20000000,
+            mime:mode==='audio'?'audio/wav':'video/mp4',kind:'file',local:true,state:'unsupported'}),
+            previewAttachment:async()=>null});
+        const q=s=>host.querySelector(s);
+        const note={id,title:'Media',markupLanguage:2,body:'<p><a href=":/'+file+'">Attachment</a></p>'};
+        editor.open(note,{readOnly:false});
+        await until(()=>q('audio')?.duration>1 && q('canvas:not([hidden])'));
+        const player=q('audio');
+        await until(()=>Math.abs(player.currentTime-.5)<.1);
+        q('[title="Playback speed"]').click();
+        assert(player.playbackRate===1.25,'Speed control failed');
+        const seek=q('[title="Playback position"]');
+        seek.value=1;seek.dispatchEvent(new Event('input',{bubbles:true}));
+        await until(()=>Math.abs(player.currentTime-1)<.1);
+        q('[title="Repeat options"]').click();
+        q('[title="Repeat entire file"]').click();
+        assert(player.loop,'Whole-file repeat did not start');
+        q('[title="Set start at current position"]').click();
+        q('[title="Set end at current position"]').click();
+        assert(!player.loop,'Accepted an empty range');
+        seek.value=1.7;seek.dispatchEvent(new Event('input',{bubbles:true}));
+        await until(()=>Math.abs(player.currentTime-1.7)<.1);
+        q('[title="Set end at current position"]').click();
+        await until(()=>player.loop && Math.abs(player.currentTime-1)<.1);
+        q('[title="Back 10 seconds"]').click();
+        assert(!player.loop,'Seeking outside passage did not release repeat');
+        await until(()=>player.currentTime===0);
+        q('[title="Forward 10 seconds"]').click();
+        await until(()=>Math.abs(player.currentTime-player.duration)<.1);
+        const volume=q('[title="Volume"]');
+        volume.value=.4;
+        volume.dispatchEvent(new Event('input',{bubbles:true}));
+        q('[title="Mute"]').click();
+        assert(player.muted,'Mute failed');
+        q('[title="Unmute"]').click();
+        assert(!player.muted && +volume.value===.4,'Volume restore failed');
+        assert(!changes && !editor.snapshot().body.includes('lon-av-player'),'Media controls changed note content');
+        mode='video';
+        editor.open(note,{readOnly:true});
+        await until(()=>q('video'));
+        assert(!player.getAttribute('src'),'Player was not released');
+        assert(q('video').controls && q('video').playsInline && q('[title="Full screen"]'),'Missing video controls');
+        window.dispatchEvent(new Event('lots-privacy-change'));
+        assert(!q('video'),'Locked media was retained');
+        return 'Inline audio, waveform, resume, speed, seeking, read-only video and privacy cleanup passed.';
+    } finally { editor?.clear();host.remove();window.notesAPI=original; }
+}

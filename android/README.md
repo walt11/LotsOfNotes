@@ -1,6 +1,16 @@
 # Lots of Notes for Android
 
-This is a development build for Android 10 and later with a current Android System WebView. It has a separate application ID, `net.lotsofnotes.android`. Build 13 uses version name 1.1. No Play Console release or production signing identity is configured.
+This is a development build for Android 10 and later with a current Android System WebView. It has a separate application ID, `net.lotsofnotes.android`. Build 15 uses version name 1.1. No Play Console release or production signing identity is configured.
+
+## Media in notes
+
+Use the paperclip and choose a file to attach audio or video. Tap Play on a downloaded attachment. Tap **1×** to change speed or drag the timeline to seek. Keep the note open to listen in the background. Closing or locking the note stops playback.
+
+Use **↶10** and **10↷** to skip ten seconds in either direction. Tap a point on the audio waveform to jump there. **Mute** silences the player and **Unmute** restores the previous volume.
+
+For a local audio or video attachment, choose **Repeat → Entire file** to keep playing it. To review a passage, start playback, pause at the beginning of the passage, and choose **Repeat → Set start**. Move the timeline forward at least half a second and choose **Set end**. Press Play if paused. Choose **Off** to continue normally. Moving the timeline outside the selected passage also ends the loop. Repeat settings clear when you close the player.
+
+Open the editor’s **More formatting (…)** menu and select **Record voice memo**. Use **Pause** and **Resume** to take a break without adding silence. Choose **Stop & attach** to keep the memo. Leaving the app during capture discards the unfinished recording. Choose **Video link** for an online YouTube or Vimeo player. See [media support and size limits](../README.md#play-media-and-record-voice-memos).
 
 ## Resize table columns
 
@@ -33,6 +43,7 @@ For device tests, use an offline disposable AVD named `LotsNotesAPI35` with a cu
 ```sh
 TEST_BUILD=1 android/build.sh
 node android/tests/device.mjs
+LOTS_MEDIA_ONLY=1 node android/tests/device.mjs
 ```
 
 The test variant exposes WebView debugging. The regular APK does not. The smoke test exercises the actual editor, SQLite storage across process restart, navigation, filtering, widget snapshot and revision handling, native ZIP restore and touch paging with a generated XPS. The scripted widget action uses a simulated tap. The launcher itself needs a separate interaction check. The final restart test forces the periodic job on this emulator and requires background sync to be enabled in the disposable profile.

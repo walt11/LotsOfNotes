@@ -186,7 +186,7 @@
       return ['image','xps','pdf'].includes(r.info.kind) ? 'medium' : 'text';
     }
     function layoutFor(r) {
-      if (r.info.kind === 'image') return '';
+      if (r.media || r.info.kind === 'image') return '';
       const layout = (!editable() ? r.sessionStyle : undefined) ?? r.chip.dataset.lonAttachmentStyle;
       // Old notes stored only the size. Keep text links compact and honor
       // existing preview sizes without rewriting the saved attachment.
@@ -272,7 +272,7 @@
         panel.append(b);
         return b;
       }
-      item(r.info.kind === 'xps' ? 'Open original externally…' : r.frame ? 'Open original' : r.info.kind === 'image' ? 'Open image' : 'Open attachment', () => { dismiss(); acquire(r,true); });
+      item(r.media ? 'Open original…' : r.info.kind === 'xps' ? 'Open original externally…' : r.frame ? 'Open original' : r.info.kind === 'image' ? 'Open image' : 'Open attachment', () => { dismiss(); acquire(r,true); });
       if (r.info.kind === 'image' && r.chip.dataset.lonImage && editable() && options.editPhoto) {
         async function edit(reset) {
           dismiss();
@@ -317,8 +317,8 @@
       if (r.info.kind !== 'image') {
         const filename = element('span','lon-file-filename',r.name);
         panel.prepend(filename);
-        panel.append(element('span','lon-file-section',editable() ? 'Display style' : 'Display style for this view'));
-        for (const [style,label] of layouts) {
+        if (!r.media) panel.append(element('span','lon-file-section',editable() ? 'Display style' : 'Display style for this view'));
+        for (const [style,label] of r.media ? [] : layouts) {
           if (style === 'preview' && !renderable(r) && !r.info.previewSupported) continue;
           const b = item(label, () => {
             dismiss();
@@ -456,7 +456,7 @@
     function startDrag(r,event,stopHold) {
       if (!editable() || !options.moveAttachment || !live(r) || !event.isPrimary || event.button !== 0) return;
       const handle = event.target.closest('.lon-file-grip');
-      if (!handle && (event.pointerType !== 'mouse' || event.target.closest('button,select,.lon-file-actions'))) return;
+      if (!handle && (event.pointerType !== 'mouse' || event.target.closest('button,select,.lon-file-actions,.lon-av-player'))) return;
       if (handle || event.pointerType === 'mouse') event.preventDefault();
       drag?.cancel();
       const controller = new AbortController(), opts = {capture:true,signal:controller.signal};
@@ -530,7 +530,7 @@
       function cancel() { clearTimeout(hold); start = null; }
       widget.addEventListener('pointerdown', e => {
         cancel();
-        if (!e.isPrimary || e.button !== 0 || e.target.closest('button,select,.lon-file-actions')) return;
+        if (!e.isPrimary || e.button !== 0 || e.target.closest('button,select,.lon-file-actions,.lon-av-player')) return;
         suppressUntil = 0;
         start = {x:e.clientX,y:e.clientY};
         hold = setTimeout(() => {
@@ -651,7 +651,7 @@
           failedDownloads.has(r.id) || transfers.has(r.id) || !live(r)) return false;
       if (openNoteDownloads()) return true;
       return downloadMode() === 'visible' && r.inViewport && r.visible && !document.hidden &&
-        !r.chip.closest('[inert],[hidden]') && r.info.previewSupported === true && modeFor(r) !== 'text';
+        !r.chip.closest('[inert],[hidden]') && (window.LotsMedia?.type(r.info) || (r.info.previewSupported === true && modeFor(r) !== 'text'));
     }
     function cancelAuto(r) {
       r.autoTicket = null;
@@ -719,7 +719,7 @@
       r.download.textContent = label[state] || '';
       r.download.setAttribute('aria-label', (label[state] || 'Download')+' '+r.label);
       r.open.disabled = state === 'encrypted';
-      const verb = r.info.kind === 'xps' ? 'Preview inline ' :
+      const verb = r.media ? 'Play ' : r.info.kind === 'xps' ? 'Preview inline ' :
         state && state !== 'encrypted' ? 'Download and open ' : 'Open ';
       if (!state && r.info.kind === 'xps' && (r.previewFailed || r.info.state !== 'ready')) {
         r.transfer.hidden = false;
@@ -957,7 +957,11 @@
       open.className = 'lon-file-open'; open.dataset.attachmentAction = 'open';
       open.addEventListener('click', e => {
         e.preventDefault();
-        if (r.info.kind === 'xps') previewXPS(r);
+        if (r.media) r.media.play();
+        else if (window.LotsMedia?.type(r.info)) {
+          acquire(r,false).then(()=>{if (live(r)) r.media?.play();});
+        }
+        else if (r.info.kind === 'xps') previewXPS(r);
         else acquire(r,true);
       });
       const select = element('select','lon-file-mode');
@@ -1043,8 +1047,16 @@
         r.page = 1; r.total = 0;
       }
       if (!transferStates.has(info.state)) {r.downloadError = ''; failedDownloads.delete(r.id);}
+      const media = info.local && !transferStates.has(info.state) && window.LotsMedia?.type(info);
+      if (r.media && (!media || r.info.size !== info.size || r.info.mime !== info.mime)) {
+        r.media.destroy(); r.media=null;
+      }
       r.info = info;
       build(r);
+      if (media && !r.media && window.notesAPI?.mediaRange) {
+        r.media = window.LotsMedia.mount(r.widget,info,r.noteId,()=>live(r));
+      }
+      r.widget.toggleAttribute('data-media',!!r.media);
       r.name = info.title?.trim() || r.name;
       r.meta.textContent = description(info);
       updateMode(r);
@@ -1115,6 +1127,7 @@
       cancelAuto(r);
       clearTimeout(r.poll);
       r.nameObserver?.disconnect();
+      r.media?.destroy();
       release(r); r.widget?.remove();
       if (r.attrs) {
         for (const [name,value] of [['role',r.attrs.role],['tabindex',r.attrs.tab],['contenteditable',r.attrs.editable]]) {

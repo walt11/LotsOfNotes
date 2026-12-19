@@ -2368,6 +2368,13 @@
     await Promise.all(jobs);
   }
   window.lotsFlushDrafts = () => flushDrafts();
+  window.lotsPrepareUpdate = async () => {
+    const busy = () => state.busy || state.sync.running || backupRunning || paneNote ||
+      root.querySelector('[aria-modal="true"]:not(.ln-settings-panel)');
+    if (busy()) return false;
+    await flushDrafts();
+    return !busy() && drafts.all().length === 0;
+  };
   function searchSpaces() {
     const initial = state.query;
     modal('Search all accessible spaces',
@@ -4178,6 +4185,7 @@
         if (paneNote) paneIPC.send('lots:writing-pane', {action:'writing-settings', writing:value});
         if (changeTutorials) refresh().catch(report);
       },
+      updates: paneIPC && ((action,value) => paneIPC.invoke('lots:updates',action,value)),
       showBackupStatus,
       hasDraft: () => accessibleDrafts().length > 0,
       onAction: action => act(action).catch(report),

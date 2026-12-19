@@ -53,7 +53,7 @@
     for (const name of ['ink','dim','paper','accent','action-ink'])
       document.documentElement.style.setProperty('--lots-lock-' + name, active.getPropertyValue('--' + name));
   }
-  function mount(root, {get, save, onAction, hasDraft, onAccountChange, showBackupStatus}) {
+  function mount(root, {get, save, onAction, hasDraft, onAccountChange, updates, showBackupStatus}) {
     let openPanel, category = 'writing';
     const apply = () => applyAppearance(root, get());
     window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change',apply);
@@ -75,6 +75,7 @@
           <button type="button" data-page="import">Import</button>
           <button type="button" data-page="backups">Backups</button>
           <button type="button" data-page="recovery">Recovery</button>
+          <button type="button" data-page="updates">Software Updates</button>
         </nav>
         <div class="ln-settings-content">
         <div data-section="writing" class="ln-settings-fields">
@@ -139,6 +140,16 @@
           <p>Choose a dated folder to import a separate copy. Existing notes stay in place.</p>
           <button class="ln-button" type="button" data-open="verify-backup">Verify backup…</button>
           <button class="ln-button" type="button" data-open="import-portable">Restore from folder…</button>
+        </div>
+        <div data-section="updates" hidden>
+          <h3>Software Updates</h3>
+          <p data-version></p>
+          <p role="status" data-update-status>Loading update settings…</p>
+          <button type="button" class="ln-button emphasis" data-check disabled>Check for Updates</button>
+          <p data-last-check></p>
+          <label class="ln-auto-width"><input type="checkbox" data-update="automatic" disabled> Check daily for stable releases</label>
+          <label class="ln-auto-width"><input type="checkbox" data-update="download" disabled> Download automatically</label>
+          <p>Verified updates install when you quit. GitHub receives update requests without your notes or credentials.</p>
         </div>
         <div data-section="recovery" hidden><h3>Saved drafts</h3><p data-saved-drafts></p>
         <button class="ln-button" type="button" data-open="recover">Recover a draft…</button>
@@ -207,6 +218,7 @@
       }
       function close(event) {
         if (!overlay.isConnected || (busy && event?.type !== 'lots-privacy-change')) return;
+        clearTimeout(updateTimer);
         clearUndo();
         window.removeEventListener('lots-privacy-change', close);
         releaseAccount();
@@ -248,12 +260,39 @@
         window.LotsAccount.renderSettingsPage(kind, {body, close, tell, run, select})
           .catch(error => tell(error.message,true));
       }
+      const check = overlay.querySelector('[data-check]');
+      let updateTimer, request = 0;
+      async function refreshUpdates(action,value) {
+        clearTimeout(updateTimer);
+        const id = ++request;
+        const status = overlay.querySelector('[data-update-status]');
+        try {
+          const info = await updates(action,value);
+          if (id !== request || !overlay.isConnected || category !== 'updates') return;
+          overlay.querySelector('[data-version]').textContent = 'Lots of Notes ' + info.version + ' (build ' + info.build + ')';
+          status.textContent = info.message;
+          overlay.querySelector('[data-last-check]').textContent = info.checked ?
+            'Last checked ' + new Date(info.checked).toLocaleString() : 'No checks yet';
+          for (const box of overlay.querySelectorAll('[data-update]')) {
+            box.checked = info[box.dataset.update];
+            box.disabled = !info.enabled || (box.dataset.update === 'download' && !info.automatic);
+          }
+          check.disabled = !info.enabled || info.busy;
+          check.textContent = info.ready ? 'Restart and Update' : info.available && !info.busy ? 'Download Update' : 'Check for Updates';
+          check.onclick = () => refreshUpdates(info.ready ? 'restart' : 'check');
+          updateTimer = setTimeout(() => refreshUpdates(),info.busy ? 500 : 3000);
+        } catch { status.textContent = 'Unable to load or save update settings.'; }
+      }
+      for (const box of overlay.querySelectorAll('[data-update]'))
+        box.onchange = () => refreshUpdates(box.dataset.update,box.checked);
       function select(name) {
         if (busy || !overlay.isConnected) return;
         const isAccount = name === 'sync' || name === 'sharing';
         if (accountActive && category === name) return;
         releaseAccount();
         category = name;
+        clearTimeout(updateTimer);
+        if (name === 'updates') refreshUpdates();
         for (const page of pages) {
           if (page.dataset.page === name) page.setAttribute('aria-current','page');
           else page.removeAttribute('aria-current');

@@ -19,8 +19,8 @@ MAC_NAME = "LotsOfNotes"
 PRODUCT_NAME = "Lots of Notes"
 BUNDLE_ID = "net.lotsofnotes.mac-desktop"
 VERSION = "3.7.24"
-APP_VERSION = "1.1.0"
-APP_BUILD = "51"
+APP_VERSION = "1.1.2"
+APP_BUILD = "53"
 EXPECTED_HEADER = "d85f871a957954e20d13b017ed8e845097d1a6396a404b72a7afd8bfeb674343"
 BLOCK_SIZE = 4 * 1024 * 1024
 
@@ -115,7 +115,7 @@ def add_app_files(archive, runtime_only):
     for entry in sorted(folder.rglob('*')):
         if entry.is_file() and not entry.name.startswith('.'):
             archive.put(f"lots/{entry.relative_to(folder).as_posix()}", entry.read_bytes())
-    for name in ['main-entry.js', 'menu-keys.js', 'privacy-main.js', 'export-main.js', 'clipper-main.js', 'sync-policy.js', 'attachment-cache.js', 'upnote-index.js']:
+    for name in ['main-entry.js', 'stable-update.js', 'updates-main.js', 'stable-public.pem', 'menu-keys.js', 'privacy-main.js', 'export-main.js', 'clipper-main.js', 'sync-policy.js', 'attachment-cache.js', 'upnote-index.js']:
         archive.put('lots/' + name, (ROOT / 'scripts/runtime' / name).read_bytes())
     markup = archive.read('index.html').decode()
     if not runtime_only:
@@ -138,7 +138,7 @@ html[data-lots-window] body > :not(#lots-app) { display:none !important }
         tags.append((folder / 'view.html').read_text())
     for name in ['menu-keys.js', 'privacy.js', 'publish.js', 'account.js', 'templates.js', 'history.js',
                  'organization.js', 'import-upnote.js', 'markdown.js', 'portable-format.js', 'portable.js', 'export.js', 'adapter.js', 'formula.js', 'popovers.js',
-                 'xps.js', 'attachments.js', 'table-editor.js', 'vendor/highlight.min.js', 'code-syntax.js', 'editor.js',
+                 'xps.js', 'media.js', 'attachments.js', 'table-editor.js', 'vendor/highlight.min.js', 'code-syntax.js', 'editor.js',
                  'library-state.js', 'note-tools.js', 'inspector.js', 'writing-settings.js', 'tutorial.js',
                  'saved-searches.js', 'conflict-compare.js', 'find-replace.js', 'clipper.js', 'notebook-covers.js', 'app.js']:
         if name == 'menu-keys.js' or (folder / name).exists():
@@ -148,7 +148,9 @@ html[data-lots-window] body > :not(#lots-app) { display:none !important }
     archive.put('index.html', markup.encode())
 
 
-def add_changes(archive, runtime_only):
+def add_changes(archive, runtime_only, developer_id=False):
+    archive.put('lots/mac-version.json', json.dumps(dict(
+        version=APP_VERSION, build=int(APP_BUILD), distribution=developer_id)).encode())
     package = json.loads(archive.read('package.json'))
     package.update(name='lotsofnotes', productName=PRODUCT_NAME, main='lots/main-entry.js')
     archive.put('package.json', json.dumps(package, indent=2).encode())
@@ -266,7 +268,8 @@ def customize_bundle(app, temporary, archive_hash, identity, developer_id=False)
     contents = app / 'Contents'
     plist = contents / 'Info.plist'
     info = plistlib.loads(plist.read_bytes())
-    info.update(CFBundleName=PRODUCT_NAME, CFBundleDisplayName=PRODUCT_NAME,
+    info.update(NSMicrophoneUsageDescription='Record voice memos to attach to your notes.',
+                CFBundleName=PRODUCT_NAME, CFBundleDisplayName=PRODUCT_NAME,
                 CFBundleIdentifier=BUNDLE_ID, CFBundleExecutable=PRODUCT_NAME,
                 CFBundleShortVersionString=APP_VERSION, CFBundleVersion=APP_BUILD,
                 LSApplicationCategoryType='public.app-category.productivity')
@@ -311,8 +314,14 @@ def customize_bundle(app, temporary, archive_hash, identity, developer_id=False)
                     preserve, library)
     # The notarization ticket covers the unmodified upstream binary only.
     (contents / 'CodeResources').unlink(missing_ok=True)
-    run('/usr/bin/codesign', '--force', '--deep', '--sign', identity, *signing,
-        preserve, app)
+    entitlements = plistlib.loads(subprocess.check_output(
+        ['/usr/bin/codesign', '-d', '--entitlements', '-', '--xml', app], stderr=subprocess.DEVNULL))
+    entitlements['com.apple.security.device.audio-input'] = True
+    permissions = temporary / 'media-entitlements.plist'
+    permissions.write_bytes(plistlib.dumps(entitlements))
+    run('/usr/bin/codesign', '--force', '--deep', '--sign', identity, *signing, preserve, app)
+    run('/usr/bin/codesign', '--force', '--sign', identity, *signing,
+        *([] if developer_id else ['--preserve-metadata=flags']), '--entitlements', permissions, app)
     run('/usr/bin/codesign', '--verify', '--deep', '--strict', app)
 
 
@@ -337,7 +346,7 @@ def build(source, runtime_only, developer_id=False):
         source_asar = source / 'Contents/Resources/app.asar'
         with source_asar.open('rb') as upstream:
             archive = Archive(upstream)
-            add_changes(archive, runtime_only)
+            add_changes(archive, runtime_only, developer_id)
             # ditto preserves framework symlinks and code signature metadata.
             run('/usr/bin/ditto', source, app)
             asar = app / 'Contents/Resources/app.asar'

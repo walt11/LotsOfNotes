@@ -433,6 +433,11 @@ def exercise_zoom(driver):
         preference.value="true";
         preference.dispatchEvent(new Event("input",{bubbles:true}));
     })()""")
+    driver.click('[data-page="updates"]')
+    driver.wait("document.querySelector('[data-update-status]')?.textContent.includes('distribution build')",
+                "Test profiles must never contact the update server")
+    assert driver.js("document.querySelector('[data-check]').disabled")
+    driver.click('[data-page="writing"]')
     driver.click('.ln-settings-panel [data-close]')
     assert driver.js("""document.querySelector('#lots-app').dispatchEvent(
         new WheelEvent('wheel',{bubbles:true,cancelable:true,shiftKey:true,deltaX:80}))"""), "Shift horizontal scroll was intercepted"
@@ -570,6 +575,10 @@ def main():
                                   ("attachments", "runAttachmentsBrowserRegression")]:
                 script = (ROOT / f"tests/{module}-browser.js").read_text()
                 print(driver.js(script + "\n" + check + "()", timeout=60))
+            media = (ROOT / "tests/attachment-tail-browser.js").read_text()
+            print(driver.js(media + "\nrunMediaRegression()", timeout=30))
+            script = (ROOT / 'tests/media-browser.js').read_text()
+            print(driver.js(script + "\nexerciseMacMedia()",timeout=60))
             exercise_xps(driver)
             script = (ROOT / "tests/library-features-browser.js").read_text()
             print(driver.js(script + "\nverifyLibraryFeatures()", timeout=100))

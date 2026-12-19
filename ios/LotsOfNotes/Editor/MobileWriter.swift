@@ -1,6 +1,7 @@
 import Combine
 import SwiftUI
 import WebKit
+import AVFoundation
 
 enum WriterSheet: String, Identifiable {
     case video, markdown, portableMarkdown, insert, attach, camera, photos, scan, drawing, pickNote, details, share, saveAttachment, editPhoto
@@ -98,8 +99,124 @@ final class MobileWriter: NSObject, ObservableObject, WKNavigationDelegate, WKSc
     }
     private static var lastCursor: Cursor?
     private var tracksPosition: Bool { UIDevice.current.userInterfaceIdiom == .pad }
+    private var sound: AVAudioPlayer?
+    private var soundToken = ""
+    private var soundID = ""
+    private var recorder: AVAudioRecorder?
+
+    private var loopTask: Task<Void,Never>?
+
+    private func configureRepeat(_ sound:AVAudioPlayer, _ payload:[String:Any], restart:Bool) {
+        loopTask?.cancel()
+        loopTask=nil
+        let enabled=payload["repeat"] as? Bool == true
+        sound.numberOfLoops=enabled ? -1 : 0
+        guard enabled, let start=payload["loopStart"] as? Double, let end=payload["loopEnd"] as? Double,
+              start>=0, end<=sound.duration, end-start>=0.5 else { return }
+        if restart || sound.currentTime<start || sound.currentTime>=end { sound.currentTime=start }
+        loopTask=Task { @MainActor [weak sound] in
+            while !Task.isCancelled {
+                do { try await Task.sleep(for:.milliseconds(80)) } catch { return }
+                guard let sound, sound.isPlaying else { return }
+                if sound.currentTime>=end || sound.currentTime<start-0.04 { sound.currentTime=start }
+            }
+        }
+    }
+
+    private func closeSound() {
+        loopTask?.cancel()
+        loopTask=nil
+        guard let sound else { return }
+        UserDefaults.standard.set(sound.isPlaying || sound.currentTime < sound.duration ? sound.currentTime : 0,
+                                  forKey:"media.resume."+soundID)
+        sound.stop()
+        self.sound=nil
+        try? AVAudioSession.sharedInstance().setActive(false,options:.notifyOthersOnDeactivation)
+    }
+
+    func discardRecording(notify:Bool = false) {
+        guard let recorder else { return }
+        recorder.stop()
+        if notify {web?.evaluateJavaScript("window.LotsMedia?.cancel()")}
+        try? FileManager.default.removeItem(at:recorder.url)
+        self.recorder=nil
+        try? AVAudioSession.sharedInstance().setActive(false,options:.notifyOthersOnDeactivation)
+    }
+
+    private func voice(_ action:String, note:LibraryNote) async throws -> Any? {
+        if action == "cancel" { discardRecording(); return true }
+        guard note.editorReadOnlyInfo == nil, let store else { throw LibraryError.unavailable }
+        if action == "pause", let recorder {
+            recorder.pause()
+            return true
+        }
+        if action == "resume", let recorder {
+            let remaining = 1800 - recorder.currentTime
+            guard remaining > 0, recorder.record(forDuration:remaining) else { throw LibraryError.unavailable }
+            return true
+        }
+        if action == "finish", let recorder {
+            recorder.stop()
+            defer { discardRecording() }
+            let item=try store.attachFile(recorder.url,to:note.id)
+            return ["id":item.id,"title":item.title,"isImage":false] as [String:Any]
+        }
+        let generation=session
+        guard action == "start", recorder == nil else { throw LibraryError.unavailable }
+        guard await AVAudioApplication.requestRecordPermission() else {
+            throw NSError(domain:"Voice",code:1,userInfo:[NSLocalizedDescriptionKey:"Allow microphone access in Settings to record a memo."])
+        }
+        guard generation == session, permitted, self.recorder == nil,
+              privacy?.allows(noteID:note.id,notebookID:note.notebookID) == true else { throw LibraryError.unavailable }
+        closeSound()
+        let audio=AVAudioSession.sharedInstance()
+        let url=FileManager.default.temporaryDirectory.appendingPathComponent("Voice memo "+UUID().uuidString+".m4a")
+        do {
+            try audio.setCategory(.record)
+            try audio.setActive(true)
+            let capture=try AVAudioRecorder(url:url,settings:[AVFormatIDKey:kAudioFormatMPEG4AAC,
+                AVSampleRateKey:44100,AVNumberOfChannelsKey:1,AVEncoderBitRateKey:96000])
+            guard capture.record(forDuration:1800) else { throw LibraryError.unavailable }
+            recorder=capture
+            return true
+        } catch {
+            try? FileManager.default.removeItem(at:url)
+            try? audio.setActive(false,options:.notifyOthersOnDeactivation)
+            throw error
+        }
+    }
+
+    private func audioControl(_ payload:[String:Any],id:String,url:URL) throws -> Any? {
+        guard let token=payload["token"] as? String, let action=payload["action"] as? String,
+              recorder == nil else { throw LibraryError.unavailable }
+        if action == "play" && (sound == nil || token != soundToken) {
+            closeSound()
+            let player=try AVAudioPlayer(contentsOf:url)
+            player.enableRate=true
+            sound=player; soundToken=token; soundID=id
+            if let resume=payload["resume"] as? Double, resume>0 && resume<player.duration {player.currentTime=resume}
+        }
+        guard let sound, token == soundToken, soundID == id else { return nil }
+        if let rate=payload["speed"] as? Double { sound.rate=Float(max(0.5,min(rate,2))) }
+        if let vol=payload["volume"] as? Double { sound.volume=Float(max(0,min(vol,1))) }
+        switch action {
+        case "play":
+            try AVAudioSession.sharedInstance().setCategory(.playback)
+            try AVAudioSession.sharedInstance().setActive(true)
+            configureRepeat(sound,payload,restart:false)
+            guard sound.play() else { throw LibraryError.unavailable }
+        case "repeat": configureRepeat(sound,payload,restart:true)
+        case "pause": sound.pause()
+        case "seek": sound.currentTime=max(0,min(sound.duration,payload["time"] as? Double ?? 0))
+        case "stop": closeSound();return true
+        default:break
+        }
+        return ["duration":sound.duration,"time":sound.currentTime,"playing":sound.isPlaying] as [String:Any]
+    }
+
     private(set) var session = "" {
         didSet {
+            if oldValue != session { closeSound(); discardRecording() }
             if let request = photoRequest, session != request.generation { finishPhoto(request,framing:nil) }
         }
     }
@@ -155,6 +272,9 @@ final class MobileWriter: NSObject, ObservableObject, WKNavigationDelegate, WKSc
 
     func makeWebView() -> WKWebView {
         let config = WKWebViewConfiguration()
+        config.allowsInlineMediaPlayback = true
+        config.allowsPictureInPictureMediaPlayback = true
+        config.mediaTypesRequiringUserActionForPlayback = []
         config.websiteDataStore = .nonPersistent()
         config.userContentController.addScriptMessageHandler(self, contentWorld: .page, name: "lotsWriter")
         let view = WriterKeyboardWebView(frame: .zero, configuration: config)
@@ -533,6 +653,7 @@ final class MobileWriter: NSObject, ObservableObject, WKNavigationDelegate, WKSc
 
     private func handle(_ action: String, payload: [String:Any], note: LibraryNote) async throws -> Any? {
         guard let store, let privacy, let sync else { throw LibraryError.unavailable }
+        if action == "voice" { return try await voice(payload["action"] as? String ?? "",note:note) }
         if action == "protectSource" {
             guard loaded == note, store.note(id:note.id) == note, !note.readOnly, note.deletedAt == 0
             else { throw LibraryError.stale }
@@ -573,6 +694,22 @@ final class MobileWriter: NSObject, ObservableObject, WKNavigationDelegate, WKSc
             guard active() else { throw LibraryError.unavailable }
             url = native()
             guard url != nil else { throw LibraryError.noLocalFile }
+        }
+        if action == "mediaPosition" {
+            let key="media.resume."+id
+            if let seconds=payload["seconds"] as? Double {UserDefaults.standard.set(seconds,forKey:key)}
+            return UserDefaults.standard.double(forKey:key)
+        }
+        if action == "audio", let url, active() { return try audioControl(payload,id:id,url:url) }
+        if action == "mediaRange" {
+            guard let url, active(), let offset=payload["offset"] as? Int, let length=payload["length"] as? Int,
+                  let size=payload["size"] as? Int, size == resource.size else { throw LibraryError.unavailable }
+            let chunk = try await Task.detached {
+                try AttachmentThumbnail.xpsRange(url:url, offset:offset, length:length, expectedSize:size,
+                                             maximum:256*1024*1024).base64EncodedString()
+            }.value
+            guard active() else { throw LibraryError.unavailable }
+            return chunk
         }
         if action == "saveAttachment" {
             guard active(), let url, sheet == nil, exported == nil else { throw LibraryError.unavailable }

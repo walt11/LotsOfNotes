@@ -229,7 +229,7 @@
         return newFragment();
       }
       if (node.hasAttribute('data-lon-unsupported')) omissions?.add('embedded content or links');
-      // Never activate a player in the editor. Carry usable media targets
+      // Never activate imported markup. Carry usable media targets
       // as ordinary resource or remote links, including alternate sources.
       if (tag === 'audio' || tag === 'video') {
         const links = newFragment(), seen = new Set();
@@ -926,7 +926,8 @@
         ++rev;
         ++hydrationEpoch;
         tableEditor?.reset();
-        attachments?.clear();
+        window.LotsMedia?.cancel();
+      attachments?.clear();
         savedRange = null;
         visual.replaceChildren(cleanTree(inertHTML(target.html), 'view'));
         updateSectionHints();
@@ -1396,6 +1397,7 @@
       titleObserver.disconnect();
       appearance.removeEventListener('change',recolor);
       document.removeEventListener('selectionchange', selectionChanged);
+      window.LotsMedia?.cancel();
       attachments?.clear();
       ++rev;
       ++hydrationEpoch;
@@ -1419,6 +1421,7 @@
       if (!value)
         return clear();
       syntax?.clear();
+      window.LotsMedia?.cancel();
       attachments?.clear();
       document.addEventListener('selectionchange', selectionChanged);
       const generation = ++rev;
@@ -2068,6 +2071,7 @@
           commands.push([action, b.getAttribute('aria-label')]);
         }
         if (callbacks.localLink) commands.push(['local-link','Link local file or folder…']);
+        if (window.notesAPI?.voice && window.LotsMedia) commands.push(['voice','Record voice memo…']);
         if (callbacks.playVideo) commands.push(['video','Video link…']);
         if (currentGroup()) commands.push(['ungroup',ungroup.textContent]);
         commands.push(['page-break','Page break'],['rtl','Right to left'],['ltr','Left to right'],
@@ -2225,6 +2229,11 @@
         document.execCommand('insertText', false, date);
         remember();
         updateBody();
+        return;
+      }
+      if (action === 'voice') {
+        const source=note.id, generation=rev;
+        window.LotsMedia.record(root,source,()=>note?.id===source && rev===generation && editable && !guarded,insertAttachment,status);
         return;
       }
       if (action === 'attach') {
@@ -2449,6 +2458,7 @@
         return;
       if (callbacks.playVideo && target.textContent.startsWith('▶ ') && videoURL(href)) {
         e.preventDefault();
+        window.LotsMedia?.pause();
         callbacks.playVideo(videoURL(href));
         return;
       }

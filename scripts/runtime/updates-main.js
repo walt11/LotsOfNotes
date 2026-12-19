@@ -1,0 +1,123 @@
+'use strict';
+const fs = require('node:fs');
+const path = require('node:path');
+const stable = require('./stable-update.js');
+
+function install({app, ipcMain, trustedWorkspace, root, writingPanes, shellWindows}) {
+  const {autoUpdater, BrowserWindow, dialog} = require('electron');
+  const current = require('./mac-version.json');
+  const enabled = current.distribution && !process.env.LOTSOFNOTES_TEST_HOME &&
+    process.arch === 'arm64' && !process.execPath.includes('/AppTranslocation/');
+  const file = path.join(root,'software-updates.json');
+  const prefs = {automatic:true, download:true, checked:0};
+  try {
+    const stored = JSON.parse(fs.readFileSync(file,'utf8'));
+    for (const k of Object.keys(prefs)) if (typeof stored[k] === typeof prefs[k]) prefs[k] = stored[k];
+  } catch (err) {
+    if (err.code !== 'ENOENT') prefs.automatic = false;
+  }
+  const save = () => {
+    fs.writeFileSync(file + '.tmp',JSON.stringify(prefs),{mode:0o600});
+    fs.renameSync(file + '.tmp',file);
+  };
+  let available, busy = false, ready = false, lastAttempt = 0;
+  let message = enabled ? 'Ready to check for updates.' :
+    'Automatic updates require a distribution build installed in Applications.';
+  const status = () => ({...prefs,enabled,version:current.version,build:current.build,
+    busy,ready,message,available:available?.version});
+  function workspace() {
+    return BrowserWindow.getAllWindows().filter(w => shellWindows.has(w.webContents));
+  }
+  function alert(text) {
+    dialog.showMessageBox({type:'info',message:'Software Updates',detail:text,buttons:['OK']});
+  }
+  let quitting = false, approvedQuit = false;
+  async function quit(restart) {
+    if (quitting) return;
+    quitting = true;
+    try {
+      const windows = workspace();
+      if (writingPanes.size || !windows.length) throw Error();
+      for (const w of windows) {
+        if (!await w.webContents.executeJavaScript('window.lotsPrepareUpdate?.()')) throw Error();
+      }
+      approvedQuit = true;
+      if (restart) autoUpdater.quitAndInstall();
+      else app.quit();
+    } catch {
+      alert('Finish syncing, backups and restores, save any drafts and close detached writers before updating.');
+    } finally { quitting = approvedQuit = false; }
+  }
+  async function prompt() {
+    if (!available || busy) return;
+    const {response} = await dialog.showMessageBox({type:'info',
+      message:'Lots of Notes ' + available.version + ' (build ' + available.build + ')',
+      detail:ready ? 'The update is ready. It will install when you quit.' : 'A stable update is available.',
+      buttons:[ready ? 'Restart and Update' : 'Download Update','Later'],cancelId:1,defaultId:1});
+    if (response === 0) await (ready ? quit(true) : check(true,true));
+  }
+  async function check(manual, requested = false) {
+    if (!enabled || busy) { if (manual) alert(message); return; }
+    if (ready) return prompt();
+    busy = true;
+    lastAttempt = Date.now();
+    message = 'Checking for updates…';
+    try {
+      available = await stable.latest(current);
+      prefs.checked = Date.now();
+      save();
+      if (!available) message = 'You’re up to date.';
+      else if (requested || (prefs.automatic && prefs.download)) {
+        const folder = fs.mkdtempSync(path.join(app.getPath('temp'),'lots-stable-'));
+        try {
+          const zip = path.join(folder,'update.zip');
+          message = 'Downloading update…';
+          await stable.download(available,zip,n => { message = 'Downloading update · ' + n + '%'; });
+          message = 'Checking application signature…';
+          await stable.verifyBundle(available,zip,current);
+          await stable.stage(autoUpdater,available,zip);
+          ready = true;
+          message = available.version + ' will install when you quit.';
+        } finally { fs.rmSync(folder,{recursive:true,force:true}); }
+      } else message = 'Version ' + available.version + ' is available.';
+    } catch {
+      available = undefined;
+      message = 'Could not retrieve or verify the update. Check your connection and try again.';
+    } finally { busy = false; }
+    if (available && (manual || prefs.automatic)) await prompt();
+    else if (manual) alert(message);
+  }
+  ipcMain.handle('lots:updates',(event,action,value) => {
+    if (!trustedWorkspace(event)) return;
+    if (enabled) {
+      if (['automatic','download'].includes(action) && typeof value === 'boolean') {
+        prefs[action] = value;
+        save();
+      }
+      if (action === 'check') void check(true,!!available);
+      if (action === 'restart' && ready) void quit(true);
+    }
+    return status();
+  });
+  if (enabled) {
+    autoUpdater.on('error',() => { message = 'Update failed. Please try again.'; });
+    app.on('before-quit',event => {
+      if (ready && !approvedQuit && workspace().length) {
+        event.preventDefault();
+        void quit(false);
+      }
+    });
+    const tick = () => {
+      const now = Date.now();
+      if (prefs.automatic && !ready && !busy && workspace().length &&
+          (now - prefs.checked >= 86400000 || now < prefs.checked) && now - lastAttempt >= 3600000)
+        void check(false);
+    };
+    app.whenReady().then(() => {
+      setTimeout(tick,30000).unref();
+      setInterval(tick,300000).unref();
+    });
+  }
+  return () => check(true);
+}
+module.exports = {install};

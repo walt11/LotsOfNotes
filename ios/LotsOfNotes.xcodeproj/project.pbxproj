@@ -62,6 +62,7 @@
 		B1A490F7D27288E4D5344774 /* NoteEditorView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6C82A4CB735013B3112389B8 /* NoteEditorView.swift */; };
 		DCACF658BC13B508B1729D5A /* xps.js in Resources */ = {isa = PBXBuildFile; fileRef = 4EE94E6ABA7B8E1F9B5B6A54 /* xps.js */; };
 		B6265A864831459A097458DC /* attachments.js in Resources */ = {isa = PBXBuildFile; fileRef = 1BC26AEB8A1ADF6BFDCE4B0C /* attachments.js */; };
+		9C132927F53F5A8E28D19403 /* media.js in Resources */ = {isa = PBXBuildFile; fileRef = 3A0D3FFDB7EA2922E3844A51 /* media.js */; };
 		BDD516DA3F6231BA6C94804A /* portable-format.js in Resources */ = {isa = PBXBuildFile; fileRef = 1CC5E95D2EB947C08C3833C8 /* portable-format.js */; };
 		2E842B5590FD2F07C372BF3D /* privacy-policy.txt in Resources */ = {isa = PBXBuildFile; fileRef = 5B59E2BED8451549CCA7CB29 /* privacy-policy.txt */; };
 		BEF39E3C719D28F58F85721C /* covers in Resources */ = {isa = PBXBuildFile; fileRef = 0D8B76ED5C2583A126DA2E09 /* covers */; };
@@ -151,6 +152,7 @@
 		18A6E1E1D34D1ADD4E8B6BB7 /* JoplinE2EE.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JoplinE2EE.swift; sourceTree = "<group>"; };
 		4EE94E6ABA7B8E1F9B5B6A54 /* xps.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; path = xps.js; sourceTree = "<group>"; };
 		1BC26AEB8A1ADF6BFDCE4B0C /* attachments.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; path = attachments.js; sourceTree = "<group>"; };
+		3A0D3FFDB7EA2922E3844A51 /* media.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; path = media.js; sourceTree = "<group>"; };
 		1C0D6592765BA174B70A6A0C /* CollectionExporter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CollectionExporter.swift; sourceTree = "<group>"; };
 		1CC5E95D2EB947C08C3833C8 /* portable-format.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; path = "portable-format.js"; sourceTree = "<group>"; };
 		5B59E2BED8451549CCA7CB29 /* privacy-policy.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = "privacy-policy.txt"; sourceTree = "<group>"; };
@@ -250,6 +252,7 @@
 				AC838DE079497F4F12F4FEAB /* attachments.css */,
 				4EE94E6ABA7B8E1F9B5B6A54 /* xps.js */,
 				1BC26AEB8A1ADF6BFDCE4B0C /* attachments.js */,
+				3A0D3FFDB7EA2922E3844A51 /* media.js */,
 				B79D9EA66A414546307A73C6 /* code-syntax.js */,
 				0D8B76ED5C2583A126DA2E09 /* covers */,
 				D8562F1C64F8D16889F44CB6 /* editor.css */,
@@ -629,6 +632,7 @@
 				498EE51B13A784F181A7C1BF /* attachments.css in Resources */,
 				DCACF658BC13B508B1729D5A /* xps.js in Resources */,
 				B6265A864831459A097458DC /* attachments.js in Resources */,
+				9C132927F53F5A8E28D19403 /* media.js in Resources */,
 				4FF594AABD2229E0BD7EDB7D /* code-syntax.js in Resources */,
 				BEF39E3C719D28F58F85721C /* covers in Resources */,
 				31EA9CB3B97D2A95AA6FBA0C /* editor.css in Resources */,

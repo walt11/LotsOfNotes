@@ -64,7 +64,7 @@ test('the private profile keeps its branded menu across startup, sync updates, a
     const code = fs.readFileSync(path.join(__dirname, '../scripts/runtime/main-entry.js'), 'utf8');
     vm.runInNewContext(code, {
       process: input, __dirname: '/bundle/lots',
-      require: name => name === 'electron' ? electron : name === '../main.bundle.js' ? {} : ['./privacy-main.js','./export-main.js','./clipper-main.js'].includes(name) ? {install() {}} : require(name),
+      require: name => name === 'electron' ? electron : name === '../main.bundle.js' ? {} : ['./updates-main.js','./privacy-main.js','./export-main.js','./clipper-main.js'].includes(name) ? {install() {}} : require(name),
     });
     assert.deepEqual(input.argv.slice(1), ['--profile', path.join(fs.realpathSync(root), 'profile')]);
     const event = { sender: contents, senderFrame: nativeFrame };
