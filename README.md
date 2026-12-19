@@ -42,6 +42,8 @@ Open `dist/LotsOfNotes.app` in Finder. To build from source, extract the entire 
 
 ### Stable Mac updates
 
+**Upgrading from Mac build 52 or 53** — These versions can stop after verifying an update because they cannot remove a temporary copy of the app. For this upgrade, save your work and quit Lots of Notes. Extract the notarized ZIP for build 54 or later, then drag LotsOfNotes.app into Applications and choose Replace. Keep your existing library and settings. Open the app from Applications and check the version in Settings → Software Updates. Future updates can use the built-in updater.
+
 Install the first updater-enabled, notarized Mac build in Applications. Choose **Lots of Notes → Check for Updates…** or **Settings → Software Updates**. Distribution builds check the 100 most recent GitHub releases daily while the workspace is open. Turn off automatic downloads to be asked first, or disable daily checks to check manually. A staged update installs on normal quit. Finish backups and restores, allow sync to finish, close detached writers and save outstanding drafts before restarting. Development builds and disposable test profiles never check for releases.
 
 Only published stable Apple Silicon Mac releases with both a higher three-part version and higher numeric build qualify. The app verifies an Ed25519 signature over the exact release URL, file length and SHA-256 digest, checks the downloaded ZIP, and passes the verified file to Electron through a temporary local endpoint. Squirrel.Mac checks the application signature. The stock Joplin updater remains off.

@@ -37,7 +37,18 @@ const root = ''' + json.dumps(str(root)) + ''';
 app.setPath('userData',root);
 app.whenReady().then(async () => {
   if (require('node:fs').existsSync(root+'/staged')) return app.quit();
-  await require('./stable-update').stage(autoUpdater,{version:'1.1.2',size:require('node:fs').statSync(root+'/next.zip').size},root+'/next.zip');
+  const fs = require('node:fs');
+  const stable = require('./stable-update');
+  // Exercise the packaged runtime's ASAR handling, which differs from Node.
+  const temp = fs.mkdtempSync(root+'/update-');
+  const resources = temp+'/inspect/Fixture.app/Contents/Resources';
+  fs.mkdirSync(resources,{recursive:true});
+  require('original-fs').copyFileSync(app.getAppPath(), resources+'/app.asar');
+  if (!fs.existsSync(resources+'/app.asar/fixture.js')) throw Error('Missing test archive');
+  stable.removeTemporaryTree(temp);
+  if (fs.existsSync(temp)) throw Error('Temporary app not removed');
+  console.log('Removed the temporary ASAR bundle in Electron.');
+  await stable.stage(autoUpdater,{version:'1.1.2',size:require('node:fs').statSync(root+'/next.zip').size},root+'/next.zip');
   require('node:fs').writeFileSync(root+'/staged','ok');
   app.quit();
 }).catch(err => { console.error(err); app.exit(1); });
