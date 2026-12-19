@@ -9,6 +9,13 @@ const repo = 'walt11/LotsOfNotes';
 const key = fs.readFileSync(path.join(__dirname, 'stable-public.pem'));
 const limit = 1024 ** 3;
 
+// Electron presents app.asar as a directory. Recursive cleanup must unlink
+// the actual archive file, including when an earlier verification step failed.
+const disk = process.versions.electron ? require('original-fs') : fs;
+function removeTemporaryTree(folder) {
+  disk.rmSync(folder,{recursive:true,force:true,maxRetries:3,retryDelay:100});
+}
+
 function artifact(version, build) {
   const tag = 'mac-v' + version + '-build' + build;
   const name = 'LotsOfNotes-Mac-' + version + '-build' + build + '.zip';
@@ -81,7 +88,6 @@ async function verifyBundle(item, file, current) {
   if (info.CFBundleShortVersionString !== item.version || info.CFBundleVersion !== String(item.build) ||
       !newer(item.version,current.version) || item.build <= current.build) throw Error('Unexpected bundle version');
   await run('/usr/sbin/spctl',['--assess','--type','execute',app],options);
-  await fs.promises.rm(folder,{recursive:true});
 }
 
 // Squirrel needs a URL. Expose only the already authenticated bytes on a
@@ -128,4 +134,4 @@ function stage(updater, item, file) {
     });
   });
 }
-module.exports = {artifact,payload,select,latest,download,verifyBundle,stage,key};
+module.exports = {removeTemporaryTree,artifact,payload,select,latest,download,verifyBundle,stage,key};

@@ -62,27 +62,39 @@ function install({app, ipcMain, trustedWorkspace, root, writingPanes, shellWindo
     busy = true;
     lastAttempt = Date.now();
     message = 'Checking for updates…';
+    let failure = 'Could not check GitHub for a signed release. Try again later.';
     try {
       available = await stable.latest(current);
+      failure = 'Could not save update settings. Check available disk space and folder permissions.';
       prefs.checked = Date.now();
       save();
       if (!available) message = 'You’re up to date.';
       else if (requested || (prefs.automatic && prefs.download)) {
+        failure = 'Could not create a temporary update folder. Check available disk space.';
         const folder = fs.mkdtempSync(path.join(app.getPath('temp'),'lots-stable-'));
         try {
           const zip = path.join(folder,'update.zip');
+          failure = 'The update download failed or its checksum did not match. Retry the download.';
           message = 'Downloading update…';
           await stable.download(available,zip,n => { message = 'Downloading update · ' + n + '%'; });
+          failure = 'The downloaded app did not pass verification. Nothing was installed.';
           message = 'Checking application signature…';
           await stable.verifyBundle(available,zip,current);
+          message = 'Preparing update for installation…';
+          failure = 'macOS could not prepare the verified update. Check that Lots of Notes is in Applications and that you can update it.';
           await stable.stage(autoUpdater,available,zip);
           ready = true;
           message = available.version + ' will install when you quit.';
-        } finally { fs.rmSync(folder,{recursive:true,force:true}); }
+        } finally {
+          // A cleanup failure cannot undo a successful handoff to Squirrel
+          // or tell us why a download or signature check failed.
+          try { stable.removeTemporaryTree(folder); }
+          catch { console.warn('Could not clean up temporary update files.'); }
+        }
       } else message = 'Version ' + available.version + ' is available.';
-    } catch {
+    } catch (error) {
       available = undefined;
-      message = 'Could not retrieve or verify the update. Check your connection and try again.';
+      message = error?.code === 'ENOSPC' ? 'Free up disk space and retry the update.' : failure;
     } finally { busy = false; }
     if (available && (manual || prefs.automatic)) await prompt();
     else if (manual) alert(message);

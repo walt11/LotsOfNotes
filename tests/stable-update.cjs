@@ -92,8 +92,23 @@ test('daily checks, opt-out, trusted IPC and safe restart',async t=>{
   tick();
   assert.equal(checks,1);
   assert.equal(handle(content).ready,false);
+  // A failed cleanup must neither mask a rejection nor invalidate a staged update.
+  const cleanup=mock.removeTemporaryTree;
+  let cleanups=0,stages=0;
+  mock.removeTemporaryTree=folder=>{cleanups++;cleanup(folder);throw Error('ENOTEMPTY');};
+  mock.stage=async()=>{stages++;};
+  mock.verifyBundle=async()=>{throw Error('signature');};
   handle(content,'check');
   await settle();
+  assert.equal(stages,0);
+  assert.equal(handle(content).ready,false);
+  assert.match(handle(content).message,/did not pass verification/);
+  mock.verifyBundle=async()=>{};
+  handle(content,'download',true);
+  handle(content,'check');
+  await settle();
+  assert.equal(cleanups,2);
+  assert.equal(stages,1);
   assert.equal(handle(content).ready,true);
   handle(content,'restart');
   await settle();
