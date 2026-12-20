@@ -645,6 +645,8 @@
 }
 #lots-app .ln-toast button {margin-left:14px;padding:6px 10px;color:inherit;border:1px solid currentColor;border-radius:6px;font-weight:650}
 #lots-app.compact-list .ln-row strong:has(.ln-title-start) {display:flex}
+/* The host app gives spans their own typeface. Keep split titles in the row font. */
+#lots-app .ln-row strong :is(.ln-title-start,.ln-title-end) {font:inherit;letter-spacing:inherit}
 #lots-app .ln-title-start {overflow:hidden;text-overflow:ellipsis;min-width:0}
 #lots-app .ln-title-end {flex:none;max-width:49%;white-space:pre;overflow:hidden;text-overflow:ellipsis}
 #lots-app .ln-dialog.ln-backup-settings { width:min(460px,92%); }

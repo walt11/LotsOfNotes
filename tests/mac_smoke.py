@@ -574,6 +574,7 @@ def main():
         with launch(exe, profile) as driver:
             assert_workspace(driver)
             check_compose_button(driver)
+            print(driver.js((ROOT / "tests/title-alignment-browser.js").read_text()))
             code = (ROOT / "tests/code-block-browser.js").read_text()
             print(driver.js(code + "\nrunCodeBlockBrowserRegression(false)", timeout=60))
             for module, check in [("link-editing", "runLinkEditingRegression"),
