@@ -137,17 +137,20 @@ test('daily checks, opt-out, trusted IPC and safe restart',async t=>{
   await settle();
   assert.equal(installs,0);
   assert.equal(starts,0);
+  assert.equal(output.exports.isRestartPending(),false);
   safe=true;
   handle(content,'restart');
   await settle();
   assert.equal(installs,1);
   assert.equal(starts,1);
+  assert.equal(output.exports.isRestartPending(),true);
   assert.equal(handle(content,'restart').busy,true);
   await settle();
   assert.equal(installs,1);
   const oldTimeout = tick;
   autoUpdater.emit('error',Error('restart failed'));
   assert.equal(stops,1);
+  assert.equal(output.exports.isRestartPending(),false);
   assert.equal(handle(content).busy,false);
   handle(content,'restart');
   await settle();
@@ -156,4 +159,5 @@ test('daily checks, opt-out, trusted IPC and safe restart',async t=>{
   tick();
   assert.equal(handle(content).busy,false);
   assert.equal(stops,2);
+  assert.equal(output.exports.isRestartPending(),false);
 });
