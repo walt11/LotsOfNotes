@@ -82,9 +82,10 @@
 #lots-app[data-skin=studio] .ln-row .ln-thumb {border-radius:14px}
 #lots-app[data-skin=terminal] :is(.ln-meta,.ln-search input,.ln-row .excerpt,.ln-nav .count,.ln-settings-inside nav) {font-family:var(--type);font-size:12px}
 #lots-app[data-skin=terminal] .ln-row {padding-block:5px}
-#lots-app[data-skin=terminal] .ln-row strong {font-size:13px;letter-spacing:0}
+#lots-app[data-skin=terminal] .ln-row strong {font-size:13px;letter-spacing:0;position:relative;padding-inline-start:2ch}
 #lots-app[data-skin=terminal] .ln-row .excerpt {-webkit-line-clamp:1}
-#lots-app[data-skin=terminal] :is(.ln-row strong,.ln-skin-sample strong)::before {content:"> ";color:var(--mark)}
+#lots-app[data-skin=terminal] :is(.ln-row strong,.ln-skin-sample strong)::before {content:">";display:inline-block;margin-inline-end:1ch;color:var(--mark)}
+#lots-app[data-skin=terminal] .ln-row strong::before {position:absolute;inset-inline-start:0;top:0;margin:0}
 #lots-app[data-skin=terminal] .ln-nav {min-height:25px;font-size:12px}
 #lots-app[data-skin=terminal] :is(.ln-space,.ln-listbar,.ln-editorbar) {border-bottom:1px dashed var(--mark)}
 #lots-app[data-skin=editorial] :is(.ln-space,.ln-listbar,.ln-editorbar,.ln-skin-sample) {border-bottom:3px double var(--ink)}
@@ -98,7 +99,7 @@
 #lots-app[data-skin=blueprint] :is(.ln-nav .count,.ln-meta,.ln-list-title) {font-family:ui-monospace,Menlo,monospace}
 #lots-app[data-skin=blueprint] :is(.ln-search,.ln-row,.ln-skin-sample) {border:1px solid var(--mark);box-shadow:3px 3px var(--rule);margin-block:6px}
 #lots-app[data-skin=blueprint] .ln-row:not(:hover):not(.selected) {background:var(--sheet)}
-#lots-app[data-skin=blueprint] .ln-row.selected {border-inline-start:5px solid var(--accent)}
+#lots-app[data-skin=blueprint] .ln-row.selected {border-inline-start-color:var(--accent);box-shadow:inset 4px 0 var(--accent),3px 3px var(--rule)}
 #lots-app[data-skin=blueprint] .ln-row::after {display:none}
 #lots-app[data-skin=blueprint] .ln-nav {min-height:32px}
 #lots-app[data-skin=blueprint] .ln-titlebar .ln-icon {outline:1px solid var(--rule)}
