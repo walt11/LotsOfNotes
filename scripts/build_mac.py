@@ -19,8 +19,8 @@ MAC_NAME = "LotsOfNotes"
 PRODUCT_NAME = "Lots of Notes"
 BUNDLE_ID = "net.lotsofnotes.mac-desktop"
 VERSION = "3.7.24"
-APP_VERSION = "1.1.6"
-APP_BUILD = "57"
+APP_VERSION = "1.1.7"
+APP_BUILD = "58"
 EXPECTED_HEADER = "d85f871a957954e20d13b017ed8e845097d1a6396a404b72a7afd8bfeb674343"
 BLOCK_SIZE = 4 * 1024 * 1024
 
@@ -54,6 +54,10 @@ def patch_main(data):
         ('${(0,Q0i.default)("",(0,ewi.default)(!0,this.env()==="dev"),"").rootProfileDir}/ipc_secret_key.txt',
          '${this.profilePath_}/ipc_secret_key.txt'),
         ('this.ipcStartPort_=2658', 'this.ipcStartPort_=32851'),
+        # Electron closes windows before before-quit during quitAndInstall.
+        # Keep Joplin's renderer shutdown handshake instead of hiding the window.
+        ('if(process.platform==="darwin")if(this.willQuitApp_)u=!0;',
+         'if(process.platform==="darwin")if(this.willQuitApp_||require("./lots/updates-main.js").isRestartPending())u=!0;'),
         ('initializeAutoUpdaterService(t,n,o){', 'initializeAutoUpdaterService(t,n,o){return;'),
         ('this.updaterService_.updateApp()', 'this.updaterService_?.updateApp()'),
         ('this.updaterService_.checkForUpdates(!0)', 'this.updaterService_?.checkForUpdates(!0)'),

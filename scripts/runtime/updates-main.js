@@ -3,6 +3,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const stable = require('./stable-update.js');
 
+// Shared with the pinned Mac window close handler in main.bundle.js.
+let restartPending = false;
 function install({app, ipcMain, trustedWorkspace, root, writingPanes, shellWindows}) {
   const {autoUpdater, BrowserWindow, dialog} = require('electron');
   const current = require('./mac-version.json');
@@ -33,7 +35,7 @@ function install({app, ipcMain, trustedWorkspace, root, writingPanes, shellWindo
   function alert(text) {
     dialog.showMessageBox({type:'info',message:'Software Updates',detail:text,buttons:['OK']});
   }
-  let quitting = false, approvedQuit = false, restartPending = false, stopProgress;
+  let quitting = false, approvedQuit = false, stopProgress;
   async function quit(restart) {
     if (quitting || restartPending) return;
     quitting = true;
@@ -158,4 +160,4 @@ function install({app, ipcMain, trustedWorkspace, root, writingPanes, shellWindo
   }
   return () => check('menu');
 }
-module.exports = {install};
+module.exports = {install, isRestartPending: () => restartPending};
