@@ -212,6 +212,7 @@ import Foundation
       state.items = [:]
       state.pending = [:]
       state.history = [:]
+      state.activity = [:]
       state.baseline = [:]
       state.settings = settings
     }
@@ -241,6 +242,10 @@ import Foundation
       let updated = max(Self.now(), (next.items[item.id]?.libraryUpdated ?? 0) + 1)
       item.fields["updated_time"] = String(updated)
       item.fields["user_updated_time"] = String(updated)
+    }
+    if item.type == 1 {
+      if deleted { next.activity.removeValue(forKey:item.id) }
+      else { next.record(item.id, "Saved locally") }
     }
     if deleted { next.items.removeValue(forKey: item.id) }
     else {

@@ -176,6 +176,15 @@
         for (const element of fragment.querySelectorAll('[tabindex]')) element.removeAttribute('tabindex');
         for (const control of fragment.querySelectorAll('input,button')) control.disabled = true;
         body.append(fragment);
+        const compare=document.createElement('button');
+        compare.type='button';compare.className='ln-button';compare.textContent='Compare with current note';
+        compare.onclick=async()=>{
+          try{
+            const current=await currentNote(id);
+            if(!closed && compare.isConnected)body.replaceChildren(window.LotsConflict.changesView(version,current,'Saved version'));
+          }catch(error){message(error.message);}
+        };
+        body.prepend(compare);
       }
       preview.hidden = !version;
       preview.scrollTop = 0;

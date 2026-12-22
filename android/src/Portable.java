@@ -212,6 +212,14 @@ final class Portable {
         return out.toString("UTF-8");
     }
 
+    private static Set<String> selection(JSONObject data, String key) throws JSONException {
+        if (!data.has(key)) return null;
+        JSONArray values = data.getJSONArray(key);
+        Set<String> result = new HashSet<>();
+        for (int i = 0; i < values.length(); i++) result.add(values.getString(i));
+        return result;
+    }
+
     JSONObject unpack(JSONObject data) throws Exception {
         List<File> staged = new ArrayList<>();
         try (Archive zip = new Archive(app, data.getString("id"))) {
@@ -229,9 +237,13 @@ final class Portable {
             if (zip.tree != null && !data.has("manifestHash")) throw new IOException();
             if (!data.optBoolean("restore") && !verify) return pkg;
             JSONArray notes = pkg.getJSONArray("notes"), files = pkg.getJSONArray("files");
+            Set<String> selectedNotes = selection(data,"noteIDs");
+            Set<String> selectedFiles = selection(data,"fileIDs");
             long total = 0;
             for (int i = 0; i < notes.length(); i++) {
                 JSONObject n = notes.getJSONObject(i);
+                n.remove("source");
+                if (selectedNotes != null && !selectedNotes.contains(n.getString("id"))) continue;
                 String source = read(
                     zip,
                     "Source/" + n.getString("id") + ".txt",
@@ -248,6 +260,8 @@ final class Portable {
             long remaining = TOTAL_LIMIT;
             for (int i = 0; i < files.length(); i++) {
                 JSONObject f = files.getJSONObject(i);
+                f.remove("key");
+                if (selectedFiles != null && !selectedFiles.contains(f.getString("id"))) continue;
                 String key = MainActivity.randomId();
                 File target = app.file(key);
                 if (!verify) {

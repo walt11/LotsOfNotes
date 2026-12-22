@@ -74,7 +74,7 @@ New packages include notebook covers, pins, Quick Access, manual note order and 
 
 ## Workflows
 
-- Long-press a notebook or note to organize it. Organize sidebar controls visibility and sibling order. Saved searches preserve notebook or tag scope. Select notes to merge a private selection, move it, tag it or export it. Undo is available briefly after moving to Trash.
+- Long-press a notebook or note to organize it. Organize sidebar controls visibility and sibling order. Smart notebooks preserve the scope of existing saved searches. Use the sidebar to add one, or long-press to edit its rules. Select notes to merge a private selection, move it, tag it or export it. Undo is available briefly after moving to Trash.
 - Note actions include Find, version history and source editing for Markdown. Unapplied drafts are local. Reopen them from Sync and recovery. If the source changed, keep both versions.
 - Tap the paperclip to add files, photos, a drawing or a scan. Scanning accepts up to 12 images. Check the detected page edges, drag corners, rotate, choose grayscale and reorder before inserting the PDF. Scanning and XPS rendering are local. The attachment menu saves the original. Portable ZIP exports are unencrypted. Restore checks the manifest and hashes and creates new IDs. Import either the ZIP or the extracted folder containing LotsOfNotes.json. Export notes can include nested notebooks. For a Markdown-only ZIP, turn off Markdown with files and folders.
 - Android share requests wait in Capture inbox until accepted or discarded. Long-press the app icon for common capture shortcuts. The app accepts Lots of Notes links for notes, notebooks, capture routes, tags and saved searches. Creation links with supplied text require review.

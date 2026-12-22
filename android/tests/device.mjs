@@ -482,6 +482,13 @@ if(info.pageCount!==2||corners[0]===0)throw Error('Scan failed');
         if(savedScope(JSON.parse(lib.org[key]).scope)!==row.f.parent_id)throw Error('Saved book search');
         let duplicate=false;try{await saveSearch('search.'+uid(),value)}catch{duplicate=true}
         if(!duplicate)throw Error('Duplicate search');
+        if(!results(row.f.parent_id,'beta revised',true).some(n=>n.id===row.id))throw Error('Smart membership missing');
+        if(!lib.get(row.id).activity?.some(e=>e.action==='Saved locally'))throw Error('Missing saved activity');
+        syncActivity(lib.get(row.id));
+        if(!sheet.textContent.includes('Saved locally'))throw Error('Sync activity sheet');
+        close();
+        const diff=LotsConflict.changesView(row,lib.get(row.id),'Saved version');
+        if(!diff.textContent.includes('revised')||!diff.textContent.includes('Saved version'))throw Error('Compare changes');
         await setOrg(key,null);
     `);
     console.log('PASS Markdown source editing, scoped Find, storage and saved searches');
@@ -530,6 +537,12 @@ if(info.pageCount!==2||corners[0]===0)throw Error('Scan failed');
             throw Error('Verification staged data or changed the library');
         const restored=await restorePackage(id),copy=lib.all(1).find(r=>lib.ancestors(r).includes(restored));
         if(!copy||copy.id===n.id||links(n)[0]===links(copy)[0]||!await native('exists',{id:links(copy)[0]}))throw Error('ZIP round trip failed');
+        for(const selected of [n.id,verified.files[0].id,n.f.parent_id]){
+            const parent=await restorePackage(id,undefined,selected);
+            const subset=lib.all(1).filter(r=>lib.ancestors(r).includes(parent));
+            if(subset.length!==1||!await native('exists',{id:links(subset[0])[0]}))throw Error('Partial restore omitted file');
+            if(selected===verified.files[0].id&&!subset[0].body.startsWith('[Open attachment]'))throw Error('File selection');
+        }
         const count=lib.rows.size;
         let rejected=false;
         try{await restorePackage(links(n)[0])}catch{rejected=true}

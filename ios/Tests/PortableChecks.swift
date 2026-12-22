@@ -30,6 +30,11 @@ private func check(_ test: Bool, _ reason: String) throws {
     try a.saveNote(
       id: note.id, title: name, body: body, expectedUpdatedAt: a.note(id: note.id)!.updatedAt,
       markupLanguage: 1)
+    try check(a.offlineResourceIDs(notebookID:main.id).contains(file.id),"parent pin omitted nested files")
+    try a.setOffline(note.id,true)
+    try check(a.offlineResourceIDs(notebookID:note.id).contains(file.id),"note pin omitted file")
+    try a.setOffline(note.id,false)
+    try check(a.data.activity[note.id]?.first?.action == "Saved locally","save activity")
     try a.setMembership(noteID: note.id, notebookID: main.id, included: true)
     try a.setTags(noteID: note.id, titles: ["travel"])
     try a.setNotePinned(id:note.id,true)
@@ -54,6 +59,17 @@ private func check(_ test: Bool, _ reason: String) throws {
       a.notes, extraBooks: [main.id], to: folder, store: a, verify: { _ in },
       markdown: { $0.body }, fetch: { _ in throw LibraryError.noLocalFile }, progress: { _ in })
     try check(pkg.notes.count == 2 && pkg.files.count == 1 && pkg.external.isEmpty, "manifest")
+    for key in [pkg.notes[0].id,pkg.files[0].id,main.id] {
+      let part = try pkg.prepare(from:folder,selection:key)
+      defer { part.remove() }
+      let restored = try LibraryStore(directory:root.appendingPathComponent(UUID().uuidString))
+      try restored.importPortable(part)
+      try check(restored.notes.count == (key == main.id ? 2 : 1), "selective restore scope")
+      if key == pkg.files[0].id {
+        guard let id=part.map[key], let note=restored.notes.first else { throw Failure(reason:"file selection") }
+        try check(id != key && restored.localResourceURL(id:id,noteID:note.id) != nil,"file-only restore")
+      }
+    }
     let zip = root.appendingPathComponent("notes.zip")
     try CollectionArchive.compress(folder, to: zip)
     let extracted = root.appendingPathComponent("extracted")

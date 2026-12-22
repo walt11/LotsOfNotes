@@ -46,20 +46,29 @@ extension LibraryView {
             Section {
                 sidebarLink("All Notes", "doc.on.doc", .all, library.active.count).librarySidebarRow(background: selectionColor(.all))
                 sidebarLink("To-do", "checklist", .tasks, nil, color: .red).librarySidebarRow(background: selectionColor(.tasks))
-                HStack(spacing: 0) {
-                    sidebarLink("Quick Access", "star", .quick, nil, color: .orange)
-                    disclosure($showQuick, label: "Quick Access")
-                }.librarySidebarRow(background: selectionColor(.quick))
-                if showQuick {
+                Button { sheet = .newSearch(space,"",nil) } label: {
+                    HStack { Label("Smart notebooks",systemImage:"folder.badge.gearshape"); Spacer(); Image(systemName:"plus") }
+                }.librarySidebarRow()
                     ForEach(store.searches.filter { $0.spaceId == space }) { saved in
                         Button { openSavedSearch(saved) } label: {
-                            Label { Text(saved.name).lineLimit(1) } icon: { sidebarIcon("magnifyingglass", color: libraryAccent) }
+                            HStack {
+                                Label { Text(saved.name).lineLimit(1) } icon: { sidebarIcon("magnifyingglass", color: libraryAccent) }
+                                Spacer()
+                                if let target = library.savedScope(saved.scope) {
+                                    Text(String(library.notes(target,query:saved.query,preferences:store.preferences).count)).font(.caption).foregroundStyle(.secondary)
+                                }
+                            }
                                 .padding(.leading, shortcutIndent)
                                 .frame(maxWidth: .infinity, minHeight: notebookTree.height, alignment: .leading).contentShape(Rectangle())
                         }.librarySidebarRow().contextMenu {
                             savedSearchActions(saved)
                         }
                     }
+                HStack(spacing: 0) {
+                    sidebarLink("Quick Access", "star", .quick, nil, color: .orange)
+                    disclosure($showQuick, label: "Quick Access")
+                }.librarySidebarRow(background: selectionColor(.quick))
+                if showQuick {
                     ForEach(library.books.filter(\.shortcut)) { book in
                         Button { choose(.notebook(book.id)) } label: {
                             Label { Text(book.title).lineLimit(1) } icon: {
@@ -387,13 +396,13 @@ extension LibraryView {
     func displayTitle(_ note: LibraryNote) -> String { (note.isConflict ? "Local conflict · " : (note.shareID.isEmpty ? "" : "Shared · ")) + (note.title.isEmpty ? "Untitled" : note.title) }
 
     @ViewBuilder private func savedSearchActions(_ item: LibrarySearch) -> some View {
-        Button("Rename search", systemImage:"pencil") { sheet = .renameSearch(item) }
-        Button("Remove search", role:.destructive) { run { try store.removeSearch(item) } }
+        Button("Edit smart notebook", systemImage:"pencil") { sheet = .renameSearch(item) }
+        Button("Remove smart notebook", role:.destructive) { run { try store.removeSearch(item) } }
     }
 
     @ViewBuilder private func quickLinks(_ books:[LibraryNotebook], _ searches:[LibrarySearch], _ library:LibraryCatalog) -> some View {
         if !searches.isEmpty {
-            Section("Saved searches") {
+            Section("Smart notebooks") {
                 ForEach(searches) { item in
                     Button { openSavedSearch(item,fromQuickAccess:true) } label: {
                         VStack(alignment:.leading, spacing:2) {
@@ -603,7 +612,7 @@ extension LibraryView {
         ToolbarItem(placement: .topBarTrailing) {
             Menu {
                 if !query.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty {
-                    Button("Save search") {
+                    Button("Save as smart notebook") {
                         run { sheet = .newSearch(space,query,try library.searchScope(filter)) }
                     }
                 }

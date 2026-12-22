@@ -50,14 +50,14 @@ extension LibraryView {
         case .scan: DeviceScanner { capture($0.map { $0.map { [$0] } ?? [] }, title: "Scanned document") }
         case .drawing: DrawingCapture { capture($0.map { $0.map { [$0] } ?? [] }, title: "Drawing") }
         case .newSearch(let location,let text,let filter):
-            MobileNameForm(title:"Save search", field:"Search name", initial:String(text.prefix(128))) { name in
+            SmartNotebookForm(name:String(text.prefix(128)), rules:text) { name, text in
                 guard location == space, data.savedScope(filter) != nil else { throw SavedSearchError.changed }
                 try store.saveSearch(space:location,query:text,scope:filter,name:name)
-                routes.announce("Search added to Quick Access")
+                routes.announce("Smart notebook created")
             }
         case .renameSearch(let item):
-            MobileNameForm(title:"Rename search",field:"Search name",initial:item.name) { name in
-                try store.renameSearch(item,to:name)
+            SmartNotebookForm(name:item.name, rules:item.query) { name, rules in
+                try store.renameSearch(item,to:name,query:rules)
             }
         case .newSpace:
             MobileNameForm(title: "New space", field: "Space name") { title in
@@ -513,6 +513,42 @@ private struct MobileCoverPicker: View {
                     .accessibilityLabel(Text("\(MobileBookCovers.title(style)), \(title)"))
                     .accessibilityAddTraits(selected ? .isSelected : [])
                     .accessibilityIdentifier("cover." + style)
+                }
+            }
+        }
+    }
+}
+
+private struct SmartNotebookForm: View {
+    @Environment(\.dismiss) private var dismiss
+    @State var name: String
+    @State var rules: String
+    var save: (String,String) throws -> Void
+    @State private var problem: String?
+    var body: some View {
+        NavigationStack {
+            Form {
+                TextField("Name", text:$name)
+                Section("Match all words and rules") {
+                    TextField("Words or tag:work",text:$rules).textInputAutocapitalization(.never).autocorrectionDisabled()
+                    ForEach([LibraryQuery.Filter.today, .task, .attachment, .pinned, .untagged], id:\.self) { filter in
+                        let rule = filter.rawValue
+                        Button {
+                            var terms = rules.split(whereSeparator:\.isWhitespace).map(String.init)
+                            if terms.contains(rule) { terms.removeAll { $0 == rule } } else { terms.append(rule) }
+                            rules = terms.joined(separator:" ")
+                        } label: {
+                            Label(filter.label,systemImage:rules.split(whereSeparator:\.isWhitespace).contains(Substring(rule)) ? "checkmark.circle.fill" : "circle")
+                        }
+                    }
+                }
+                Text("Matching notes appear automatically and stay in their original notebooks.").font(.caption)
+                if let problem { Text(problem).foregroundStyle(.red) }
+            }.navigationTitle("Smart notebook").toolbar {
+                ToolbarItem(placement:.cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement:.confirmationAction) {
+                    Button("Save") { do { try save(name,rules); dismiss() } catch { problem=error.localizedDescription } }
+                        .disabled(name.isEmpty || rules.isEmpty)
                 }
             }
         }

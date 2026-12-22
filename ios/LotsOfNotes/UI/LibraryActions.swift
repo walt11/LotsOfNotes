@@ -73,6 +73,13 @@ extension LibraryView {
                 } else { Text("Restore the notebook first") }
             }
         } else {
+            let pinnedOffline = store.data.settings.offlineBooks?.contains(note.id) == true
+            Button(pinnedOffline ? "Remove offline pin" : "Keep note offline") {
+                run { try store.setOffline(note.id,!pinnedOffline); refreshPins() }
+            }
+            if pinnedOffline, let progress = offlineProgress[note.id] {
+                Button(progress.label) { refreshPins() }.disabled(progress.complete || progress.running)
+            }
             let template = store.templates.contains { $0.id == note.id }
             if template {
                 Button { sheet = .useTemplate(note.id) } label: { Label("New note from template", systemImage: "doc.badge.plus") }

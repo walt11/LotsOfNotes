@@ -36,7 +36,9 @@ async function pack(rows) {
                 pkg.books.push({ id: b.id, title: b.title, parent: b.f.parent_id || '' });
             }
         }
-        for (const id of links(r)) {
+        // Collect only the resource destinations that restore can remap.
+        // A literal ID in a code sample must not export an unrelated file.
+        for (const id of LotsPortableFormat.references(r.body, +r.f.markup_language || 1)) {
             const f = lib.get(id);
             if (!f) throw Error('Missing attachment or note. Sync and try again.');
             if (f.type !== 4 || files.has(id)) continue;
@@ -159,9 +161,29 @@ function portableExport(rows, markdownOnly = false) {
         },
     );
 }
-async function restorePackage(id, manifestHash) {
-    const pkg = await native('unpack', { id, restore: true, manifestHash });
+async function restorePackage(id, manifestHash, selection) {
+    const request={id,restore:true,manifestHash};
+    if(selection){
+        const first=await native('unpack',{id});
+        const manifest=manifestHash ? first.pkg : first;
+        LotsPortableFormat.validate(manifest);
+        const part=LotsPortableFormat.subset(manifest,selection);
+        if(manifest.files.some(file=>file.id===selection)){
+            request.noteIDs=[];
+            request.fileIDs=[selection];
+        }else{
+            request.noteIDs=part.notes.map(n=>n.id);
+            // Verify the selected sources before deciding which blobs to stage.
+            const read=await native('unpack',{...request,fileIDs:[]});
+            const pages=LotsPortableFormat.subset(read,selection).notes;
+            request.fileIDs=[...new Set(pages.flatMap(n=>LotsPortableFormat.references(n.source,n.language)))];
+        }
+    }
+    let pkg=await native('unpack',request);
     LotsPortableFormat.validate(pkg);
+    if(selection)pkg=LotsPortableFormat.subset(pkg,selection,request.fileIDs);
+    if(pkg.files.some(f=>!identifier.test(f.key)) || pkg.notes.some(n=>typeof n.source!=='string'))
+        throw Error('Incomplete selection. Choose the backup again.');
     const root = make(2, 'Imported notes', { parent_id: '' }),
         rows = [root],
         map = {},
@@ -241,6 +263,11 @@ async function importPortable(folder) {
         pkg.attachmentsIncluded === false && 'Attachments were excluded.',
         pkg.external.length && pkg.external.length + ' external link destinations will be disconnected.',
     ].filter(Boolean).join(' ');
+    const pick=document.createElement('select');
+    pick.setAttribute('aria-label','Restore selection');
+    pick.add(new Option('Entire backup',''));
+    for(const [kind,rows] of [['Notebook',pkg.books],['Note',pkg.notes],['File',pkg.files]])
+        for(const row of rows) pick.add(new Option(kind+' · '+(row.title||'Untitled')+' · '+row.id.slice(0,6),row.id));
     let checking = false;
     modal(
         folder ? 'Import portable folder?' : 'Import portable ZIP?',
@@ -249,6 +276,8 @@ async function importPortable(folder) {
             ' and ' +
             exportCount(pkg.files.length, 'attachment') +
             ' will be restored as new private copies. ' + warnings),
+        text('Choose what to restore. Notebooks include descendants. Files open in a new note. Links outside the selection are disconnected.'),
+        pick,
         card(
             button('Verify backup', async (event) => {
                 if (checking) return;
@@ -269,7 +298,7 @@ async function importPortable(folder) {
                 if (checking) return toast('Wait for verification to finish.');
                 checking = true;
                 close();
-                await go((await restorePackage(id, manifestHash)).id);
+                await go((await restorePackage(id, manifestHash, pick.value)).id);
             }),
             button('Cancel', close),
         ),

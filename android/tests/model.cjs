@@ -399,6 +399,10 @@ test('cleanup requires a matching remote revision and downloadable file and resp
     online = true;
     prefs.offline = [book.id];
     assert.equal(await run(), 0);
+    const other = await db.notebook('Secondary');
+    db.org['member.' + note.id + '.' + other.id] = '';
+    prefs.offline = [other.id];
+    assert.equal(await run(),0);
     prefs.offline = [];
     assert.equal(await run(), 1);
 });
@@ -1166,4 +1170,139 @@ test('shared notes only rebase with a verified matching grant', async () => {
         assert.equal(decode(peer.items.get(id), id).body, grant ? 'written with permission' : 'original');
         assert.equal(db.syncQueue().conflicts, 0);
     }
+});
+
+test('a new delta item missing on first read is retried without a second event', async () => {
+    const db = new Memory(), peer = mock(), note = make(1, 'Delayed', {}, 'Still here');
+    await peer.call('write', {id:note.id, body:encode(note)});
+    await assert.rejects(run(db, (op, data) => op === 'read' ? {status:404} : peer.call(op,data)), /paused/);
+    assert.deepEqual(db.prefs.unreadable, [note.id]);
+    await run(db,peer.call);
+    assert.equal(db.get(note.id).body,note.body);
+    assert.deepEqual(db.prefs.unreadable, []);
+});
+
+test('expired cursor rescans from zero, including interrupted pages, without losing local notes', async () => {
+    const db = new Memory(), peer = mock();
+    const local = await db.notebook('Keep local');
+    const one = make(2,'First'), two = make(2,'Second');
+    for (const row of [one,two]) await peer.call('write',{id:row.id,body:encode(row)});
+    db.prefs.cursor='expired';
+    let interrupt=true;
+    const call=async(op,data)=>{
+        if(op!=='delta')return peer.call(op,data);
+        if(data.cursor==='expired')return {status:400,code:'resyncRequired'};
+        if(data.cursor==='next' && interrupt)throw Error('Offline');
+        return {status:200,body:JSON.stringify(data.cursor==='next'
+            ? {items:peer.changes.slice(1),cursor:'end'}
+            : {items:peer.changes.slice(0,1),has_more:true,cursor:'next'})};
+    };
+    await assert.rejects(run(db,call),/Offline/);
+    interrupt=false;
+    await run(db,call);
+    assert.equal(db.prefs.cursor,'end');
+    for(const row of [local,one,two]) assert.equal(db.get(row.id).title,row.title);
+});
+
+test('rescan confirms absent items individually and preserves local edits on confirmed deletion', async () => {
+    const {db, peer, id, original} = await syncedNote();
+    await db.change(id, 'Title', 'unsent text', 2);
+    peer.items.delete(id);
+    const expired = db.prefs.cursor;
+    const call = (op,data) => op !== 'delta' ? peer.call(op,data) :
+        data.cursor === expired ? {status:400,code:'resyncRequired'} :
+        {status:200,body:JSON.stringify({items:[],cursor:'done'})};
+    await run(db,call);
+    assert.ok(db.get(original.f.parent_id));
+    assert.equal(db.all(1).find(r => r.conflict === id)?.body, 'unsent text');
+    assert.equal(db.get(id), undefined);
+});
+
+test('a deferred deletion with a Markdown draft does not block other downloads', async () => {
+    const {db, peer, id} = await syncedNote();
+    const draft = {body:'still composing'};
+    await db.configure({['draft.'+id]:draft});
+    peer.items.delete(id);
+    peer.changes.push({item_name:id+'.md',type:3});
+    const folder = make(2,'Other notebook');
+    await peer.call('write',{id:folder.id,body:encode(folder)});
+    await assert.rejects(run(db,peer.call), /Markdown draft/);
+    assert.equal(db.get(folder.id)?.title,folder.title);
+    assert.deepEqual(db.prefs.deferredDeletes,[id]);
+    assert.deepEqual(db.prefs['draft.'+id],draft);
+    assert.ok(db.get(id));
+    await db.configure({['draft.'+id]:null});
+    await run(db,peer.call);
+    assert.equal(db.get(id),undefined);
+});
+
+test('ordinary HTTP 400 and incomplete rescans cannot replace the saved cursor', async () => {
+    const {db,peer} = await syncedNote();
+    const saved = db.prefs.cursor;
+    for (const code of ['other','resyncRequired']) {
+        const call = (op,data) => op !== 'delta' ? peer.call(op,data) :
+            data.cursor ? {status:400,code} : {status:200,body:'{"items":[]}'};
+        await assert.rejects(run(db,call),code==='other'?/HTTP 400/:/cursor/);
+        assert.equal(db.prefs.cursor,saved);
+    }
+});
+
+test('a later update cancels a deferred deletion even if the restored note is temporarily unavailable', async () => {
+    const {db, peer, id, original} = await syncedNote();
+    db.editing = key => key === id;
+    peer.items.delete(id);
+    peer.changes.push({item_name:id+'.md',type:3});
+    await assert.rejects(run(db,peer.call),/open note/);
+    peer.changes.push({item_name:id+'.md',type:2});
+    await assert.rejects(run(db,peer.call),/unavailable/);
+    assert.deepEqual(db.prefs.deferredDeletes,[]);
+    db.editing = () => false;
+    await assert.rejects(run(db,peer.call),/unavailable/);
+    assert.equal(db.get(id).body,original.body);
+    peer.items.set(id,encode(original));
+    await run(db,peer.call);
+    assert.deepEqual(db.prefs.unreadable,[]);
+});
+
+test('portable Android exports skip code examples and include the actual attachment exactly once', async () => {
+    const fs = require('node:fs');
+    require('../../app/portable-format.js');
+    const db = new Memory();
+    const folder = await db.notebook('Export test');
+    const picture = make(4,'Image.png',{mime:'image/png',size:'3'});
+    const example = make(4,'Example.png',{mime:'image/png',size:'3'});
+    await db.save(picture,example);
+    const body = '~~~md\n![](:/'+example.id+')\n~~~~\n![](:/'+picture.id.toUpperCase()+')\n![](:/'+picture.id+')';
+    const note = await db.note(folder.id,'Export',body,1);
+    const reads = [];
+    const native = async (method,data) => {
+        if (method === 'exists') { reads.push(data.id); return true; }
+        assert.equal(method,'pack');
+        return data.pkg;
+    };
+    const pack = new Function('lib','native','books','shared','nameOf','hash',
+        fs.readFileSync(require.resolve('../web/portable.js'),'utf8')+'\nreturn pack;')(
+        db,native,()=>[],()=>false,r=>r.title,hash);
+    const exported = await pack([note]);
+    assert.deepEqual(reads,[picture.id]);
+    assert.deepEqual(exported.files.map(f=>f.id),[picture.id]);
+    assert.equal(exported.notes[0].source,body);
+});
+
+test('per-note receipts survive saves and stay out of the Joplin item', async () => {
+    const db = new Library(), peer = mock();
+    const disk = new Map();
+    db.db = {commit(data){for(const [id,json] of JSON.parse(data))disk.set(id,json);return true;}};
+    db.prefs.upload = true;
+    const b = await db.notebook('Events');
+    const note = await db.note(b.id,'Activity','body',1);
+    await run(db,peer.call);
+    const log = JSON.parse(disk.get(note.id)).activity;
+    assert.deepEqual(log.map(e=>e.action),['Upload confirmed','Saved locally']);
+    assert.ok(!peer.items.get(note.id).includes('Upload confirmed'));
+    await run(db,peer.call);
+    const changed = edit(db.get(note.id),{body:'external'});
+    await peer.call('write',{id:note.id,body:encode(changed)});
+    await run(db,peer.call);
+    assert.equal(db.get(note.id).activity[0].action,'Received from server');
 });

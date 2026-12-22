@@ -360,6 +360,8 @@ final class Server {
                 ) {
                     MainActivity.copy(in, out, 65536);
                     JSONObject problem = new JSONObject(out.toString("UTF-8"));
+                    if (status == 400 && "resyncRequired".equals(problem.optString("code")))
+                        result.put("code", "resyncRequired");
                     String reason = problem.optString("error", problem.optString("message", ""));
                     String lower = reason.toLowerCase(java.util.Locale.ROOT);
                     if (lower.contains("quota") || lower.contains("storage limit")) result.put(

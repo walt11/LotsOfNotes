@@ -80,8 +80,9 @@ test('daily checks, opt-out, trusted IPC and safe restart',async t=>{
       }},'./mac-version.json':{...current,distribution:true},'./stable-update.js':mock
     })[name] || require(name)
   });
+  const writingPanes = new Map();
   const menuCheck=output.exports.install({app,root,ipcMain:{handle:(_,fn)=>{handle=fn;}},trustedWorkspace:e=>e===content,
-    writingPanes:new Map(),shellWindows:new Set([content])});
+    writingPanes,shellWindows:new Set([content])});
   const settle=()=>new Promise(resolve=>setImmediate(resolve));
   await settle();
   assert.equal(handle({},'check'),undefined);
@@ -127,6 +128,13 @@ test('daily checks, opt-out, trusted IPC and safe restart',async t=>{
   assert.equal(handle(content).ready,false);
   assert.match(handle(content).message,/did not pass verification/);
   mock.verifyBundle=async()=>{};
+  // Leave a download dialog open while another check stages the update.
+  const show = electron.dialog.showMessageBox;
+  let answerDownload;
+  electron.dialog.showMessageBox = () => new Promise(resolve => { answerDownload=resolve; });
+  handle(content,'check');
+  await settle();
+  electron.dialog.showMessageBox = show;
   handle(content,'download',true);
   handle(content,'check');
   await settle();
@@ -139,6 +147,16 @@ test('daily checks, opt-out, trusted IPC and safe restart',async t=>{
   assert.equal(starts,0);
   assert.equal(output.exports.isRestartPending(),false);
   safe=true;
+  answerDownload({response:0});
+  await settle();
+  assert.equal(installs,0,'A stale Download click triggered a restart');
+  const prepare = content.executeJavaScript;
+  content.executeJavaScript = async () => { writingPanes.set(content,{}); return true; };
+  handle(content,'restart');
+  await settle();
+  assert.equal(installs,0,'A new detached editor was ignored during restart');
+  content.executeJavaScript = prepare;
+  writingPanes.clear();
   handle(content,'restart');
   await settle();
   assert.equal(installs,1);

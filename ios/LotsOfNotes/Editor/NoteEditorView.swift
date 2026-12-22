@@ -361,6 +361,10 @@ struct NoteEditorView<LibraryActions: View>: View {
                             }
                         }
                     }
+                    Section("Sync and versions") {
+                        NavigationLink("Sync activity") { NoteActivityView(id:noteID) }
+                        NavigationLink("Compare versions") { CompareNoteView(id:noteID) }
+                    }
                     Section("History on this device") {
                         NavigationLink("View note history") {
                             List(store.revisions(noteID:noteID)) { version in
@@ -414,6 +418,7 @@ private struct RevisionPreview: View {
                 ScrollView {
                     VStack(alignment:.leading,spacing:12) {
                         Text(version.title.isEmpty ? "Untitled note" : version.title).font(.title2.bold())
+                        NavigationLink("Compare with current note") { CompareNoteView(id:version.noteID, revision:version) }
                         Text(preview).frame(maxWidth:.infinity,alignment:.leading).textSelection(.enabled)
                     }.padding()
                 }
@@ -703,5 +708,103 @@ final class MarkdownSourceEditor: NSObject, ObservableObject, UITextViewDelegate
         let redo = ready && field.undoManager?.canRedo == true
         if canUndo != undo { canUndo = undo }
         if canRedo != redo { canRedo = redo }
+    }
+}
+
+private struct NoteActivityView: View {
+    let id: String
+    @EnvironmentObject private var store: LibraryStore
+    @EnvironmentObject private var privacy: MobilePrivacy
+    @EnvironmentObject private var sync: JoplinSync
+    var body: some View {
+        List {
+            if let note=store.note(id:id), privacy.allows(noteID:id,notebookID:note.notebookID) {
+                Section("Current status") {
+                    if let issue=sync.pausedItems[id] { Text(issue) }
+                    else if note.isConflict { Text("Local conflict copy") }
+                    else if store.data.pending.values.contains(where: { $0.item.id == id }) { Text("Waiting to upload") }
+                    else { Text(store.data.baseline[id] == nil ? "On this device" : "No pending changes") }
+                }
+                Section("Recent activity on this device") {
+                    let events = store.data.activity[id] ?? []
+                    if events.isEmpty { Text("Activity will appear after the next change.") }
+                    ForEach(Array(events.enumerated()),id:\.offset) { _,event in
+                        VStack(alignment:.leading) {
+                            Text(event.action)
+                            Text(Date(timeIntervalSince1970:Double(event.time)/1000).formatted(date:.abbreviated,time:.standard))
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            } else { Text("Unlock the note to view activity.") }
+        }.navigationTitle("Sync activity")
+    }
+}
+
+private struct CompareNoteView: View {
+    let id:String
+    var revision: LibraryRevision? = nil
+    @EnvironmentObject private var store: LibraryStore
+    @EnvironmentObject private var privacy: MobilePrivacy
+    @EnvironmentObject private var sync: JoplinSync
+    @State private var selected = ""
+    @State private var remote: JoplinSyncItem?
+    @State private var loading = false
+    @State private var issue: String?
+    private func readServer(_ note:LibraryNote) async {
+        loading=true; issue=nil; remote=nil
+        defer { loading=false }
+        do {
+            let session=try sync.requireSession()
+            guard let item=try await sync.remoteItem(id,session), !Task.isCancelled,
+                  try sync.requireSession().account == session.account,
+                  item.type == 1, item.id == id, !item.hiddenByEncryption,
+                  (item.fields["share_id"] ?? "") == note.shareID, store.note(id:id) == note,
+                  privacy.allows(noteID:id,notebookID:note.notebookID) else { throw LibraryError.unavailable }
+            remote=item
+        } catch { issue="Server version unavailable. Check access, connection and sync settings." }
+    }
+    var body: some View {
+        List {
+            if let note=store.note(id:id), privacy.allows(noteID:id,notebookID:note.notebookID) {
+                let revisions=store.revisions(noteID:id)
+                if revision == nil {
+                    Picker("Compare against",selection:$selected) {
+                        Text("Server").tag("")
+                        ForEach(revisions) { item in
+                            Text(Date(timeIntervalSince1970:Double(item.updatedAt)/1000).formatted(date:.abbreviated,time:.standard)).tag(item.id)
+                        }
+                    }
+                }
+                if let older = revision ?? revisions.first(where: { $0.id == selected }) {
+                    differences("Saved version",older.title,older.body,note)
+                } else if selected.isEmpty {
+                    Button(loading ? "Checking…" : "Read server version") { Task { await readServer(note) } }
+                        .disabled(loading || note.isConflict)
+                    if note.isConflict { Text("Use Sync and recovery to compare conflict copies.") }
+                    if let issue { Text(issue) }
+                    if let remote, (remote.fields["share_id"] ?? "") == note.shareID {
+                        differences("Server",remote.title,remote.body,note)
+                    }
+                }
+            } else { Text("Unlock the note to compare versions.") }
+        }.navigationTitle("Compare versions")
+        .onDisappear { remote=nil }
+    }
+    @ViewBuilder private func differences(_ source:String,_ title:String,_ text:String,_ note:LibraryNote) -> some View {
+        let a = [title] + text.replacingOccurrences(of:"><",with:">\n<").components(separatedBy:"\n")
+        let b = [note.title] + note.body.replacingOccurrences(of:"><",with:">\n<").components(separatedBy:"\n")
+        let diff=ConflictComparison(current:a,local:b)
+        if diff.changes.isEmpty { Text("No text differences") }
+        else {
+            Section("Changed source lines · \(diff.changes.count)") {
+                ForEach(Array(diff.changes.enumerated()),id:\.offset) { _,change in
+                    VStack(alignment:.leading,spacing:6) {
+                        if let n=change.current { Text("− \(source) · \(n+1)").font(.caption.bold()).foregroundStyle(.red); Text(a[n]) }
+                        if let n=change.local { Text("+ Current · \(n+1)").font(.caption.bold()).foregroundStyle(.green); Text(b[n]) }
+                    }.textSelection(.enabled)
+                }
+            }
+        }
     }
 }

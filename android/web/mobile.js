@@ -413,14 +413,14 @@ function tree(nav = $('#nav'), library = $('#library')) {
     }
     row('all', 'all', 'All Notes', all.length);
     row('tasks', 'tasks', 'To-do', null, 0, null, null, null, '#e44843');
-    row('quick', 'quick', 'Quick Access', null, 0, fold('showQuick'), null, null, '#eb951a');
-    if (prefs.showQuick) {
+    row('smart','search','Smart notebooks',null,0,null,()=>smartForm(),button('New smart notebook',()=>smartForm(),'fold',icon('plus')));
+    {
         for (const [k, v] of Object.entries(lib.org))
             if (k.startsWith('search.')) {
                 const search = parseJSON(v);
                 if (search.spaceId === prefs.space && typeof search.query === 'string')
                     context(
-                        row(k, 'search', search.name, null, 1, null, () =>
+                        row(k, 'search', search.name, savedScope(search.scope) ? results(savedScope(search.scope),search.query,true).length : null, 1, null, () =>
                             savedScope(search.scope)
                                 ? go(savedScope(search.scope), search.query)
                                 : problem('Search scope unavailable.'),
@@ -437,10 +437,14 @@ function tree(nav = $('#nav'), library = $('#library')) {
                                             search.name,
                                         ),
                                 ],
-                                ['Remove saved search', () => setOrg(k, null), true],
+                                ['Edit rules',()=>smartForm(search)],
+                                ['Remove smart notebook', () => setOrg(k, null), true],
                             ]),
                     );
             }
+    }
+    row('quick', 'quick', 'Quick Access', null, 0, fold('showQuick'), null, null, '#eb951a');
+    if (prefs.showQuick) {
         for (const r of [...folders, ...all].filter(starred))
             row(
                 r.id,
@@ -660,10 +664,8 @@ function sortKey() {
         (r?.type === 2 ? 'book:' + r.id : r?.type === 5 ? 'tag:' + prefs.space + ':' + r.id : 'default')
     );
 }
-function results() {
-    const id = current.scope,
-        query = (current.query || '').toLowerCase(),
-        r = lib.get(id);
+function results(id=current.scope, raw=current.query, countOnly=false) {
+    const query = (raw || '').toLowerCase(), r = lib.get(id);
     let rows = notes();
     if (query.includes('is:conflict'))
         rows = lib.all(1).filter((n) => n.conflict && lib.visible(n) && lib.space(n) === prefs.space);
@@ -697,8 +699,10 @@ function results() {
             ).toLowerCase();
             return query
                 .split(/\s+/)
-                .every((term) => (Object.hasOwn(filters, term) ? filters[term][1](n) : words.includes(term)));
+                .every((term) => (Object.hasOwn(filters, term) ? filters[term][1](n) :
+                  term.startsWith('tag:') ? lib.tags(n.id).some(t=>t.title.toLowerCase()===term.slice(4).replaceAll('%20',' ')) : words.includes(term)));
         });
+    if (countOnly) return rows;
     const [key, dir] = (lib.org[sortKey()] || lib.org['sort.default'] || 'updated:desc').split(':');
     const manual = (lib.org['order.' + id] || '').split(',');
     const index = (n) => (manual.includes(n.id) ? manual.indexOf(n.id) : Infinity);
@@ -873,23 +877,7 @@ function listOptions() {
             ],
         current.query &&
             !['shelf', 'shared'].includes(current.scope) && [
-                'Save search',
-                () =>
-                    ask(
-                        'Save search',
-                        'Name',
-                        (name) => {
-                            const id = uid();
-                            return saveSearch('search.' + id, {
-                                id,
-                                name,
-                                scope: searchScope(),
-                                spaceId: prefs.space,
-                                query: current.query,
-                            });
-                        },
-                        current.query,
-                    ),
+                'Save as smart notebook', () => smartForm(null,current.query,searchScope()),
             ],
         !['shared', 'shelf', 'trash'].includes(current.scope) && [
             'Export notes…',
@@ -1517,6 +1505,21 @@ async function markdownSource(r) {
         ),
     );
 }
+function syncActivity(r) {
+    if(!lib.visible(r) || locked) return;
+    const paused=prefs.issues?.find(i=>i.id===r.id);
+    const events=(r.activity||[]).map(e=>text(e.action+' · '+new Date(e.time).toLocaleString()));
+    modal('Sync activity',text(paused?.message || (r.conflict?'Local conflict copy':r.dirty?'Waiting to upload':'No pending changes')),
+        text('Recent activity on this device'),card(...(events.length?events:[text('Activity will appear after the next change.')])));
+}
+async function compareServer(r) {
+    if(!prefs.connected || locked || !lib.visible(r)) throw Error('Connect and unlock this note first.');
+    await verifyTarget();
+    const fresh=decode(checked(await server('read',{id:r.id})).body,r.id);
+    if(locked || lib.get(r.id)!==r || !lib.visible(r) || fresh.type!==1 || !sameBoundary(r,fresh) || +fresh.f.encryption_applied)
+        throw Error('Version unavailable or note changed. Open the note again.');
+    modal('Compare versions',LotsConflict.changesView(fresh,r,'Server'));
+}
 function historyMenu(r) {
     const saveNow = async () => {
         if (lib.get(r.id) !== r || !lib.writable(r)) throw Error('Review the latest version before saving.');
@@ -1537,6 +1540,7 @@ function historyMenu(r) {
                 modal(
                     v.title || 'Untitled',
                     text(phoneWriter.revisionText(v)),
+                    button('Compare with current note',()=>modal('Compare versions',LotsConflict.changesView(v,r,'Saved version'))),
                     card(
                         button('Restore as a copy', async () => {
                             close();
@@ -1851,6 +1855,8 @@ function actions(r) {
                 lib.draft(r) ? 'Review Markdown draft' : 'Edit Markdown source',
                 () => markdownSource(r),
             ],
+        note && !trash && ['Sync activity',()=>syncActivity(r)],
+        note && !trash && !r.conflict && ['Compare with server',()=>compareServer(r)],
         writable && note && ['Version history', () => historyMenu(r)],
         note && ['Export', () => exportNote(r)],
         [
@@ -3284,7 +3290,21 @@ function searchScope() {
     const item = lib.get(current.scope);
     return item?.type === 2 ? 'book:' + item.id : item?.type === 5 ? 'tag:' + item.title : current.scope;
 }
+function smartForm(existing,initial='',scope=null) {
+    const name=field('Name',existing?.name || initial);
+    const rules=field('All words and filters',existing?.query || initial);
+    const spaceId=prefs.space;
+    modal(existing?'Edit smart notebook':'New smart notebook',name,rules,
+        text('Updates automatically. Combine words with tag:work, is:today, is:pinned, is:untagged, is:task or has:attachment.'),
+        card(button('Save',async()=>{
+            if (!rules.value.trim() || !name.value.trim() || prefs.space!==spaceId) throw Error('Enter a name and rules in the same space.');
+            const id=existing?.id || uid();
+            await saveSearch('search.'+id,{name:name.value.trim(),query:rules.value.trim(),id,spaceId,scope:existing?.scope ?? scope});
+            close(); render();
+        })));
+}
 function saveSearch(key, search) {
+    if (search.scope==='all') delete search.scope;
     const normalize = (s) => String(s).trim().normalize('NFC').toLowerCase();
     for (const [k, v] of Object.entries(lib.org)) {
         if (k === key || !k.startsWith('search.')) continue;
@@ -3388,18 +3408,21 @@ function batch() {
 }
 async function keepOffline(r, retry = false) {
     if (!retry) await lib.configure({ offline: [...new Set([...(prefs.offline || []), r.id])] });
+    const coverage=offlineCoverage([r.id]);
     const subset =
         r.type === 1
             ? [r]
-            : lib.all(1).filter((n) => lib.visible(n) && !lib.trash(n) && lib.ancestors(n).includes(r));
+            : lib.all(1).filter((n) => lib.visible(n) && !lib.trash(n) && coverage.has(n.id));
     const ids = new Set(subset.flatMap(links).filter((id) => lib.get(id)?.type === 4));
-    let i = 0;
+    let i = 0, failed = 0;
     for (const id of ids) {
         if (locked || !lib.visible(r)) return;
-        await ensureLocal(lib.get(id));
+        if (!prefs.offline?.includes(r.id)) return;
+        try { await ensureLocal(lib.get(id)); } catch { failed++; continue; }
         if (!retry) toast('Saved ' + ++i + ' of ' + ids.size);
     }
-    if (!retry) toast('Available offline');
+    if(failed) throw Error(failed+' of '+ids.size+' files unavailable. The next sync will retry.');
+    if (!retry) toast(ids.size+' files available offline');
 }
 
 // Chromium may refocus a contenteditable ancestor before the iOS touchend

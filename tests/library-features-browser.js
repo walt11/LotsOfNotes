@@ -71,5 +71,19 @@ async function verifyLibraryFeatures() {
   await batch('remove');
   const updated=await notes();
   assert(updated.every(n=>!n.tags.includes('research')) && updated.find(n=>n.id===a).tags.includes('outdoors'),'Unrelated tags changed');
-  return 'PASS: drag ordering, merge preview and reordering, batch tags and five search filters.';
+  await action('new-smart');
+  first('#ln-search-name').value='Outdoor notes';
+  first('#ln-saved-query').value='tag:outdoors';
+  first('.ln-dialog').requestSubmit();
+  await wait(()=>all('[data-saved-search]').some(b=>b.textContent.includes('Outdoor notes')),'Smart notebook missing');
+  await wait(()=>rows().length===1,'Incorrect smart notebook membership');
+  const shortcut=all('[data-saved-search]').find(b=>b.textContent.includes('Outdoor notes'));
+  assert(shortcut.querySelector('small')?.textContent===String(rows().length),'Smart notebook count differs from results');
+  await click('.ln-row[data-note-id="'+a+'"]');
+  await action('note-menu');await action('sync-activity');
+  assert(first('.ln-dialog').textContent.includes('Last edit'),'Missing sync activity');
+  await click('.ln-dialog [type=submit]');
+  const comparison=window.LotsConflict.changesView({title:'Old',body:'<p>Example</p>'},{title:'New',body:'<p>After</p>'},'Saved');
+  assert(comparison.textContent.includes('Example') && comparison.textContent.includes('After') && !comparison.querySelector('p p'),'Comparison omitted edits');
+  return 'PASS: smart notebooks, activity, version comparison, drag ordering, merge preview and reordering, batch tags and five search filters.';
 }

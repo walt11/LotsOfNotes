@@ -282,6 +282,15 @@ async function runChecklistReturnBrowserRegression(useDatabase = true) {
       body.dispatchEvent(event);
       if (!event.defaultPrevented && body.isContentEditable) document.execCommand('delete');
     };
+    open(list('<li>Passport</li><li>Charger</li><li><br></li>'));
+    place(rows()[2],1);
+    softDelete();
+    for (const character of 'Ready to leave.') typed(character);
+    const paragraph = editor.snapshot().body;
+    open(paragraph);
+    verifyRows([['Passport',false],['Charger',false]], 'Typing after the final empty task');
+    assert(body.lastElementChild.matches('p') && body.lastElementChild.textContent === 'Ready to leave.',
+      'Typing after the final task lost text on reopen: '+paragraph);
     open(list('<li>Keep</li><li class="checked"><br></li><li>Later</li>'));
     place(rows()[1], 1);
     softDelete();

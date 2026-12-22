@@ -62,6 +62,7 @@ enum JoplinDeltaMutation: Sendable {
   var waitingCount: Int { get }
   func isCurrent(_ change: LibrarySyncChange) -> Bool
   func acknowledgedSyncItemIDs() -> Set<String>
+  func hasAcknowledgedItem(_ id: String) -> Bool
   func applySyncPage(_ updates: [JoplinDeltaMutation], cursor: String?, account: String) throws
   func pendingSyncItems() -> [LibrarySyncChange]
   func acknowledgeSync(token: String) throws
@@ -88,6 +89,7 @@ extension JoplinSyncStore {
   var waitingCount: Int { pendingSyncItems().count }
   func isCurrent(_ change: LibrarySyncChange) -> Bool { pendingSyncItems().contains { $0.token == change.token } }
   func acknowledgedSyncItemIDs() -> Set<String> { [] }
+  func hasAcknowledgedItem(_ id: String) -> Bool { acknowledgedSyncItemIDs().contains(id) }
   func uncachedSharedCopySources(notebookID: String, destinationShareID: String) throws -> [String]
   { [] }
   func applySyncPage(_ updates: [JoplinDeltaMutation], cursor: String?, account: String) throws {

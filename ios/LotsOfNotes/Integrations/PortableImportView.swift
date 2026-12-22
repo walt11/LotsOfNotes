@@ -7,6 +7,7 @@ struct PortableImportView: View {
   @EnvironmentObject private var privacy: MobilePrivacy
   @Environment(\.dismiss) private var dismiss
   @Environment(\.scenePhase) private var scenePhase
+  @State private var selection = ""
   @State private var picker = false
   @State private var chosen: URL?
   @State private var package: PortableNotes?
@@ -49,6 +50,15 @@ struct PortableImportView: View {
           Section {
             Button("Verify backup") { read(chosen, restore: false, verifyOnly: true) }
               .disabled(privacy.appLocked)
+            if let package {
+              Picker("Restore", selection:$selection) {
+                Text("Entire backup").tag("")
+                ForEach(package.books,id:\.id) { row in Text("Notebook · \(row.title) · \(row.id.prefix(6))").tag(row.id) }
+                ForEach(package.notes,id:\.id) { row in Text("Note · \(row.title) · \(row.id.prefix(6))").tag(row.id) }
+                ForEach(package.files,id:\.id) { row in Text("File · \(row.title) · \(row.id.prefix(6))").tag(row.id) }
+              }.pickerStyle(.menu)
+            }
+            Text("Notebooks include nested notes. Files open in a new note. Links outside your selection are disconnected.").font(.caption)
             Button("Import into a new notebook") { read(chosen, restore: true) }
               .disabled(privacy.appLocked)
           } footer: {
@@ -90,9 +100,11 @@ struct PortableImportView: View {
   private func read(_ folder: URL, restore: Bool, verifyOnly: Bool = false) {
     guard !privacy.appLocked, job == nil else { return }
     let expected = package
+    let key = selection
     if !restore && !verifyOnly {
       chosen = nil
       package = nil
+      selection = ""
     }
     message = nil
     job = Task {
@@ -108,7 +120,7 @@ struct PortableImportView: View {
           let details = try PortableNotes.manifest(at: folder)
           if restore || verifyOnly {
             guard let expected, details == expected else { throw PortableNotes.changed }
-            return (details, try details.prepare(from: folder, verifyOnly: verifyOnly))
+            return (details, try details.prepare(from: folder, verifyOnly: verifyOnly, selection:key))
           }
           return (details, nil)
         }
@@ -121,7 +133,7 @@ struct PortableImportView: View {
           message = "All included note and file checksums match. Nothing was imported."
         } else if let batch {
           let title = try store.importPortable(batch)
-          message = "Imported \(details.notes.count) notes into \(title)."
+          message = "Imported \(batch.manifest.notes.count) notes into \(title)."
           completed = true
         } else {
           chosen = folder

@@ -188,11 +188,17 @@ extension LibraryStore {
     let item = LibrarySearch(id:Self.id(),spaceId:space,name:try Self.name(name ?? text),query:text,scope:scope)
     try writeSearch(item)
   }
-  func renameSearch(_ item:LibrarySearch, to name:String) throws {
+  func renameSearch(_ item:LibrarySearch, to name:String, query:String? = nil) throws {
     guard !applicationLocked, searches.contains(item) else { throw SavedSearchError.changed }
     let title = try Self.name(name)
-    if item.name == title { return }
-    try writeSearch(.init(id:item.id,spaceId:item.spaceId,name:title,query:item.query,scope:item.scope))
+    let text = (query ?? item.query).trimmingCharacters(in:.whitespacesAndNewlines)
+    guard !text.isEmpty else { throw SavedSearchError.changed }
+    if item.name == title && item.query == text { return }
+    if searches.contains(where: { $0.id != item.id && $0.spaceId == item.spaceId &&
+        ($0.scope ?? "") == (item.scope ?? "") && $0.query.caseInsensitiveCompare(text) == .orderedSame }) {
+      throw SavedSearchError.query
+    }
+    try writeSearch(.init(id:item.id,spaceId:item.spaceId,name:title,query:text,scope:item.scope))
   }
   func removeSearch(_ item: LibrarySearch) throws {
     guard !applicationLocked, searches.contains(item) else { throw SavedSearchError.changed }

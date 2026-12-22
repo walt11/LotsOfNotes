@@ -85,6 +85,7 @@ final class LibraryDatabase {
     state.databaseVersion = try dataVersion()
     state.items = try rows("items", JoplinSyncItem.self)
     state.pending = try rows("outbox", LibrarySyncChange.self)
+    state.activity = try rows("activity", [NoteActivity].self)
     state.history = try rows("history", LibraryRevision.self)
     state.baseline = try rows("remote", Int64.self)
     if let settings = try rows("settings", LibrarySettings.self)["library"] {
@@ -159,6 +160,13 @@ final class LibraryDatabase {
         try changes("outbox", old.pending, new.pending)
         try changes("history", old.history, new.history)
         try changes("remote", old.baseline, new.baseline)
+      }
+      switch scope {
+      case .full: try changes("activity",old.activity,new.activity)
+      case .edit(let id), .acknowledge(let id):
+        try changes("activity", [id:old.activity[id]].compactMapValues { $0 },
+                    [id:new.activity[id]].compactMapValues { $0 })
+      case .settings: break
       }
       if new.settings != old.settings || old.items.isEmpty {
         try changes("settings", [:], ["library": new.settings])

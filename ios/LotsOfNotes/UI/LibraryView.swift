@@ -115,9 +115,9 @@ struct LibraryView: View {
     @MainActor private func downloadPinned() async {
         guard scenePhase == .active, !privacy.appLocked else { return }
         let pins = store.data.settings.offlineBooks ?? []
-        offlineProgress = offlineProgress.filter { pins.contains($0.key) && store.canRead(notebookID:$0.key) }
+        offlineProgress = offlineProgress.filter { pins.contains($0.key) && store.readablePin($0.key) }
         var attempted = Set<String>()
-        for id in pins.sorted() where store.canRead(notebookID:id) {
+        for id in pins.sorted() where store.readablePin(id) {
             guard !Task.isCancelled else { return }
             let files = store.offlineResourceIDs(notebookID:id)
             let missing = files.filter { store.syncResourceURL(id:$0) == nil }
@@ -126,7 +126,7 @@ struct LibraryView: View {
             for key in missing.sorted() where attempted.insert(key).inserted {
                 guard !Task.isCancelled, scenePhase == .active, !privacy.appLocked,
                       store.data.settings.offlineBooks?.contains(id) == true,
-                      store.canRead(notebookID:id) else { return }
+                      store.readablePin(id) else { return }
                 guard store.canFetchResource(id:key), sync.isConnected else { continue }
                 do {
                     _ = try await sync.fetchAttachment(id:key)
@@ -137,7 +137,7 @@ struct LibraryView: View {
                 catch { continue }
             }
             guard !Task.isCancelled else { return }
-            offlineProgress[id] = .init(total:files.count,ready:ready,running:false)
+            offlineProgress[id] = .init(total:files.count,ready:files.filter { store.syncResourceURL(id:$0) != nil }.count,running:false)
         }
     }
 
