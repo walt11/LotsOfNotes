@@ -254,10 +254,23 @@ extension LibraryStore {
       for resource in resourceIDs(in: note) { _ = localResourceURL(id: resource, noteID: id) }
     }
   }
+  private func pinTree(_ pins:Set<String>) -> Set<String> {
+    guard !pins.isEmpty else { return [] }
+    let children = Dictionary(grouping:data.items.values.filter { $0.type == 2 },by:{ $0.libraryParent })
+    var all=pins, queue=Array(pins)
+    while let id=queue.popLast() {
+      for book in children[id] ?? [] where all.insert(book.id).inserted { queue.append(book.id) }
+    }
+    return all
+  }
+  func readablePin(_ id:String) -> Bool {
+    data.items[id]?.type == 1 ? canRead(noteID:id) : canRead(notebookID:id)
+  }
   func offlineResourceIDs(notebookID: String) -> Set<String> {
+    let included = pinTree([notebookID])
     var result = Set<String>()
     for note in visibleNotes where note.deletedAt == 0 &&
-      (note.notebookID == notebookID || note.notebookIDs.contains(notebookID)) {
+      (included.contains(note.id) || included.contains(note.notebookID) || note.notebookIDs.contains(where:included.contains)) {
       guard let source = data.items[note.id] else { continue }
       for id in resourceIDs(in:source) where authorizedResource(id:id,noteID:note.id) != nil {
         result.insert(id)
@@ -266,7 +279,7 @@ extension LibraryStore {
     return result
   }
   private func protectedCacheIDs() -> Set<String> {
-    let pins = data.settings.offlineBooks ?? []
+    let pins = pinTree(data.settings.offlineBooks ?? [])
     // Include locked members even while their normal projection is hidden.
     let extra = pins.isEmpty ? [:] : LibraryOrganization(data).memberships
     var kept = Set<String>()
@@ -278,7 +291,7 @@ extension LibraryStore {
       kept.formUnion(NoteReferences.ids(row))
     }
     for row in data.items.values where row.type == 1 {
-      if row.fields["is_conflict"] == "1" || pins.contains(row.libraryParent) ||
+      if row.fields["is_conflict"] == "1" || pins.contains(row.id) || pins.contains(row.libraryParent) ||
           extra[row.id]?.contains(where:{ pins.contains($0.key) && $0.value == row.libraryShare }) == true {
         kept.formUnion(resourceIDs(in:row))
       }

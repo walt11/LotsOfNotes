@@ -45,6 +45,11 @@ function install({app, ipcMain, trustedWorkspace, root, writingPanes, shellWindo
       for (const w of windows) {
         if (!await w.webContents.executeJavaScript('window.lotsPrepareUpdate?.()')) throw Error();
       }
+      // Editors and workspaces can open while another window flushes drafts.
+      const checked = new Set(windows.map(w => w.webContents));
+      const currentWindows = workspace();
+      if (writingPanes.size || !currentWindows.length ||
+          currentWindows.some(w => !checked.has(w.webContents))) throw Error();
       approvedQuit = true;
       if (restart) {
         restartPending = true;
@@ -71,11 +76,14 @@ function install({app, ipcMain, trustedWorkspace, root, writingPanes, shellWindo
   }
   async function prompt() {
     if (!available || busy) return;
+    // A second check can finish while this dialog is still open.
+    const release = available, restart = ready;
     const {response} = await dialog.showMessageBox({type:'info',
       message:'Lots of Notes ' + available.version + ' (build ' + available.build + ')',
       detail:ready ? 'The update is ready. It will install when you quit.' : 'A stable update is available.',
       buttons:[ready ? 'Restart and Update' : 'Download Update','Later'],cancelId:1,defaultId:1});
-    if (response === 0) await (ready ? quit(true) : check('download',true));
+    if (response !== 0 || busy || release !== available || restart !== ready) return;
+    await (restart ? quit(true) : check('download',true));
   }
   async function check(source, requested = false) {
     const manual = source !== 'automatic';

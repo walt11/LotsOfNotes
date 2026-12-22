@@ -38,3 +38,20 @@ for(const invalid of [{order:[id(99)]},{order:[id(41),id(41)]},{sort:'bogus'},{c
   assert.throws(()=>format.validate(tampered),/invalid/);
 }
 console.log('PASS: scoped backup organization, excluded IDs, invalid covers and duplicate order entries');
+
+const here = 'Notes/Recipes/Dinner.md';
+const target = id(42);
+assert.equal(format.render('[Recipes](lotsofnotes://notebook/'+target+')',here,{[target]:'Notes/Recipes/'}).body,
+  '[Recipes](./)', 'A link to the containing notebook must not become an empty URL');
+const example = '~~~md\n[example](:/'+target+')\n~~~~\n';
+assert.equal(format.restore(example,1,{[target]:id(43)}),example,'Longer closing fence corrupted a code sample');
+console.log('PASS: parent folder links and fenced examples');
+const realFile='abcd'.repeat(8);
+const actual='![photo](:/'+realFile.toUpperCase()+'#view)';
+for (const fence of ['~~~','\x60\x60\x60']) {
+  const sample=fence+'md\n[demo](:/'+target+')\n';
+  assert.deepEqual(format.references(sample,1),[]);
+  assert.deepEqual(format.references(sample+fence+fence+'\n'+actual,1),[realFile]);
+}
+assert.deepEqual(format.references('<code><img src=":/'+target+'"></code><audio><source src=":/'+realFile+'"></audio>',2),[realFile]);
+assert.deepEqual(format.references('Example :/'+target+' and [file](:/'+realFile+')',1),[realFile]);

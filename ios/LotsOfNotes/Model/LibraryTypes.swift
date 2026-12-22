@@ -177,7 +177,21 @@ struct LibrarySettings: Codable, Equatable {
   var shareAccess: [String: Bool]?
   var captures: Set<String> = []
 }
+struct NoteActivity: Codable, Equatable {
+  let time: Int64
+  let action: String
+}
 struct LibraryState {
+  var activity: [String:[NoteActivity]] = [:]
+  mutating func record(_ id:String, _ action:String) {
+    let now = Int64(Date().timeIntervalSince1970 * 1000)
+    var events = activity[id] ?? []
+    // A burst of typing is one save session, not one entry per character.
+    if action == "Saved locally", let first=events.first, first.action == action,
+       now >= first.time, now - first.time < 60_000 { events.removeFirst() }
+    events.insert(NoteActivity(time:now,action:action),at:0)
+    activity[id] = Array(events.prefix(40))
+  }
   var databaseVersion: Int64 = 0
   var items: [String: JoplinSyncItem] = [:]
   var pending: [String: LibrarySyncChange] = [:]

@@ -186,6 +186,15 @@ async function runTableEditBrowserRegression(useDatabase = true) {
     assert(table().querySelectorAll('col').length===2 && Math.abs(width(0)-first-60)<2,'Delete shifted column widths');
     await edit(table().rows[0].cells[0],'reset-widths');
     assert(!table().querySelector('colgroup') && Math.abs(width(0)-first)<2,'Could not reset widths '+[first,width(0),table().outerHTML]);
+    body.style.zoom = '1.5';
+    const zoomFirst = width(0), zoomSecond = width(1);
+    await resize(table().rows[0].cells[0],60);
+    assert(Math.abs(width(0)-zoomFirst-60)<3 && Math.abs(width(1)-zoomSecond)<3,
+      'Zoom changed unrelated column widths: '+[zoomFirst,zoomSecond,width(0),width(1)]);
+    // WebKit reports unscaled client rects on some OS versions.
+    const scale = zoomFirst > first*1.25 ? 1.5 : 1;
+    body.style.removeProperty('zoom');
+    assert(Math.abs(width(0)-(zoomFirst+60)/scale)<3 && Math.abs(width(1)-zoomSecond/scale)<3,'Zoom leaked into saved widths: '+[first,second,zoomFirst,zoomSecond,width(0),width(1)]);
     open('<table><tbody><tr><td>Long text containing a verylongwordwithoutanyspacesinthetext</td><td>B</td></tr></tbody></table>');
     await resize(table().rows[0].cells[0],-2000);
     assert(Math.abs(width(0)-54)<2,'Long content did not wrap at minimum width: '+width(0));

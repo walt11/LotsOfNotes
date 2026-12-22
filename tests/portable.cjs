@@ -150,6 +150,22 @@ module.exports=async (core,api,withReadOnlyShare)=>{
     assert.ok(md.includes('[literal](:/'+target+')'));
     if(process.env.LOTS_PORTABLE_FIXTURE)await fs.cp(location,process.env.LOTS_PORTABLE_FIXTURE,{recursive:true,force:false,errorOnExist:true});
     bridge.showOpenDialog=async()=>[process.env.LOTS_PORTABLE_INPUT||location];
+    if(!process.env.LOTS_PORTABLE_INPUT){
+      for(const choice of [n,json.files[0].id]){
+        const plan=await window.LotsExport.choosePortable();
+        assert.ok(plan.choices.some(item=>item.id===choice));
+        const partialRoot=await plan.restore(choice);
+        const view=await api.snapshot();
+        const parents=new Set([partialRoot]);
+        for(const id of parents)for(const b of view.notebooks)if(b.parentId===id)parents.add(b.id);
+        const subset=view.notes.filter(note=>parents.has(note.notebookId));
+        assert.equal(subset.length,1);
+        assert.notEqual(subset[0].id,n);
+        assert.ok(!subset[0].body.includes(':/'+json.files[0].id));
+        if(choice===n)assert.ok(subset[0].body.includes('#outside-'+target));
+        else assert.match(subset[0].body,/Open attachment/);
+      }
+    }
     const importPlan=await window.LotsExport.choosePortable();
     assert.equal(importPlan.count,2);
     const imported=await importPlan.restore();

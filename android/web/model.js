@@ -183,6 +183,12 @@ function recoveredTitle(title) {
 function templates(r) {
     return r?.type === 2 && parseJSON(r.f.user_data)['net.lotsofnotes.mac-desktop']?.templateCatalog?.v === 1;
 }
+function noteEvent(previous, action, time=Date.now()) {
+    const activity=[...(previous?.activity || [])];
+    if(action==='Saved locally' && activity[0]?.action===action && time-activity[0].time<60000)
+        activity.shift();
+    return [{time,action},...activity.slice(0,39)];
+}
 class Library {
     rows = new Map();
     prefs = {
@@ -273,9 +279,25 @@ class Library {
     }
     // Large restored libraries must not exceed WebView's function argument limit.
     saveBatch(items) {
-        const batch = items.map((item) => [item.id, item.remove ? null : JSON.stringify(item)]);
+        const logs=new Map();
+        const batch = items.map(item=>{
+            if(item.remove) return [item.id,null];
+            if(item.type!==1 || item.conflict) return [item.id,JSON.stringify(item)];
+            const prior=this.get(item.id);
+            let activity=prior?.activity || item.activity;
+            const changed=!prior || prior.title!==item.title || prior.body!==item.body || prior.f.updated_time!==item.f.updated_time;
+            if(item.dirty && changed) activity=noteEvent(prior,'Saved locally');
+            else if(prior?.dirty && !item.dirty && (matchesSent(prior,item) || prior.attempted && matchesSent(prior.attempted,item)))
+                activity=noteEvent(prior,'Upload confirmed');
+            else if(!item.dirty && changed) activity=noteEvent(prior,'Received from server');
+            else if(item.dirty && prior?.attempted && !item.attempted && prior.base!==item.base)
+                activity=noteEvent(prior,'Previous revision confirmed');
+            if(activity) logs.set(item,activity);
+            return [item.id,JSON.stringify({...item,activity})];
+        });
         if (!this.db.commit(JSON.stringify(batch)))
             throw Error('Local save failed. Check available storage and retry.');
+        for(const [item,activity] of logs) item.activity=activity;
         let changed = false;
         for (const item of items) {
             if (item.id === 'settings') continue;
@@ -723,9 +745,10 @@ class Library {
         };
         for (const change of changes) {
             const { id, error, missing } = change;
+            if (missing || error) deferredDeletes.delete(id);
             if (missing) {
-                if (view.get(id)?.base)
-                    unreadable.set(id, 'The server copy was unavailable. Sync again before editing.');
+                // The cursor will pass this event even when we have never seen the item.
+                unreadable.set(id, 'The server copy was unavailable. Sync again before editing.');
                 continue;
             }
             if (error) {
@@ -793,7 +816,7 @@ class Library {
             this.prefs['draft.' + id] &&
             (!incoming || (incoming.f.share_id || '') !== (local.f.share_id || ''))
         )
-            throw Error('Resolve the local Markdown draft before changing sharing or accepting deletion.');
+            throw Error('Concurrent changes. Resolve the local Markdown draft before changing sharing or accepting deletion.');
         if (local?.removed && incoming)
             throw Error('Concurrent changes to a removed item. Review the server version.');
         if (local?.dirty && !echo) {
@@ -1158,18 +1181,27 @@ async function synchronize(lib, call, progress, status) {
     const seen = new Set([lib.prefs.cursor || '']),
         unreadable = new Map();
     const deletions = new Set(lib.prefs.deferredDeletes || []);
-    const retry = (lib.prefs.unreadable || []).map((id) => ({ id, deleted: deletions.has(id) }));
-    if (retry.length) {
-        const retryChanges = await fetchPage(call, retry, (done, total) => status?.('Retrying', done, total));
-        await lib.applyPage(retryChanges, unreadable, lib.prefs.cursor || '');
-        progress();
-    }
-    let batch = 0;
+    // An update on a later page can supersede a deferred deletion. Keep
+    // pending reads durable, but wait for current deltas before retrying.
+    const retry = new Set(lib.prefs.unreadable || []);
+    for (const id of retry) unreadable.set(id, 'Waiting to retry this item.');
+    let batch = 0, cursor = lib.prefs.cursor || '', rescan;
     for (;;) {
         const label = 'Batch ' + ++batch;
         status?.('Loading batch ' + batch);
-        const page = JSON.parse(checked(await call('delta', { cursor: lib.prefs.cursor || '' })).body);
+        const reply = await call('delta', { cursor });
+        if (!rescan && cursor && reply.status === 400 && reply.code === 'resyncRequired') {
+            // Keep the expired cursor on disk until reconciliation finishes.
+            // Interrupted rescans must not lose the set of unmatched server IDs.
+            rescan = new Set([...lib.rows.values()].filter(r => r.base).map(r => r.id));
+            seen.clear();
+            cursor = '';
+            continue;
+        }
+        const page = JSON.parse(checked(reply).body);
         if (!Array.isArray(page.items)) throw Error('Invalid delta page.');
+        if (rescan && !(typeof page.cursor === 'string' && page.cursor.trim() || Number.isSafeInteger(page.cursor)))
+            throw Error('Missing cursor during sync recovery.');
         const next = String(page.cursor ?? '');
         if (page.has_more && (!next || seen.has(next))) throw Error('The server cursor did not advance.');
         seen.add(next);
@@ -1182,9 +1214,26 @@ async function synchronize(lib, call, progress, status) {
         const changes = await fetchPage(call, [...unique.values()], (done, total) =>
             status?.(label, done, total),
         );
-        await lib.applyPage(changes, unreadable, next);
+        if (rescan) {
+            for (const id of unique.keys()) rescan.delete(id);
+            if (!page.has_more) {
+                // Both a full scan and an individual read must confirm absence.
+                const unmatched = [...rescan].map(id => ({id,deleted:true}));
+                const checkedRows = await fetchPage(call,unmatched,(done,total)=>status?.('Reconciling',done,total));
+                for (const change of checkedRows) changes.push(change);
+            }
+        }
+        for (const change of changes) retry.delete(change.id);
+        await lib.applyPage(changes, unreadable, rescan && page.has_more ? lib.prefs.cursor : next);
+        cursor = next;
         if (work.length) progress();
         if (!page.has_more) break;
+    }
+    if (retry.size) {
+        const work = [...retry].map(id => ({ id, deleted: deletions.has(id) }));
+        const retryChanges = await fetchPage(call, work, (done, total) => status?.('Retrying', done, total));
+        await lib.applyPage(retryChanges, unreadable, lib.prefs.cursor || '');
+        progress();
     }
     const issues = [...unreadable].map(([id, message]) => ({ id, message }));
     if (lib.prefs.upload) {

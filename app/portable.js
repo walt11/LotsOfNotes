@@ -233,12 +233,14 @@
   async function openPackage(core,dir){
     const read=(rel,limit=64*1024*1024,out)=>readFile(core,dir,rel,limit,out);
     const manifest=await read('LotsOfNotes.json',16*1024*1024);
-    const pkg=JSON.parse(manifest.toString('utf8'));fmt.validate(pkg);
+    const original=JSON.parse(manifest.toString('utf8'));fmt.validate(original);
+    const choices=[['Notebook',original.books],['Note',original.notes],['File',original.files]].flatMap(([kind,list])=>
+      list.map(r=>({id:r.id,label:kind+' · '+(r.title||'Untitled')+' · '+r.id.slice(0,6)})));
     let started=false, running=false;
-    return {count:pkg.notes.length,books:pkg.books.length,files:pkg.files.length,external:pkg.external.length,
-      missing:pkg.missingFiles||0,withoutFiles:pkg.attachmentsIncluded===false,
-      verify:()=>processPackage(true),restore:()=>processPackage(false)};
-    async function processPackage(verifyOnly){
+    return {count:original.notes.length,books:original.books.length,files:original.files.length,external:original.external.length,
+      missing:original.missingFiles||0,withoutFiles:original.attachmentsIncluded===false,
+      choices,verify:()=>processPackage(true),restore:key=>processPackage(false,fmt.subset(original,key),key)};
+    async function processPackage(verifyOnly, pkg=original,key){
       if(started||running)fail('This import has already started. Check the destination before trying again.');
       unlocked();
       const map={}, source=new Map(), localFiles=new Map(),{path,fs}=core;
@@ -286,6 +288,9 @@
         let total=0;
         for(const n of pkg.notes){
           unlocked();
+          if(key && pkg.files.some(f=>f.id===key)){
+            source.set(n.id,fmt.restore(n.source,1,map)); continue;
+          }
           const bytes=await read('Source/'+n.id+'.txt');
           total+=bytes.length;
           if(total>256*1024*1024)fail('Import smaller collections. This package has over 256 MiB of note text.');
@@ -295,6 +300,11 @@
           if(window.notesAPI.referenceIds({id:map[n.id],markup_language:n.language,body}).some(id=>!allowed.has(id)))
             fail('The package has an unresolved attachment reference. Choose a complete export.');
           if(!verifyOnly)source.set(n.id,body);
+        }
+        if(key) {
+          const used=new Set();
+          for(const n of pkg.notes) for(const id of fmt.references(source.get(n.id),n.language))used.add(id);
+          pkg.files=pkg.files.filter(f=>used.has(map[f.id]));
         }
         for(const f of pkg.files){
           unlocked();

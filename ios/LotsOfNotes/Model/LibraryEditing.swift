@@ -498,7 +498,7 @@ extension LibraryStore {
     return row.id
   }
   func setOffline(_ id:String,_ flag:Bool) throws {
-    guard canRead(notebookID:id) else { throw LibraryError.unavailable }
+    guard readablePin(id) else { throw LibraryError.unavailable }
     try transaction(local:false) { state in
       if state.settings.offlineBooks == nil { state.settings.offlineBooks = [] }
       if flag { state.settings.offlineBooks?.insert(id) } else { state.settings.offlineBooks?.remove(id) }

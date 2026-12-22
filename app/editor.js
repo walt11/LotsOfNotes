@@ -2497,7 +2497,7 @@
         e.preventDefault();
         const bounds = summary.getBoundingClientRect(), css = getComputedStyle(summary);
         const offset = css.direction === 'rtl' ? bounds.right - e.clientX : e.clientX - bounds.left;
-        if ((e.detail === 0 && e.clientX === 0) || (offset >= 0 && offset < parseFloat(css.paddingInlineStart))) {
+        if ((e.detail === 0 && e.clientX === 0) || (offset >= 0 && offset < parseFloat(css.paddingInlineStart) * (bounds.width / summary.offsetWidth || 1))) {
           const details = summary.parentElement;
           if (details?.tagName === 'DETAILS') {
             revealed.delete(details);

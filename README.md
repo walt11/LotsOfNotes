@@ -102,7 +102,7 @@ On Mac, pinch the trackpad, hold Shift and scroll a mouse wheel, or press Shift 
 
 Toggle the sidebar with the toolbar button or **View → Toggle Sidebar**. It opens over the library in narrow windows. Use the chevrons to collapse sections and expand notebook trees. Drag pane dividers to resize, or choose **View → Reset Pane Widths**. The list’s **Sort and display notes** menu switches between previews and compact rows and sets sorting for the current notebook or tag. Pin a note to group it above others or click its star for **Quick Access**.
 
-Search begins in the location shown in the field. Use the scope button above the results to widen a search to the space, return to the original scope or search all accessible spaces. Add **Open tasks** (`is:task`), **Attachments** (`has:attachment`), **Pinned** (`is:pinned`), **Quick Access** (`is:starred`), **Pending sync** (`is:pending`) and **Conflicts** (`is:conflict`) from the filter menu or type the tokens. Click a filter to remove it. Saved searches appear under **All Notes**. If an edit removes a match, the active note stays open. Choose **Show in notebook** under **Outside these results** to reveal its location.
+Search begins in the location shown in the field. Use the scope button above the results to widen a search to the space, return to the original scope or search all accessible spaces. Add **Open tasks** (`is:task`), **Attachments** (`has:attachment`), **Pinned** (`is:pinned`), **Quick Access** (`is:starred`), **Pending sync** (`is:pending`) and **Conflicts** (`is:conflict`) from the filter menu or type the tokens. Click a filter to remove it. Saved searches appear under **Smart notebooks**. If an edit removes a match, the active note stays open. Choose **Show in notebook** under **Outside these results** to reveal its location.
 
 ### Spaces, notes and notebooks
 
@@ -208,7 +208,7 @@ Covers travel through your private organization catalog, including the prepared 
 
 ## History, locks and Trash
 
-**Note actions → Version history** previews available Joplin revisions. Restore a copy or replace the note. Replacement saves a checkpoint first.
+**Note actions → Version history** previews available Joplin revisions. Select a saved revision and choose **Compare with current note** to highlight changes. Restore a copy or replace the note. Replacement saves a checkpoint first.
 
 Use **Note actions → Organize → Protect note** or **Notebook actions → Access and storage → Protect notebook**. A notebook lock covers its descendants. Open **Settings → Privacy → Manage access locks** to configure app protection or authenticate to review protected names and paths. Unlocking lasts until the app leaves the foreground. Removing protection leaves the item unlocked on this Mac until you protect it again. These local screen locks are separate from Joplin encryption and disk protection.
 
@@ -239,3 +239,14 @@ Compatible Joplin clients can also sync and share notebooks. See [release notes]
 Use `python3 scripts/verify_bundle.py` after building. The [release checklist](UPSTREAM.md) covers upstream changes, signature checks and generating an asset manifest for both apps.
 
 Run `python3 scripts/build_mac.py` to rebuild. Tests use disposable profiles. Run `node tests/joplin-backend.cjs` (Node 24 or newer) to exercise real Joplin SQLite models and a two-profile filesystem sync. Run `node tests/privacy.cjs` for lock-policy tests. The Mac integration tests exercise the interface under `tests/`. A two-account Joplin Server session is required to confirm invitations, account-specific permissions, publishing and end-to-end encryption on your own server.
+
+
+## Smart notebooks, recovery and sync activity
+
+These features are available on Mac, iOS and Android.
+
+- Use **Smart notebooks** in the sidebar to name a live search. For example, `tag:travel has:attachment` collects notes with both a travel tag and an attachment. Save an existing search to keep its scope. Matching notes stay in their original notebooks. Existing saved searches use this same list.
+- Choose **Keep offline** on a note or notebook. Notebook pins cover subnotebooks and additional memberships. Keep the app open and connected while it downloads files. A pin protects cached files from automatic cleanup. Removing a pin restores normal retention and keeps files covered by other pins.
+- Open **Sync activity** from note actions on Mac or Android, or from **Note details** on iOS. Activity is device-local. Typing bursts are grouped. The Mac reports Joplin sync records and identifies confirmed local saves when its pending state clears. A sync time does not guarantee a second device has downloaded the note.
+- Use **Compare with server** on Mac or Android, or **Note details → Compare versions** on iOS, to read the configured server copy. Comparing does not overwrite the note or resolve a conflict. Compare saved versions from history. Source lines include formatting and attachment references, not the binary contents of files.
+- Open portable import and choose a notebook, note or file instead of the entire backup. Notebook selections include descendants. Restore keeps parent paths, additional memberships and referenced files. An individual file opens in its own new note. Restored copies are private and receive new IDs. They can sync when uploads are enabled. Links to notes outside the selection are disconnected. Use **Verify backup** to check the entire package separately.

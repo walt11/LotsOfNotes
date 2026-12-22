@@ -159,12 +159,37 @@
             throw Error('The notebook moved or its access changed. Review it again.');
         await core.Folder.save({id,parent_id:parentId},{userSideValidation:true});
     }
+    async function compareRemote(id) {
+        await ready;
+        const target=Number(core.Setting.value('sync.target'));
+        const note=await core.Note.load(id);
+        if(!target || !note || note.is_conflict || protectedBody(note) ||
+            !window.LotsPrivacy.canAccessNote(id,note.parent_id)) throw Error('Connect and unlock this note first.');
+        try {
+            const api=await core.ResourceFetcher.instance().fileApi();
+            const raw=await api.get(id+'.md');
+            if(typeof raw!=='string')throw Error();
+            let item=await core.Note.unserialize(raw);
+            if(item.encryption_applied){
+                const plain=await core.Note.encryptionService().decryptString(item.encryption_cipher_text);
+                item=await core.Note.unserialize(plain);
+            }
+            const current=await core.Note.load(id);
+            if(!current || current.updated_time!==note.updated_time || protectedBody(current) ||
+              target!==Number(core.Setting.value('sync.target')) || !window.LotsPrivacy.canAccessNote(id,current.parent_id) ||
+              item.id!==id || item.type_!==core.Note.modelType() || item.encryption_applied || item.is_locked ||
+              (item.share_id||'')!==(current.share_id||''))throw Error();
+            return {title:item.title,body:item.body};
+        } catch {throw Error('Server copy unavailable. Check the connection and note permissions.');}
+    }
     async function pendingNoteIds() {
         await ready;
         const target = Number(core.Setting.value('sync.target'));
         if (!target) return [];
-        const rows = await core.Note.db().selectAll('SELECT n.id FROM notes n LEFT JOIN sync_items s ON s.item_id=n.id AND s.sync_target=? AND s.item_type=? WHERE n.is_conflict=0 AND (s.sync_time IS NULL OR n.updated_time>s.sync_time OR s.force_sync=1)',[target,core.Note.modelType()]);
-        return rows.map(r => r.id);
+        const rows = await core.Note.db().selectAll('SELECT n.id,s.sync_time,s.force_sync,n.updated_time FROM notes n LEFT JOIN sync_items s ON s.item_id=n.id AND s.sync_target=? AND s.item_type=? WHERE n.is_conflict=0',[target,core.Note.modelType()]);
+        const pending=rows.filter(r=>!r.sync_time || r.updated_time>r.sync_time || r.force_sync).map(r=>r.id);
+        Object.defineProperty(pending,'receipts',{value:new Map(rows.map(r=>[r.id,r.sync_time]))});
+        return pending;
     }
     async function renameNotebook(id, title) {
         await ready;
@@ -1505,7 +1530,7 @@
 
     const organization = window.LotsOrganization.backend({ready, getCore: () => core, canEdit, editableFolder, readOnly, canAccessFolder});
     window.notesAPI = Object.freeze({
-        organization, permittedResource, pendingNoteIds, moveNotebook, changeToken, shareReview, pickDroppedAttachment,
+        organization, permittedResource, pendingNoteIds, compareRemote, moveNotebook, changeToken, shareReview, pickDroppedAttachment,
         referenceIds: note => [...referencesIn(note)],
         notebookTrashIssues,
         trashNotebook: (id, beforeMove) => setNotebookTrash(id, false, beforeMove),

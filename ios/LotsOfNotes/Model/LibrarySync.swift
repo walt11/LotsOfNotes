@@ -150,6 +150,9 @@ extension LibraryStore: JoplinSyncStore {
     if !state.pending.values.contains(where: { $0.item.id == id && $0.item.libraryUpdated > version }) {
       state.settings.changedFields?.removeValue(forKey:id)
     }
+    if change.item.type == 1 && !change.deleted && state.items[id] != nil {
+      state.record(id,"Upload confirmed")
+    }
     state.baseline[id] = change.deleted ? nil : version
     for (token, var other) in state.pending where other.item.id == id {
       if other.item.libraryUpdated <= version {
@@ -269,6 +272,9 @@ extension LibraryStore: JoplinSyncStore {
     if let row = state.items[item.id], row.body != item.body || row.title != item.title {
       Self.revision(row, in: &state)
     }
+    if item.type == 1 && state.items[item.id] != item {
+      state.record(item.id, changes.isEmpty ? "Received from server" : "Received server version · local conflict preserved")
+    }
     Self.retainProtection(onMove:item, in:&state)
     state.items[item.id] = item
     state.baseline[item.id] = item.libraryUpdated
@@ -385,6 +391,7 @@ extension LibraryStore: JoplinSyncStore {
     state.items.removeValue(forKey: id)
     state.baseline.removeValue(forKey: id)
     state.settings.changedFields?.removeValue(forKey:id)
+    state.activity.removeValue(forKey:id)
     state.settings.offlineBooks?.remove(id)
     state.settings.pinned.remove(id)
     state.settings.shortcuts.remove(id)
@@ -410,6 +417,7 @@ extension LibraryStore: JoplinSyncStore {
       state.settings.cursors[account] = cursor
     }
   }
+  func hasAcknowledgedItem(_ id: String) -> Bool { (data.baseline[id] ?? 0) != 0 }
   func acknowledgedSyncItemIDs() -> Set<String> { Set(data.baseline.filter { $0.value != 0 }.keys) }
   func syncCursor(for account: String) -> String? { data.settings.cursors[account] }
   func setSyncCursor(_ cursor: String?, for account: String) throws {

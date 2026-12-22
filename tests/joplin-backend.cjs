@@ -385,6 +385,25 @@ async function verifyRoundTrip(core, primaryDb, id, edited) {
     const primary = await synchronizer(core, primaryDb);
     await primary.start({ throwOnError: true });
     assert.ok(fs.existsSync(path.join(remote, id + '.md')));
+    const receipts = await window.notesAPI.pendingNoteIds();
+    assert.ok(!receipts.includes(id) && receipts.receipts.get(id)>0);
+    const fetcher = core.ResourceFetcher.instance();
+    const originalFileApi = fetcher.fileApi, privacy = window.LotsPrivacy;
+    try {
+        let allowed = true;
+        window.LotsPrivacy = {canAccessNote:key=>allowed && key===id};
+        fetcher.fileApi = async () => ({get: async name => {
+            assert.equal(name,id + '.md');
+            return fs.promises.readFile(path.join(remote,name),'utf8');
+        }});
+        const local = await core.Note.load(id);
+        assert.deepEqual(await window.notesAPI.compareRemote(id),{title:local.title,body:local.body});
+        allowed = false;
+        await assert.rejects(window.notesAPI.compareRemote(id),/unlock/);
+    } finally {
+        fetcher.fileApi = originalFileApi;
+        window.LotsPrivacy = privacy;
+    }
     await require('./organization.cjs').verifyOfflineOrganization(window.notesAPI);
     await core.ItemChange.waitForAllSaved();
     const peerDirectory = path.join(loaderDir,'peer-profile');

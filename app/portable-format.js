@@ -111,12 +111,12 @@
   function relative(from,to) {
     const a=from.split('/'),b=to.split('/');a.pop();
     while(a.length && a[0]===b[0]){a.shift();b.shift();}
-    return '../'.repeat(a.length)+b.map(v=>encodeURIComponent(v).replace(/'/g,'%27').replace(/\(/g,'%28').replace(/\)/g,'%29')).join('/');
+    return '../'.repeat(a.length)+b.map(v=>encodeURIComponent(v).replace(/'/g,'%27').replace(/\(/g,'%28').replace(/\)/g,'%29')).join('/') || './';
   }
   // Match link destinations without rewriting literal IDs or examples.
   function transform(body,lang,mapper) {
     const html=String.raw`<!--[\s\S]*?-->|<(pre|code|script|style|textarea)\b[^>]*>[\s\S]*?<\/\1\s*>|<(?:a|img|audio|video|source|span)\b(?:[^"'<>]|"[^"]*"|'[^']*')*>`;
-    const md=String.raw`|^[ \t]{0,3}(\x60{3,}|~{3,})[^\n]*\n[\s\S]*?^(?:[ \t]*\2[ \t]*$)|(\x60+)[^\n]*?\3|(?:\]\(\s*<?|^[ \t]{0,3}\[[^\]\r\n]+\]:[ \t]*<?)(?::\/|lotsofnotes:\/\/(?:note|notebook)\/)[0-9a-f]{32}(?![0-9a-f])`;
+    const md=String.raw`|^[ \t]{0,3}(\x60{3,})(?!\x60)[^\n]*\n[\s\S]*?(?:^[ \t]{0,3}\2\x60*[ \t]*$|(?![\s\S]))|^[ \t]{0,3}(~{3,})(?!~)[^\n]*\n[\s\S]*?(?:^[ \t]{0,3}\3~*[ \t]*$|(?![\s\S]))|(\x60+)[^\n]*?\4|(?:\]\(\s*<?|^[ \t]{0,3}\[[^\]\r\n]+\]:[ \t]*<?)(?::\/|lotsofnotes:\/\/(?:note|notebook)\/)[0-9a-f]{32}(?![0-9a-f])`;
     return body.replace(new RegExp(html+(lang===1?md:''),'gim'),(token,ignored)=>{
       if(ignored||token.startsWith('<!--')||/^\s*(?:\x60|~~~)/.test(token))return token;
       if(token[0]!=='<')return token.replace(/(:\/|lotsofnotes:\/\/(?:note|notebook)\/)([\da-f]{32})$/i,(_,prefix,key)=>mapper(key.toLowerCase(),prefix));
@@ -128,6 +128,14 @@
         return space+attr+eq+q+mapper(match[2].toLowerCase(),match[1]||'')+(match[3]||'')+q;
       });
     });
+  }
+  function references(text,language) {
+    const ids = new Set();
+    transform(text,language,(key,prefix)=>{
+      if (prefix === ':/' || !prefix) ids.add(key);
+      return prefix+key;
+    });
+    return [...ids];
   }
   function render(text,from,lookup) {
     const external=new Set();
@@ -142,11 +150,38 @@
     // simply because a package mentioned its identifier.
     return transform(text,language,(key,prefix)=>lookup[key] ? prefix+lookup[key] : '#outside-'+key);
   }
+  // A selected file is restored in its own new note. Reuse two source
+  // keys only inside this temporary manifest. Imports always assign fresh IDs.
+  function subset(pkg,key,assets) {
+    if (!key) return pkg;
+    const file=pkg.files.find(f=>f.id===key);
+    if (file) {
+      const book={id:pkg.books[0].id,parent:'',title:'Recovered attachments'};
+      const note={...pkg.notes[0],books:[book.id],title:file.title,language:1,tags:[],
+        source:'[Open attachment](:/'+file.id+')',shortcut:false,pinned:false};
+      delete note.task; delete note.createdAt; delete note.editedAt;
+      return {...pkg,books:[book],notes:[note],files:[file]};
+    }
+    const branch=new Set(), parents=new Map();
+    for(const b of pkg.books){
+      parents.set(b.id,b.parent);
+      if(b.id===key || branch.has(b.parent)) branch.add(b.id);
+    }
+    const notes=pkg.notes.filter(n=>n.id===key || n.books.some(id=>branch.has(id)));
+    if(!notes.length) throw Error('Choose a notebook containing notes.');
+    const included=new Set(notes.map(n=>n.id));
+    const needed=new Set();
+    for(const n of notes) for(let id of n.books)
+      while(id && !needed.has(id)){needed.add(id);id=parents.get(id);}
+    const books=pkg.books.filter(b=>needed.has(b.id)).map(b=>({...b,order:b.order?.filter(id=>included.has(id))}));
+    const ids=assets && new Set(assets);
+    return {...pkg,books,notes,files:ids?pkg.files.filter(f=>ids.has(f.id)):pkg.files};
+  }
   function calls(method,input) {
     const args=JSON.parse(input);
-    const functions={paths,validate,restore,render};
+    const functions={paths,validate,restore,render,subset,references};
     return JSON.stringify(functions[method](...args));
   }
-  globalThis.LotsPortableFormat=Object.freeze({paths,validate,restore,render,calls,organize});
+  globalThis.LotsPortableFormat=Object.freeze({paths,validate,restore,render,calls,organize,references,subset});
 })();
 

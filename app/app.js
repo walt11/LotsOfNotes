@@ -407,29 +407,30 @@
     const {text,labels} = preview(n);
     return searches.includes(words,[n.title,text,...labels,...(n.tags || []),path]);
   }
-  function visibleNotes(query = searches.parse(state.query)) {
-    if (isShelf() || state.view === 'unavailable')
+  function visibleNotes(query, viewState=state) {
+    query ??= searches.parse(viewState.query);
+    if (isShelf(viewState.view) || viewState.view === 'unavailable')
       return [];
-    const manual = state.view==='book' && !searches.hasSort(prefs,state) && organization?.entries.get('order.'+state.book);
+    const manual = viewState.view==='book' && !searches.hasSort(prefs,viewState) && organization?.entries.get('order.'+viewState.book);
     const ranks = new Map((typeof manual?.v==='string' ? manual.v.split(',') : []).map((id,i)=>[id,i]));
-    const compare=window.LotsSearches.comparator(window.LotsSearches.sort(prefs,state),pinned);
-    return state.notes.filter(n => state.view === 'trash' ? n.trashed : !n.trashed)
+    const compare=window.LotsSearches.comparator(window.LotsSearches.sort(prefs,viewState),pinned);
+    return viewState.notes.filter(n => viewState.view === 'trash' ? n.trashed : !n.trashed)
         .map(n => n.privacyLocked ? n : drafts.overlay(n))
         .filter(n => {
-          if (n.privacyLocked && (state.view !== 'book' || state.query)) return false;
-          if (state.view !== 'trash' && state.templateFolders.has(n.notebookId) !== (state.view === 'templates')) return false;
-          if (state.view === 'book' && !notebookIds(n).includes(state.book))
+          if (n.privacyLocked && (viewState.view !== 'book' || viewState.query)) return false;
+          if (viewState.view !== 'trash' && viewState.templateFolders.has(n.notebookId) !== (viewState.view === 'templates')) return false;
+          if (viewState.view === 'book' && !notebookIds(n).includes(viewState.book))
             return false;
-          if (state.view === 'conflicts' && !n.conflict) return false;
-          if (state.view === 'pending' && (n.protected || n.conflict || !(drafts.pending(n.id) || state.pendingIds?.has(n.id)))) return false;
-          if (state.view === 'attachments' && (n.protected || !hasAttachment(n))) return false;
-          if (state.view === 'quick' && !starred.has(n.id))
+          if (viewState.view === 'conflicts' && !n.conflict) return false;
+          if (viewState.view === 'pending' && (n.protected || n.conflict || !(drafts.pending(n.id) || viewState.pendingIds?.has(n.id)))) return false;
+          if (viewState.view === 'attachments' && (n.protected || !hasAttachment(n))) return false;
+          if (viewState.view === 'quick' && !starred.has(n.id))
             return false;
-          if (state.view === 'tasks' && !preview(n).hasTask)
+          if (viewState.view === 'tasks' && !preview(n).hasTask)
             return false;
-          if (state.view === 'tag' && !(n.tags || []).includes(state.tag))
+          if (viewState.view === 'tag' && !(n.tags || []).includes(viewState.tag))
             return false;
-          return !state.query || matchesQuery(n, query);
+          return !viewState.query || matchesQuery(n, query);
         })
         .sort((a,b)=>pinned.has(a.id)!==pinned.has(b.id)?compare(a,b):((ranks.get(a.id)??Infinity)-(ranks.get(b.id)??Infinity))||compare(a,b));
   }
@@ -712,15 +713,21 @@
         (state.view === 'tag' && state.tag === t ? 'selected' : '') + '" data-tag="' + escape(t) + '">' +
         icon('tags') + '<span class="clip">' + escape(t) + '</span></button>').join('');
     const current = activeSearch();
-    const shortcutsByQuery = searches.saved(prefs, state.spaceId).map(item =>
-      '<button class="ln-nav ln-subnav ' + (current?.id === item.id ? 'selected' : '') +
+    const shortcutsByQuery = searches.saved(prefs, state.spaceId).map(item => {
+      const view=searches.location(item.scope);
+      const count=view && permittedScope(view) ? visibleNotes(searches.parse(item.query),{...state,...view,query:item.query}).length : null;
+      return '<button class="ln-nav ln-subnav ' + (current?.id === item.id ? 'selected' : '') +
       '" data-saved-search="' + escape(item.id) + '" aria-current="' + (current?.id === item.id ? 'page' : 'false') +
-      '" title="' + escape(item.query) + '">' + icon('search') + '<span class="clip">' + escape(item.name) + '</span></button>').join('');
+      '" title="' + escape(item.query) + '">' + icon('search') + '<span class="clip">' + escape(item.name) + '</span>' +
+      (count===null?'':'<small>'+count+'</small>')+'</button>';}).join('');
     const quick = nav('quick','star','Quick Access');
     $('.ln-side-scroll').innerHTML =
         group('filters','All Notes',nav('all','notes','All Notes',state.notes.filter(n=>!n.trashed && !n.privacyLocked && !state.templateFolders.has(n.notebookId)).length)) +
         (state.closed.has('filters') ? '' :
-          nav('tasks','tasks','To-do').replace('class="ln-nav ', 'class="ln-nav ln-subnav ') + shortcutsByQuery) +
+          nav('tasks','tasks','To-do').replace('class="ln-nav ', 'class="ln-nav ln-subnav ')) +
+        group('smart','Smart notebooks','<button class="ln-nav" data-section="smart">'+icon('search')+'<span>Smart notebooks</span></button>',
+          button('new-smart','new-book','New smart notebook','ln-group-add')) +
+        (state.closed.has('smart')?'':shortcutsByQuery) +
         group('shortcuts','Quick Access',quick) + (state.closed.has('shortcuts') ? '' : shortcuts) +
         group('notebooks','Notebooks',nav('shelf','books','Notebooks'),
           button('new-book','new-book','New notebook (⇧⌘N)','ln-group-add')) +
@@ -952,7 +959,7 @@
     shortcut.hidden = !state.query;
     if (!shortcut.hidden) shortcut.innerHTML = saved
       ? button('saved-search-menu', 'more', 'Saved search actions')
-      : button('save-search', 'star', 'Save this search');
+      : button('save-search', 'star', 'Save as smart notebook');
     $('.ln-results').setAttribute('aria-label', viewName());
     root.classList.toggle('compact-list', !!prefs.compactList);
     const layout = $('.ln-listbar [data-action="toggle-density"]');
@@ -1326,6 +1333,23 @@
       }
     }
   }
+  function logActivity(id,action,version,time=Date.now()){
+    const list=prefs.noteEvents||[];
+    const first=list.find(e=>e.id===id);
+    if(first && first.action===action && first.version===version)return;
+    if(first && first.action===action && action==='Saved locally' && time-first.time<60000)list.splice(list.indexOf(first),1);
+    prefs.noteEvents=[{id,action,time,version},...list.slice(0,1999)];
+  }
+  function activityFor(note){
+    const receipt=state.receipts?.get(note.id);
+    const status=note.conflict?'Local conflict copy':!state.sync.configured?'Sync not configured':
+      !state.pendingKnown?'Sync status unavailable':state.pendingIds.has(note.id)||drafts.pending(note.id)?'Waiting to upload':'No pending changes';
+    const row=(label,stamp)=>'<p><strong>'+escape(label)+'</strong><br>'+escape(new Date(stamp).toLocaleString())+'</p>';
+    const events=(prefs.noteEvents||[]).filter(e=>e.id===note.id).slice(0,40);
+    return modal('Sync activity','<p>'+escape(status)+'</p>'+row('Last edit',note.updatedAt)+
+      (receipt?row('Latest Joplin sync record',receipt):'')+'<h3>Recent activity on this Mac</h3>'+
+      (events.map(e=>row(e.action,e.time)).join('')||'<p>Activity will appear after the next change.</p>'),'Done');
+  }
   async function refresh(preferId, force = false) {
     const serial = ++refreshSerial;
     // A completed draft can make a snapshot stale without superseding the
@@ -1342,7 +1366,28 @@
     } while (version !== saveRevision);
     snapshotToken = token;
     state.pendingKnown = Array.isArray(pending);
+    const earlier=state.receipts;
     state.pendingIds = new Set(pending || []);
+    state.receipts = pending?.receipts;
+    if(state.receipts && !snapshot.sync.running){
+      const originalLog=prefs.noteEvents;
+      const saved=new Map();
+      for(const event of originalLog||[]) if(!saved.has(event.id))saved.set(event.id,event);
+      const changes=[];
+      for(const note of snapshot.notes){
+        const stamp=state.receipts.get(note.id);
+        if(!stamp || state.pendingIds.has(note.id) || note.conflict)continue;
+        const prior=saved.get(note.id);
+        if(prior?.action==='Saved locally' && prior.version===note.updatedAt)
+          changes.push({id:note.id,action:'Upload confirmed',version:note.updatedAt,time:stamp});
+        else if(earlier && stamp>(earlier.get(note.id)||0))
+          changes.push({id:note.id,action:'Server sync recorded',version:note.updatedAt,time:stamp});
+      }
+      if(changes.length){
+        prefs.noteEvents=changes.concat(originalLog||[]).sort((a,b)=>b.time-a.time).slice(0,2000);
+        stored();
+      }
+    }
     state.noteIds = new Set(snapshot.notes.map(n=>n.id));
     const before = rawNote();
     const accessible = window.LotsPrivacy.filterSnapshot(snapshot);
@@ -1400,13 +1445,16 @@
         state.templateFolders.has(n.notebookId) || organization.noteInSpace(n, state.spaceId));
     state.pendingCount = state.notes.filter(n=>state.pendingIds.has(n.id) && !n.trashed && !n.protected && !n.privacyLocked && !n.conflict && !state.templateFolders.has(n.notebookId)).length;
     state.conflictCount = state.notes.filter(n => n.conflict && !n.trashed && !n.privacyLocked && !state.templateFolders.has(n.notebookId)).length;
-    const pinnedBooks = prefs.offlineBooks || [];
-    const pinnedFiles = new Set();
+    const pins=offlineBranches(), pinnedFiles = new Set();
     for (const row of snapshot.notes) {
-      if (!pinnedBooks.length || !notebookIds(row).some(id => pinnedBooks.includes(id))) continue;
+      if (!pins.has(row.id) && !notebookIds(row).some(id => pins.has(id))) continue;
       for(const id of api.referenceIds({id:row.id,body:row.body,markup_language:row.markupLanguage})) pinnedFiles.add(id);
     }
     api.configureCache(pinnedFiles,prefs.retention);
+    if (pins.size && !state.sync.running && state.offlineSync!==state.sync.lastComplete) {
+      state.offlineSync=state.sync.lastComplete;
+      scheduleOffline();
+    }
     const ids = new Set(state.notes.map(n => n.id));
     for (const id of previews.keys())
       if (!ids.has(id))
@@ -1527,24 +1575,24 @@
     searchChanged(target);
     return true;
   }
-  function searchDialog(editing) {
+  function searchDialog(editing,globalScope=false) {
     const current = editing ? activeSearch() : null;
     if (editing && !current) return;
     const space = state.spaceId;
-    const {scope, query} = searches.shortcut(state);
-    return modal(current ? 'Edit saved search' : 'Save search',
+    const {scope, query} = globalScope ? {scope:null,query:''} : searches.shortcut(state);
+    return modal(current ? 'Edit smart notebook' : 'New smart notebook',
       '<p>Search in ' + escape(scope ? searchScope() : state.spaceTitle) + '</p>' +
       '<label for="ln-search-name">Name</label><input id="ln-search-name" name="name" required value="' +
-      escape(current?.name || state.query.trim()) + '">' +
-      '<label for="ln-saved-query">Search text</label><input id="ln-saved-query" name="query" required value="' +
-      escape(current?.query || query.trim()) + '">', 'Save', async data => {
+      escape(current?.name || query.trim()) + '">' +
+      '<label for="ln-saved-query">Match all rules or words</label><input id="ln-saved-query" name="query" required value="' +
+      escape(current?.query || query.trim()) + '"><p>Updates automatically. Combine words with tag:work, has:attachment, is:today, is:task, is:pinned or is:untagged.</p>', 'Save', async data => {
         if (state.spaceId !== space) throw new Error('Return to the original space to save this search.');
         const saved = searches.put({...prefs}, space, current?.id, data.get('name'), data.get('query'), scope);
         await api.organization.preference('search.'+saved.id,JSON.stringify(saved));
         if (state.spaceId !== space || window.LotsPrivacy.status().appLocked) return;
         searches.remove(prefs,space,saved.id);
         prefs.savedSearches = [...(prefs.savedSearches || []),saved];
-        state.closed.delete('filters');
+        state.closed.delete('smart');
         prefs.closed = [...state.closed];
         stored(); openSavedSearch(saved.id);
       });
@@ -2037,6 +2085,7 @@
       n.conflict && ['keep-both','copy','Compare conflict copies…'],
       writable && ['move','move','Move to notebook…'],
       ['copy-note-link','link','Copy App Link'],
+      ['offline-note','pin',prefs.offlineBooks?.includes(n.id)?'Remove offline pin':'Keep note offline'],
       ['organize-note','move','Organize',[
         context && pin, context && star,
         state.view==='book' && !state.query && !book(state.book)?.readOnly && ['rank-up','sort','Move up in notebook'],
@@ -2051,6 +2100,8 @@
         writable && n.markupLanguage===1 && ['markdown-source','text','Edit Markdown source…'],
         ['editor-settings','settings','Line length…']
       ]],
+      ['sync-activity','sync','Sync activity…'],
+      !n.conflict && ['compare-server','copy','Compare with server…'],
       ['history','clock','Version history…'],
       paneIPC && writable && !n.shareId && !locked && !window.LotsPrivacy.status().appEnabled && ['new-window','window','Open in New Window'],
       ['info','info','Note information'],
@@ -2408,6 +2459,40 @@
     prefs.closed = [...state.closed];
     prefs.expandedBooks = [...state.expandedBooks];
     stored();
+  }
+  function offlineBranches() {
+    const ids=new Set(prefs.offlineBooks||[]);
+    for(const id of prefs.offlineBooks||[]) for(const child of notebookTree(id)) ids.add(child);
+    return ids;
+  }
+  let offlineTimer, offlineJob=Promise.resolve();
+  function scheduleOffline(){
+    clearTimeout(offlineTimer);
+    offlineTimer=setTimeout(()=>fillOffline().catch(()=>{}),750);
+  }
+  function fillOffline(target){
+    const run=async()=>{
+      if(!prefs.offlineBooks?.length || window.LotsPrivacy.status().appLocked) return;
+      const pins=target ? notebookTree(target) : offlineBranches();
+      const saved=new Set(), failed=new Set();
+      for(const row of state.linkSources || []){
+        if(row.trashed || (!pins.has(row.id) && !notebookIds(row).some(id=>pins.has(id)))) continue;
+        for(const key of api.referenceIds({id:row.id,body:row.body,markup_language:row.markupLanguage})){
+          if(saved.has(key))continue;
+          if(window.LotsPrivacy.status().appLocked || (target && !prefs.offlineBooks.includes(target))) return;
+          if(!window.LotsPrivacy.canAccessNote(row.id,row.notebookId))break;
+          try{
+            const info=await api.attachmentInfo(key,row.id);
+            if(!info)continue;
+            if(!info.local)await api.downloadAttachment(key,row.id);
+            saved.add(key);failed.delete(key);
+          }catch{failed.add(key);}
+        }
+      }
+      if(target)notify(saved.size+' files available offline · '+failed.size+' unavailable');
+    };
+    offlineJob=offlineJob.catch(()=>{}).then(run);
+    return offlineJob;
   }
   function notebookTree(id) {
     const ids = new Set([id]);
@@ -2857,27 +2942,16 @@
           notebooks: organization.notebooks.filter(b => !state.templateFolders.has(b.id))}, n,
           id => notebookPath(id,true))) await refresh(n.id);
         return;
+      case 'offline-note':
       case 'offline-book': {
-        const id=state.book;
+        const id=action==='offline-note'?n?.id:state.book;
+        if(!id)return;
         const selected=new Set(prefs.offlineBooks||[]);
         const pin=!selected.has(id);
         if(pin)selected.add(id);else selected.delete(id);
         prefs.offlineBooks=[...selected];stored();await refresh();
-        if(!pin)return;
-        let count=0,failed=0;
-        for(const row of state.notes.filter(x=>!x.privacyLocked&&!x.trashed&&notebookIds(x).includes(id))) {
-          for(const key of api.referenceIds({id:row.id,body:row.body,markup_language:row.markupLanguage})) {
-            if(!window.LotsPrivacy.canAccessNote(row.id,row.notebookId))return;
-            try{
-              const info=await api.attachmentInfo(key,row.id);
-              if(!info)continue;
-              if(!info.local)await api.downloadAttachment(key,row.id);
-              count++;
-            }catch{failed++;}
-          }
-        }
-        notify(count+' files available offline · '+failed+' unavailable');
-        return;
+        if(!pin)return notify('Offline pin removed. Other notebook pins still apply.');
+        return fillOffline(id);
       }
       case 'storage': {
         let bytes=0;const seen=new Set();
@@ -2951,14 +3025,17 @@
             ' files in '+plan.books+' notebooks. No changes were made.</p><p>'+plan.external+' external link destinations will be disconnected on restore.</p>','Done');
         }
         return modal('Import Markdown with files and folders',warning+'<p>Import '+Number(plan.count)+' notes and '+Number(plan.files)+
-          ' files as a new private notebook?</p><p>Only import a trusted package. New notes will sync with your account.</p>'+
+          ' files as a new private notebook?</p><label>Restore<select id="ln-restore-item"><option value="">Entire backup</option>'+
+          plan.choices.map(r=>'<option value="'+r.id+'">'+escape(r.label)+'</option>').join('')+
+          '</select></label><p>Notebook selections include descendants. Links to excluded notes are disconnected. Files open in a new note.</p><p>Only import a trusted package. New notes will sync with your account.</p>'+
           (plan.external?'<p>'+Number(plan.external)+' link destinations outside the package will be disconnected.</p>':''),'Import',async () => {
-            const folderId = await plan.restore();
+            const selected=$('#ln-restore-item').value;
+            const folderId = await plan.restore(selected);
             state.spaceId = prefs.spaceId = 'personal';
             stored();
             await refresh();
             selectView('book',folderId);
-            notify('Imported '+plan.count+' notes and '+plan.files+' files.');
+            notify(selected?'Selection restored as a new copy.':'Imported '+plan.count+' notes and '+plan.files+' files.');
           });
       }
       case 'export-md':
@@ -3071,6 +3148,19 @@
       case 'import-upnote': {
         const plan = await window.LotsUpNote.chooseExport();
         if (plan) showUpNotePreview(plan);
+        return;
+      }
+      case 'sync-activity':
+        if(n && window.LotsPrivacy.canAccessNote(n.id,n.notebookId))return activityFor(n);
+        return;
+      case 'compare-server': {
+        if(!n || !window.LotsPrivacy.canAccessNote(n.id,n.notebookId))return;
+        const id=n.id;
+        await drafts.flush(id);
+        const other=await api.compareRemote(id), current=shownNote();
+        if(current?.id!==id || !window.LotsPrivacy.canAccessNote(id,current.notebookId))return;
+        modal('Compare versions','<div id="ln-server-comparison"></div>','Done');
+        $('#ln-server-comparison').append(window.LotsConflict.changesView(other,current,'Server'));
         return;
       }
       case 'history':
@@ -3190,6 +3280,7 @@
         clearSearch();
         $('[data-action="search"]').focus();
         return;
+      case 'new-smart': return searchDialog(false,true);
       case 'save-search': return searchDialog(false);
       case 'saved-search-menu': return searchMenu(anchor);
       case 'edit-search': return searchDialog(true);
@@ -3999,6 +4090,7 @@
     drafts = window.LotsDrafts.create(api, {
       onStatus: editorStatus,
       onSaved(id, time, sent) {
+        logActivity(id,'Saved locally',time);stored();
         if (paneNote?.id===id) {
           paneNote.updatedAt=time;
           if (!drafts.pending(id)) paneIPC.send("lots:writing-pane",{message:"Saved on this Mac"});
@@ -4248,6 +4340,8 @@
       if (token == null || token !== snapshotToken) scheduleRefresh();
     }, 30000);
     const sweep = () => api.sweepAttachmentCache().catch(() => {});
+    scheduleOffline();
+    setInterval(scheduleOffline, 15*60000);
     setTimeout(sweep, 30000);
     setInterval(sweep, 60 * 60 * 1000);
   }

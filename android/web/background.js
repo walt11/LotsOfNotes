@@ -49,7 +49,10 @@ async function automatic(background, manual = false) {
         if (!locked)
             for (const id of prefs.offline || []) {
                 const r = lib.get(id);
-                if (lib.visible(r) && !lib.trash(r)) await keepOffline(r, true);
+                if (r && lib.visible(r) && !lib.trash(r)) {
+                    try { await keepOffline(r, true); }
+                    catch (error) { if (!document.hidden) toast(error.message); }
+                }
             }
     } catch (error) {
         failure = error;
@@ -79,9 +82,21 @@ async function automatic(background, manual = false) {
         else recovery();
     }
 }
+function offlineCoverage(pins) {
+    const ids=new Set(pins);
+    if(!ids.size)return ids;
+    for(const row of lib.all(2)) if(lib.ancestors(row).some(b=>ids.has(b.id)))ids.add(row.id);
+    for(const n of lib.all(1)) if(ids.has(n.f.parent_id))ids.add(n.id);
+    for(const key of Object.keys(lib.org)){
+        if(!key.startsWith('member.'))continue;
+        const [,note,book]=key.split('.');
+        if(ids.has(book))ids.add(note);
+    }
+    return ids;
+}
 function cacheCandidates() {
     if (!+prefs.retention) return [];
-    const preserve = new Set(prefs.offline || []),
+    const preserve = offlineCoverage(prefs.offline || []),
         protectedFiles = new Set();
     for (const r of lib.all(1)) {
         if (
@@ -90,7 +105,7 @@ function cacheCandidates() {
             r.conflict ||
             r.id === current.note ||
             lib.protected(r) ||
-            lib.ancestors(r).some((i) => preserve.has(i.id))
+            preserve.has(r.id)
         )
             links(r).forEach((id) => protectedFiles.add(id));
     }

@@ -103,7 +103,7 @@ Tap an empty Recent notes or Single note widget to open widget setup. App lock h
 - Open **Sync and recovery** to review changes, source drafts and local conflict copies. **Keep both** creates separate notes. Eligible private conflicts can also be combined in a third note. A local draft moves to recoverable Trash only after confirmation of the unchanged merged note and files. If versions change first, compare them again.
 - Local access protection and Joplin locks have different remedies. Authenticate locally for a device lock. For a Joplin lock, unlock or decrypt in Joplin and sync. If deletion is blocked, **Move eligible notes** leaves protected items where they are.
 - Set a private capture destination for each space and a widget destination in Settings. Check the capture inbox for failures and retry. Use the list search filters for attachments, open tasks, conflicts, pending uploads, pinned notes (`is:pinned`) or Quick Access (`is:starred`). You can also search by attachment filename.
-- Give a saved search a name to keep its scope and query together. Long-press a saved search to rename it. A name must be unique within its space.
+- Save a search as a smart notebook to keep its scope and query together. Long-press a smart notebook to edit its rules or name. A name must be unique within its space.
 - When a note or notebook moves away from a protected parent, the device retains its lock. Authenticate to remove it intentionally.
 - **Keep offline** tracks missing files and retries downloads. **Wi-Fi only for attachments** applies to uploads and downloads. Leave the app open on Wi-Fi until downloads finish if you need the files offline.
 

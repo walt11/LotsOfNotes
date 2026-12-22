@@ -125,6 +125,14 @@
   function columns(table) {
     return Array.from(table.querySelectorAll(':scope > colgroup > col'));
   }
+  // Pointer and bounding rect coordinates include note zoom. Stored widths
+  // are logical CSS pixels and must also work on devices at a different zoom.
+  function zoomOf(table) {
+    const width = table.offsetWidth, rendered = table.getBoundingClientRect().width;
+    // WebKit can already report rects in unzoomed coordinates.
+    if (!width || !rendered || Math.abs(rendered-width) < 1) return 1;
+    return table.currentCSSZoom || rendered / width;
+  }
   function measure(table, grid) {
     const cols = columns(table);
     if (cols.length === grid.width && cols.every(c => c.width))
@@ -138,11 +146,11 @@
       edges.set(x, rtl ? -rect.right : rect.left);
       edges.set(x+w, rtl ? -rect.left : rect.right);
     }
-    const widths = [];
+    const widths = [], zoom = zoomOf(table);
     let start = 0;
     for (let end=1; end<=grid.width; end++) {
       if (!edges.has(end)) continue;
-      const size = limit((edges.get(end)-edges.get(start))/(end-start));
+      const size = limit((edges.get(end)-edges.get(start))/(end-start)/zoom);
       while (start < end) { widths.push(size); start++; }
     }
     return widths;
@@ -248,7 +256,7 @@
       const fixed = fixedOffset();
       grip.style.left = (edge+fixed.x)+'px';
       grip.style.top = (fixed.y+(top+bottom)/2)+'px';
-      grip.setAttribute('aria-valuenow', String(limit(rect.width/cell.colSpan)));
+      grip.setAttribute('aria-valuenow', String(limit(rect.width/cell.colSpan/zoomOf(table))));
       grip.hidden = false;
     }
     function edgeCell(e) {
@@ -269,7 +277,7 @@
       const widths = measure(table,grid);
       const index = at.x+at.w-1;
       const sign = getComputedStyle(table).direction === 'rtl' ? -1 : 1;
-      return {cell,table,widths,index,sign,start:widths[index]};
+      return {cell,table,widths,index,sign,zoom:zoomOf(table),start:widths[index]};
     }
     function commit(state, width) {
       if (!canEdit() || !visual.contains(state.cell) || state.cell.closest('table') !== state.table ||
@@ -303,8 +311,8 @@
     function move(e) {
       if (!drag || drag.id !== e.pointerId) return;
       const {start,sign,x,edge} = drag;
-      drag.width = limit(start + sign*(e.clientX-x));
-      grip.style.left = fixedOffset().x+edge+sign*(drag.width-start)+'px';
+      drag.width = limit(start + sign*(e.clientX-x)/drag.zoom);
+      grip.style.left = fixedOffset().x+edge+sign*(drag.width-start)*drag.zoom+'px';
       grip.dataset.size = drag.width+' px';
       grip.setAttribute('aria-valuenow',String(drag.width));
     }

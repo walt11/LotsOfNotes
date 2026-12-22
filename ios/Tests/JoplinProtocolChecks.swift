@@ -206,6 +206,7 @@
             ["item_name": (Self.encryptedNoteID ?? noteID) + ".md", "type": 2],
             ["item_name": otherID + ".md", "type": 3],
           ]
+          if let id = Self.bulkIDs.first { events.append(["item_name": id + ".md", "type": 3]) }
           events += Self.bulkIDs.map { ["item_name": $0 + ".md", "type": 1] }
           json(200, ["items": events, "cursor": "end", "has_more": false])
           return
@@ -392,6 +393,7 @@
         password: "synthetic")
       try require(
         store.items[noteID] == stock && store.removed.contains(otherID), "native paginated delta")
+      try require(!store.removed.contains(ProtocolFixture.bulkIDs[0]), "obsolete deletion applied before newer update")
       try require(
         ProtocolFixture.bulkIDs.allSatisfy { store.items[$0] != nil }, "batched plain notes")
       try require(
@@ -405,6 +407,28 @@
       try require(
         ProtocolFixture.requests.filter { $0.1.contains(".resource/") }.count == 1,
         "cached resource refetched")
+      // Simulate a stale tombstone with an already restored server copy.
+      var restored = stock
+      restored.id = otherID
+      store.items[otherID] = restored
+      ProtocolFixture.content[otherID + ".md"] = try JoplinWire.encode(restored)
+      store.cursor = store.cursor.mapValues { $0 == "end" ? "first" : $0 }
+      let priorRemovals = store.removed
+      try await sync.sync()
+      try require(store.items[otherID] == restored && store.removed == priorRemovals,
+        "old tombstone removed a restored note")
+      ProtocolFixture.content[otherID + ".md"] = nil
+      // A read racing an update can return 404 even for an existing note.
+      ProtocolFixture.content[noteID + ".md"] = nil
+      store.cursor = store.cursor.mapValues { $0 == "end" ? "first" : $0 }
+      try await sync.sync()
+      try require(store.items[otherID] == nil, "confirmed deletion was ignored")
+      try require(store.items[noteID] == stock && !store.removed.contains(noteID)
+        && sync.pausedItems[noteID] != nil, "404 on upsert was treated as deletion")
+      ProtocolFixture.content[noteID + ".md"] = remote
+      try await sync.sync()
+      try require(store.items[noteID] == stock && sync.pausedItems[noteID] == nil,
+        "missed retry without a new delta")
       var change = stock
       change.body = "Visual Ω"
       change.fields["updated_time"] = "1890000000000"
@@ -413,6 +437,12 @@
           token: "local1", item: change, deleted: false,
           baseUpdatedAt: Int64(stock.fields["updated_time"]!)!, baseDigest: stock.syncDigest)
       ]
+      ProtocolFixture.content[noteID + ".md"] = nil
+      do { try await sync.sync() } catch {}
+      try require(store.items[noteID] == stock && store.outbox.first?.token == "local1"
+        && !store.removed.contains(noteID) && sync.pausedItems[noteID] != nil,
+        "a transient upload read discarded the baseline or local edit")
+      ProtocolFixture.content[noteID + ".md"] = remote
       try await sync.sync()
       let sent = try JoplinWire.parse(ProtocolFixture.content[noteID + ".md"]!, expectedID: noteID)
       try require(sent.body == "Visual Ω" && store.outbox.isEmpty, "normal upload acknowledged")
@@ -570,6 +600,10 @@
         var fields = ["updated_time":"1000"]
         if shared { fields["share_id"] = "share-A"; fields["is_shared"] = "1" }
         let folder = JoplinSyncItem(id:folderID,type:2,title:"Folder",body:"",fields:fields)
+        // The delta fixture always advertises this resource.
+        ProtocolFixture.content[resourceID + ".md"] = try JoplinWire.encode(
+          .init(id: resourceID, type: 4, title: "Map.pdf", body: "",
+                fields: ["mime": "application/pdf", "updated_time": "1000"]))
         fields["parent_id"] = folderID
         fields["markup_language"] = "2"
         let note = JoplinSyncItem(id:noteID,type:1,title:"Note",body:"baseline",fields:fields)
@@ -1111,6 +1145,10 @@
         if shared { fields["share_id"] = "incoming"; fields["is_shared"] = "1" }
         ProtocolFixture.content[folderID + ".md"] = try JoplinWire.encode(
           .init(id: folderID, type: 2, title: "Folder", body: "", fields: fields))
+        // The delta fixture always advertises this resource.
+        ProtocolFixture.content[resourceID + ".md"] = try JoplinWire.encode(
+          .init(id: resourceID, type: 4, title: "Map.pdf", body: "",
+                fields: ["mime": "application/pdf", "updated_time": "1000"]))
         fields["parent_id"] = folderID
         fields["markup_language"] = "2"
         let note = JoplinSyncItem(id: noteID, type: 1, title: "Note", body: "baseline", fields: fields)
@@ -1369,11 +1407,14 @@
       try require(store.waitingCount == 0 && ProtocolFixture.content[third.id + ".md"] != nil,
         "signing in again did not resume the queue")
 
+      let timeline = try LibraryStore(directory:store.directory)
+      try require(timeline.data.activity[third.id]?.first?.action == "Upload confirmed",
+        "missing durable upload receipt after reconnect")
       try store.setLocked(noteID: third.id, locked: true)
       try Data("cached".utf8).write(to: store.resourceDirectory.appendingPathComponent("leftover"))
       let before = ProtocolFixture.requests.filter { $0.0 == "DELETE" }.count
       try await sync.signOut(removingLibrary: true)
-      try require(store.data.items.isEmpty && store.data.pending.isEmpty && store.data.history.isEmpty
+      try require(store.data.items.isEmpty && store.data.activity.isEmpty && store.data.pending.isEmpty && store.data.history.isEmpty
         && store.data.baseline.isEmpty && !store.hasProtectedItems && !sync.hasLinkedAccount
         && keychain == nil, "library was not removed")
       let files = try FileManager.default.contentsOfDirectory(atPath: store.resourceDirectory.path)

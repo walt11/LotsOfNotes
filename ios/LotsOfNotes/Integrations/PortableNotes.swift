@@ -113,7 +113,26 @@ struct PortableNotes: Codable, Equatable {
     let temp: URL
     func remove() { try? FileManager.default.removeItem(at: temp) }
   }
-  func prepare(from root: URL, verifyOnly: Bool = false) throws -> Prepared {
+  func prepare(from root: URL, verifyOnly: Bool = false, selection: String = "") throws -> Prepared {
+    guard !selection.isEmpty, !verifyOnly else { return try stage(root, verifyOnly:verifyOnly) }
+    let fmt = try PackageFormat()
+    guard try fmt.run("validate", [object()], as: Bool.self) else { throw Self.bad }
+    var part = try fmt.run("subset", [object(),selection], as: Self.self)
+    if files.contains(where: { $0.id == selection }) {
+      return try part.stage(root, verifyOnly:false, fileID:selection)
+    }
+    var used = Set<String>()
+    for page in part.notes {
+      try Task.checkCancellation()
+      let data = try Data(contentsOf: Self.file(root, "Source/" + page.id + ".txt"))
+      guard Self.digest(data) == page.sourceHash, let source = String(data:data, encoding:.utf8)
+        else { throw Self.changed }
+      used.formUnion(try fmt.run("references", [source,page.language], as:[String].self))
+    }
+    part.files.removeAll { !used.contains($0.id) }
+    return try part.stage(root, verifyOnly:false)
+  }
+  private func stage(_ root: URL, verifyOnly: Bool, fileID:String? = nil) throws -> Prepared {
     let fmt = try PackageFormat()
     guard try fmt.run("validate", [object()], as: Bool.self) else { throw Self.bad }
     let manager = FileManager.default
@@ -142,6 +161,10 @@ struct PortableNotes: Codable, Equatable {
     var total = 0
     for page in notes {
       try Task.checkCancellation()
+      if let fileID, let fresh = map[fileID] {
+        bodies[page.id] = "[Open attachment](:/\(fresh))"
+        continue
+      }
       let bytes = try Data(contentsOf: Self.file(root, "Source/" + page.id + ".txt"))
       total += bytes.count
       guard total <= 256 << 20 else {

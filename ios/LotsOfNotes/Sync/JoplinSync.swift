@@ -436,7 +436,7 @@ import Foundation
     var blocked = [String:String]()
     var notices = [String:String]()
     for id in unreadableItems(session) {
-      notices[id] = "The server copy is damaged or cannot be read. Other items keep syncing. Check it in Joplin."
+      notices[id] = "The server copy could not be read. Retry sync. Other items keep syncing."
     }
     for id in store.heldSyncItemIDs() {
       notices[id] = encryptionEnabled
@@ -589,12 +589,17 @@ import Foundation
   private enum Fetched: Sendable {
     case change(JoplinDeltaMutation), ignored, unreadable
   }
-  private func fetchChange(_ id: String, deleted: Bool, _ session: JoplinCredentials) async throws
+  private func fetchChange(_ id: String, deleted: Bool, _ session: JoplinCredentials, absentFromScan: Bool = false) async throws
     -> Fetched
   {
-    if deleted { return .change(.remove(id)) }
+    // A restore may be on a later delta page. Check the current version
+    // before removing a local copy, even on an explicit deletion event.
+    if deleted && !store.hasAcknowledgedItem(id) { return .change(.remove(id)) }
     do {
-      guard let item = try await remoteItem(id, session) else { return .change(.remove(id)) }
+      // A 404 alone on a listed update is insufficient evidence of deletion.
+      guard let item = try await remoteItem(id, session) else {
+        return (deleted || absentFromScan) ? .change(.remove(id)) : .unreadable
+      }
       return JoplinWire.supported.contains(item.type) ? .change(.upsert(item)) : .ignored
     } catch JoplinFault.item { return .unreadable }
   }
@@ -649,17 +654,24 @@ import Foundation
         throw JoplinFault.message("Invalid Joplin delta response.")
       }
       let next = result["cursor"] as? String ?? (result["cursor"] as? NSNumber)?.stringValue
+      if reconciling && (next ?? "").isEmpty {
+        throw JoplinFault.message("The server omitted the sync recovery cursor. Retry sync.")
+      }
       if JoplinServer.flag(result["has_more"]) {
         guard let next, !next.isEmpty, seen.insert(next).inserted else {
           throw JoplinFault.message("The server's sync cursor did not advance.")
         }
       }
-      let work: [(String, Bool)] = events.compactMap { event in
+      let changes: [(String, Bool)] = events.compactMap { event in
         guard let name = event["item_name"] as? String, name.hasSuffix(".md") else { return nil }
         let id = String(name.dropLast(3))
         guard JoplinWire.validID(id) else { return nil }
         return (id, JoplinServer.number(event["type"]) == 3)
       }
+      // Reads return the current version. Do not apply an obsolete deletion
+      // before a newer edit to the same ID on this page.
+      var latestIDs = Set<String>()
+      let work = Array(changes.reversed().filter { latestIDs.insert($0.0).inserted }.reversed())
       var mutations = [JoplinDeltaMutation]()
       for start in stride(from: 0, to: work.count, by: 6) {
         let fetched = try await withThrowingTaskGroup(of: (Int, Fetched).self) {
@@ -688,7 +700,8 @@ import Foundation
         // Old cursors can outlive removal events. Confirm each unmatched
         // acknowledged item against the server before reconciling its deletion.
         for id in candidates where JoplinWire.validID(id) {
-          switch try await fetchChange(id, deleted: false, session) {
+          unreadable.remove(id)
+          switch try await fetchChange(id, deleted: false, session, absentFromScan: true) {
           case .change(let mutation): mutations.append(mutation)
           case .unreadable: unreadable.insert(id)
           case .ignored: break
@@ -923,6 +936,9 @@ import Foundation
         return
       }
     } else if change.baseUpdatedAt != 0 {
+      guard change.deleted else {
+        throw JoplinFault.item("The server copy was unavailable. Your edit is saved. Retry sync.")
+      }
       try store.applyRemoteDeletion(id: item.id, type: item.type)
       return
     }
@@ -991,7 +1007,7 @@ import Foundation
             if let latest {
               try store.applyRemote(latest)
             } else {
-              try store.applyRemoteDeletion(id: item.id, type: item.type)
+              throw JoplinFault.item("The attachment is temporarily unavailable. Retry sync.")
             }
             return
           }
@@ -1020,7 +1036,7 @@ import Foundation
       if let latest = try await remoteItem(item.id, session) {
         if latest != remote { try store.applyConcurrentRemote(latest) }
       } else {
-        try store.applyRemoteDeletion(id: item.id, type: item.type)
+        throw JoplinFault.item("The server copy changed and could not be read. Retry sync.")
       }
       return
     } catch JoplinFault.uploadRejected(let code, let reason) {
