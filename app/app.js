@@ -1866,7 +1866,7 @@
     updatePaneLimits();
     renderEditor();
   }
-  let backupRunning = false;
+  let backupRunning = false, backupProgress = '';
   function nextBackup(config) {
     return (config.last || config.scheduledAt || 0) + config.hours * 3600000;
   }
@@ -1912,18 +1912,29 @@
         (config.advice || 'Review the backup destination.')+
         (config.hours ? ' Retrying automatically.' : ''));
     }
-    if (backupRunning) lines.push('Backup in progress…');
+    if (backupRunning) lines.unshift('Backup in progress · '+backupProgress+'\nYou can close Settings. Keep the app open and unlocked.');
     status.textContent = lines.join('\n');
   }
   async function runBackup(id,config) {
     if (backupRunning) throw Error('A backup is already in progress.');
     backupRunning = true;
-    showBackupStatus();
+    let lastUpdate = 0, lastStage;
+    const progress = (stage,index,total) => {
+      const now = Date.now();
+      if (stage === lastStage && index !== total && now-lastUpdate < 300) return;
+      lastStage = stage;
+      lastUpdate = now;
+      backupProgress = total ? stage+' '+index+' of '+total : stage+'…';
+      showBackupStatus();
+    };
     try {
+      progress('Preparing');
+      // Reserve the job immediately, but let Save dismiss the modal before export.
+      await new Promise(resolve=>setTimeout(resolve,0));
       const library = id === 'library';
       await flushDrafts(library ? undefined : id);
       let status={};
-      const result = await window.LotsExport.backup(id,config,value=>{status=value});
+      const result = await window.LotsExport.backup(id,{...config,progress},value=>{status=value});
       delete config.warning;
       if(status.missing)config.warning='Incomplete backup · '+status.missing+' unavailable file or link target(s). Note text was saved. Sync and download missing files, then back up again. Earlier copies were retained.';
       else if(status.archivePending)config.warning='Backup verified. Older copies could not be archived. Check the Archived snapshots folder and its permissions.';
@@ -1997,17 +2008,11 @@
           config.scheduledAt = Date.now();
         prefs.backups ||= {};
         prefs.backups[id]=config; stored(); showBackupStatus();
-        if (values.get('now')) {
-          try { await runBackup(id,config); }
-          catch (error) {
-            if (['BACKUP_MISSING','BACKUP_ACCESS'].includes(error.code)) {
-              const warning=form.querySelector('[data-folder-error]');
-              warning.textContent=config.advice;
-              warning.hidden=false;
-            }
-            throw error;
-          }
-          if(!config.warning)notify(library ? 'Library backup saved.' : 'Notebook backup saved.');
+        if (values.has('now')) {
+          notify('Backup started. Keep the app open and unlocked.');
+          void runBackup(id,config).then(()=>{
+            if(!config.warning)notify(library ? 'Library backup saved.' : 'Notebook backup saved.');
+          },error=>notify('Backup failed. '+backupAdvice(error)));
         }
       });
     const form = root.querySelector('.ln-dialog');

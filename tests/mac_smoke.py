@@ -506,9 +506,32 @@ def exercise_backup_schedule(exe, profile):
         driver.js("window.LotsExport.chooseBackupFolder=window.realFolderPicker")
         driver.click('.ln-dialog [data-folder]')
         driver.wait("document.querySelector('.ln-dialog [data-destination]').innerText.includes('test destination')","No destination preview")
+        # Hold the first export open to simulate a slow attachment download.
+        driver.js("""(()=>{
+            const original=window.LotsExport.backup;
+            window.LotsExport.backup=async (...args)=>{
+                window.LotsExport.backup=original;
+                await new Promise(resolve=>{ window.resumeBackup=resolve; });
+                const progress=args[1].progress;
+                window.backupStages=[];
+                args[1].progress=(...step)=>{window.backupStages.push(step[0]);progress(...step);};
+                return original(...args);
+            };
+        })()""")
         driver.click('.ln-dialog button[type=submit]')
+        driver.wait("!!window.resumeBackup","Initial backup did not start")
+        driver.wait("!document.querySelector('.ln-backup-settings')","Save trapped the user in the backup dialog",3)
+        driver.wait("document.querySelector('[data-backup-status]').innerText.includes('Backup in progress')","Missing progress")
+        assert driver.js("document.querySelector('[data-open=backup-now]').disabled")
+        driver.click('.ln-settings-panel [data-close]')
+        driver.wait("!document.querySelector('.ln-settings-overlay')","Cannot close Settings during backup")
+        driver.click('#lots-app [data-action="settings"]')
+        driver.click('[data-page="backups"]')
+        assert driver.js("document.querySelector('[data-open=library-backups]').disabled")
+        driver.js("window.resumeBackup()")
         driver.wait(prefs+"?.backups?.library?.last","Missing first backup",20)
         driver.wait("document.querySelector('[data-backup-status]').innerText.includes('Last backup')","Missing status")
+        assert driver.js("['Checking note','Writing note','Verifying backup','Finishing backup'].every(s=>window.backupStages.includes(s))")
         assert len(list(dest.glob('Snapshot *')))==1
         driver.js("""(async()=>{
             const second=await notesAPI.createNotebook('Later')
@@ -552,7 +575,14 @@ def exercise_backup_schedule(exe, profile):
         driver.wait(prefs+".backups.library.hours===0","Could not turn off schedule")
         assert driver.js(prefs+".backups.library.history?.length===3 && !!"+prefs+".backups.library.last"), "Reselecting the backup folder lost snapshot history"
         assert len(list(dest.glob('Snapshot *')))==3
-        print('PASS: Settings, initial backup, relaunch catch-up, new notebook, manual backup and disabling schedule')
+        driver.click('[data-open="library-backups"]')
+        driver.click('.ln-dialog input[name=now]')
+        moved=dest.rename(dest.with_name('disconnected'))
+        driver.click('.ln-dialog button[type=submit]')
+        driver.wait("!document.querySelector('.ln-dialog') && !document.querySelector('[data-open=library-backups]').disabled && document.querySelector('[data-backup-status]').innerText.includes('Backup folder not found')",
+                    "Background failure should leave Manage backups accessible")
+        assert not dest.exists() and len(list(moved.glob('Snapshot *')))==3
+        print('PASS: Dismissible setup, progress, initial backup, relaunch catch-up, manual backup, disabling schedule and disconnected drive')
 
 
 def main():

@@ -139,8 +139,9 @@
       const sources=new Map(), files=new Map(), missing=new Set();
       if(backup)pkg.attachmentsIncluded=backup.attachments!==false;
       const write=async(rel,data)=>{await fs.writeFile(path.join(dir,rel),data,{flag:'wx',mode:0o600})};
-      for(const n of rows){
+      for(const [index,n] of rows.entries()){
         unlocked();
+        backup?.progress?.('Checking note',index+1,rows.length);
         const row=await core.Note.load(n.id);
         if(!row||row.deleted_time||row.parent_id!==n.notebookId||(row.share_id||'')!==(n.shareId||'')||row.is_locked||row.encryption_applied||row.body!==n.body||row.updated_time!==n.updatedAt)fail('A note changed. Choose the export again.');
         sources.set(n.id,row);
@@ -158,6 +159,7 @@
             fail('A linked file is unavailable. Sync and check the note before exporting.');
           }
           if(!await core.Resource.isReady(item)){
+            backup?.progress?.('Downloading attachments for note',index+1,rows.length);
             try{await window.notesAPI.downloadAttachment(id,n.id)}
             catch(error){
               unlocked();
@@ -174,8 +176,9 @@
         }
       }
       fmt.paths(pkg);
-      for(const f of pkg.files){
+      for(const [index,f] of pkg.files.entries()){
         unlocked();
+        backup?.progress?.('Copying attachment',index+1,pkg.files.length);
         const {item,note}=files.get(f.id);
         const file=core.Resource.fullPath(item);
         try{
@@ -192,8 +195,9 @@
       if(missing.size)pkg.missingFiles=missing.size;
       const paths=fmt.paths(pkg),external=new Set(missing);
       let total=0;
-      for(const n of pkg.notes){
+      for(const [index,n] of pkg.notes.entries()){
         unlocked();
+        backup?.progress?.('Writing note',index+1,pkg.notes.length);
         const row=sources.get(n.id),view=fmt.render(markdown(row),n.path,paths);
         if(row.user_created_time || row.created_time)n.createdAt=row.user_created_time || row.created_time;
         if(row.user_updated_time || row.updated_time)n.editedAt=row.user_updated_time || row.updated_time;
@@ -212,7 +216,11 @@
       const manifest=JSON.stringify(pkg,null,2);
       if(byteLength(manifest)>16*1024*1024)fail('This manifest is too large. Export smaller collections.');
       await write('LotsOfNotes.json',manifest);
-      if(backup)await (await openPackage(core,dir)).verify();
+      if(backup){
+        backup.progress?.('Verifying backup');
+        await (await openPackage(core,dir)).verify();
+        backup.progress?.('Finishing backup');
+      }
       if((await planFor(scope,backup)).stamp!==stamp)fail('The selection changed. Start the export again.');
       await checkDestination();
       unlocked();
