@@ -84,14 +84,14 @@ def desktop_assets(developer_id=False):
             'upstreamHeaderSHA256': EXPECTED_HEADER, 'assets': hashes}
 
 
-def mobile_assets(app):
+def mobile_assets(app, expected_build=None):
     project = (ROOT / 'ios/project.yml').read_text()
     def setting(key):
         match = re.search(r'^\s*' + key + r':\s*"([^"]+)"', project, re.M)
         if not match:
             raise ValueError(f'Missing iOS setting {key}')
         return match.group(1)
-    version, build = setting('MARKETING_VERSION'), setting('CURRENT_PROJECT_VERSION')
+    version, build = setting('MARKETING_VERSION'), expected_build or setting('CURRENT_PROJECT_VERSION')
     identifier = 'net.lotsofnotes.ios'
     check_app(app, identifier, version, build)
     for name, suffix in [('NotesShare', 'share'), ('NotesWidget', 'widget')]:
@@ -130,11 +130,14 @@ def main():
     parser.add_argument('--developer-id', action='store_true',
                         help='Verify the separate Developer ID build and its distribution signature.')
     parser.add_argument('--ios-app', type=Path, help='Also verify a signed iOS release app and both extensions.')
+    parser.add_argument('--ios-build', help='Expected build number when packaging overrides CURRENT_PROJECT_VERSION.')
     parser.add_argument('--manifest', type=Path, help='Create a JSON file of verified versions and asset hashes.')
     args = parser.parse_args()
+    if args.ios_build is not None and (not args.ios_app or not re.fullmatch(r'[1-9][0-9]*', args.ios_build)):
+        parser.error('--ios-build requires --ios-app and a positive integer build number')
     release = {'macOS': desktop_assets(args.developer_id)}
     if args.ios_app:
-        release['iOS'] = mobile_assets(args.ios_app)
+        release['iOS'] = mobile_assets(args.ios_app, args.ios_build)
     for platform, data in release.items():
         print(f"Verified {platform} build {data['build']}, local signatures and {len(data['assets'])} packaged files.")
     if args.manifest:
