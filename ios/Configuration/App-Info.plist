@@ -25,9 +25,9 @@
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>BGTaskSchedulerPermittedIdentifiers</key>
-	<array><string>net.lotsofnotes.ios.attachment-cleanup</string></array>
+	<array><string>net.lotsofnotes.ios.attachment-cleanup</string><string>net.lotsofnotes.ios.server-sync</string></array>
 	<key>UIBackgroundModes</key>
-	<array><string>fetch</string><string>audio</string></array>
+	<array><string>fetch</string><string>processing</string><string>audio</string></array>
     <key>NSMicrophoneUsageDescription</key>
     <string>Record a voice memo to attach to your note.</string>
 	<key>LSApplicationCategoryType</key>

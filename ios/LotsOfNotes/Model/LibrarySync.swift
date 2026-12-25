@@ -407,6 +407,12 @@ extension LibraryStore: JoplinSyncStore {
     try transaction(local: false) { try remove(id: id, type: type, from: &$0) }
   }
   func applySyncPage(_ updates: [JoplinDeltaMutation], cursor: String?, account: String) throws {
+    // Idle deltas only need the cursor and SQLite writer-version check.
+    // Keep full reconciliation when a merge awaits server confirmation.
+    if updates.isEmpty && data.settings.pendingMerges?.isEmpty != false {
+      try setSyncCursor(cursor, for: account)
+      return
+    }
     try transaction(local: false) { state in
       for update in updates {
         switch update {

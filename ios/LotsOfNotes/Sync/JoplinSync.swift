@@ -180,14 +180,41 @@ import Foundation
     }
     return credentials
   }
+  private var lastCompletedCheck: ContinuousClock.Instant?
+  private var passID: UUID?
+  var canSchedule: Bool {
+    isConnected && !signingOut && !needsSignIn && !requiresEncryptionPassword
+  }
+  var needsHandoff: Bool { isSyncing || (canSchedule && store.waitingCount > 0) }
+  var needsAutomaticCheck: Bool {
+    guard canSchedule, !connecting, !isSyncing else { return false }
+    guard store.waitingCount == 0, lastError == nil, let lastCompletedCheck else { return true }
+    return lastCompletedCheck.duration(to: .now) >= min(pollInterval, .seconds(60))
+  }
+
+  // An expiration may arrive after a different pass has started.
+  func expireBackgroundPass(_ id: UUID) {
+    if !foreground && passID == id { cancelPass() }
+  }
+  func scheduledRefresh(id: UUID, conservingPower: Bool) async throws {
+    guard !Task.isCancelled, !foreground, needsAutomaticCheck,
+          !conservingPower || store.waitingCount > 0 else { return }
+    try await sync(owner:id)
+  }
+
   func resume() {
     foreground = true
     guard !signingOut, timer == nil else { return }
     let interval = pollInterval
     timer = Task { [weak self] in
       while !Task.isCancelled {
-        if let self, self.isConnected { try? await self.sync() }
-        do { try await Task.sleep(for: interval) } catch { return }
+        // Foregrounding can race the end of an expired background grant.
+        if let self, self.isSyncing { await self.passFinished() }
+        guard !Task.isCancelled else { return }
+        if let self, self.needsAutomaticCheck { try? await self.sync() }
+        let saveEnergy = ProcessInfo.processInfo.isLowPowerModeEnabled && self?.store.waitingCount == 0
+        let delay = saveEnergy ? interval * 3 : interval
+        do { try await Task.sleep(for: delay, tolerance: min(delay / 10, .seconds(30))) } catch { return }
       }
     }
   }
@@ -232,6 +259,7 @@ import Foundation
     waitingForWifi = false
     localWriteFailed = false
     lastError = nil
+    lastCompletedCheck = nil
     lastSuccessfulSync = nil
     rejectedTokens = [:]
     pausedItems = [:]
@@ -249,13 +277,14 @@ import Foundation
     // The caller that started the pass clears it on its next turn.
     while isSyncing { await Task.yield() }
   }
+  func expireHandoff() { if !foreground { cancelPass() } }
   func cancelPass() { inFlight?.cancel() }
   /// Sends queued edits in the short time iOS allows after leaving the app.
   func uploadBeforeSuspension() async {
-    guard isConnected, !requiresEncryptionPassword else { return }
+    guard canSchedule, !Task.isCancelled else { return }
     // A running pass may have read the queue before the last edit.
     await passFinished()
-    guard !Task.isCancelled, !foreground, isConnected, store.waitingCount > 0 else { return }
+    guard !Task.isCancelled, !foreground, canSchedule, store.waitingCount > 0 else { return }
     _ = try? await sync()
   }
   func suspend() {
@@ -283,19 +312,23 @@ import Foundation
       _ = try? await self.sync()
     }
   }
-  func sync() async throws {
+  func sync() async throws { try await sync(owner:UUID()) }
+  private func sync(owner: UUID) async throws {
     if let inFlight { return try await inFlight.value }
     let session = try requireSession()
+    passID = owner
     isSyncing = true
     status = "Syncing…"
     let task = Task { try await self.syncWithRenewal(session) }
     inFlight = task
     defer {
+      passID = nil
       inFlight = nil
       isSyncing = false
     }
     do {
       try await task.value
+      lastCompletedCheck = .now
       localWriteFailed = false
       lastError = nil
       if store.waitingCount > 0 || store.syncIssues > 0 {
@@ -307,6 +340,7 @@ import Foundation
         status = "Synced " + Date.now.formatted(date: .omitted, time: .shortened)
       }
     } catch where task.isCancelled {
+      lastCompletedCheck = nil
       // The app stopped this pass itself. Queued edits are kept for the next one.
       status = "Saved on this device"
       throw CancellationError()
@@ -673,10 +707,12 @@ import Foundation
       var latestIDs = Set<String>()
       let work = Array(changes.reversed().filter { latestIDs.insert($0.0).inserted }.reversed())
       var mutations = [JoplinDeltaMutation]()
-      for start in stride(from: 0, to: work.count, by: 6) {
+      let width = ProcessInfo.processInfo.isLowPowerModeEnabled ? 2 : 6
+      for start in stride(from: 0, to: work.count, by: width) {
+        try Task.checkCancellation()
         let fetched = try await withThrowingTaskGroup(of: (Int, Fetched).self) {
           group in
-          for index in start..<min(start + 6, work.count) {
+          for index in start..<min(start + width, work.count) {
             let (id, deleted) = work[index]
             group.addTask { (index, try await self.fetchChange(id, deleted: deleted, session)) }
           }

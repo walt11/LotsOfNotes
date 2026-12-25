@@ -2,6 +2,10 @@
 
 This is a development build for Android 10 and later with a current Android System WebView. It has a separate application ID, `net.lotsofnotes.android`. Build 16 uses version name 1.1. No Play Console release or production signing identity is configured.
 
+## Automatic sync
+
+With background sync enabled, Android schedules periodic checks when a network is available and the battery is above its low threshold. Quick app switches skip a repeat check within one minute of success. New edits, failed checks and manual refresh can still sync immediately. Widget edits can queue locally while offline.
+
 ## Media in notes
 
 Use the paperclip and choose a file to attach audio or video. Tap Play on a downloaded attachment. Tap **1×** to change speed or drag the timeline to seek. Keep the note open to listen in the background. Closing or locking the note stops playback.

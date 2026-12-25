@@ -1306,3 +1306,24 @@ test('per-note receipts survive saves and stay out of the Joplin item', async ()
     await run(db,peer.call);
     assert.equal(db.get(note.id).activity[0].action,'Received from server');
 });
+
+test('automatic sync coalesces rapid resumes without delaying edits, retries or clock changes', () => {
+    const source = require('node:fs').readFileSync(require.resolve('../web/background.js'), 'utf8');
+    const prefs = { connected: true, upload: true, lastDownloadCheck: 10000 };
+    const queue = { waiting: 0, paused: 0 };
+    const due = new Function('location', 'lib', 'prefs', source + '\nreturn checkDue')(
+        { hash: '' }, { syncQueue: () => queue }, prefs,
+    );
+    assert.equal(due(10001), false);
+    assert.equal(due(69999), false);
+    assert.equal(due(70000), true);
+    assert.equal(due(9000), true);
+    queue.waiting++;
+    assert.equal(due(10001), true);
+    queue.paused++;
+    assert.equal(due(10001), false);
+    prefs.error = 'offline';
+    assert.equal(due(10001), true);
+    prefs.connected = false;
+    assert.equal(due(90000), false);
+});

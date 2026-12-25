@@ -2907,7 +2907,7 @@ function leave() {
     window.LotsMedia?.cancel();
     if (prefs.backgroundSync && prefs.connected)
         flush()
-            .then(() => automatic(true))
+            .then(() => { if (checkDue()) return automatic(true); })
             .catch(() => {});
     if (!lib.unlocked && !prefs.appLock) return;
     native('stopAudio').catch(()=>{});
@@ -2922,7 +2922,7 @@ function leave() {
     render();
 }
 async function waiting() {
-    scheduleSync(700);
+    if (checkDue()) scheduleSync(700);
     await applyTasks();
     if (delayed && !locked) {
         const action = delayed;
@@ -3119,10 +3119,10 @@ matchMedia('(prefers-color-scheme: dark)').onchange = appearance;
     await applyTasks();
     await native('ready');
     await native('schedule', { enabled: prefs.backgroundSync });
-    scheduleSync(1200);
+    if (checkDue()) scheduleSync(1200);
     setInterval(() => {
         if (!document.hidden && !locked && !sheet.open) {
-            scheduleSync(50);
+            if (checkDue()) scheduleSync(50);
             safe(maintain)();
         }
     }, 300000);

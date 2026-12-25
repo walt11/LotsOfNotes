@@ -1383,6 +1383,20 @@
       try require(store.waitingCount == 0 && ProtocolFixture.content[first.id + ".md"] != nil,
         "edit made before leaving the app did not upload")
 
+      let version = store.cachePolicyVersion
+      try store.applySyncPage([],cursor:"checked",account:"fixture-empty-page")
+      let checkpoint = try LibraryStore(directory:directory)
+      try require(store.cachePolicyVersion == version && checkpoint.syncCursor(for:"fixture-empty-page") == "checked",
+        "empty delta rebuilt the library or lost the checkpoint")
+      let beforeIdle = ProtocolFixture.requests.count
+      try require(!sync.needsHandoff && !sync.needsAutomaticCheck, "clean app switch requested another transfer")
+      try await sync.scheduledRefresh(id:UUID(),conservingPower:false)
+      let cold = engine()
+      try await cold.scheduledRefresh(id:UUID(),conservingPower:true)
+      try require(ProtocolFixture.requests.count == beforeIdle, "idle or low power refresh used the network")
+      try await cold.scheduledRefresh(id:UUID(),conservingPower:false)
+      try require(ProtocolFixture.requests.count > beforeIdle, "scheduled refresh skipped a due download")
+
       // An edit made during a running pass still goes out, and an expired pass keeps its queue.
       let running = Task { try await sync.sync() }
       while !sync.isSyncing { await Task.yield() }
@@ -1399,12 +1413,26 @@
       try require(store.waitingCount == 1 && sync.lastError == nil && !sync.isSyncing,
         "expired background upload lost an edit or reported an error")
 
+      let owner = UUID()
+      let retry = Task { try await sync.scheduledRefresh(id:owner,conservingPower:true) }
+      while !sync.isSyncing { await Task.yield() }
+      sync.expireBackgroundPass(UUID())
+      sync.expireBackgroundPass(owner)
+      do { try await retry.value; throw Failure.unexpected } catch is CancellationError {}
+      try require(store.waitingCount == 1 && sync.lastError == nil, "scheduled expiry lost edit")
+      let fourth = try store.createNote(notebookID:book.id,title:"Fourth",body:"queued")
+      let resumed = Task { try await sync.scheduledRefresh(id:UUID(),conservingPower:true) }
+      while !sync.isSyncing { await Task.yield() }
+      sync.expireBackgroundPass(owner)
+      try await resumed.value
+      try require(store.waitingCount == 0 && ProtocolFixture.content[fourth.id + ".md"] != nil, "old grant canceled new background upload")
+      let waiting = try store.createNote(notebookID:book.id,title:"Fifth",body:"waiting")
       try await sync.signOut(removingLibrary: false)
       try require(keychain == nil && !sync.isConnected && sync.hasLinkedAccount
-        && store.note(id: third.id) != nil && store.waitingCount == 1, "sign out lost local notes")
+        && store.note(id: waiting.id) != nil && store.note(id: third.id) != nil && store.waitingCount == 1, "sign out lost local notes")
       do { try await sync.sync(); throw Failure.unexpected } catch JoplinFault.message {}
       try await sync.connect(serverURL: "https://sync.example.test/base", email: "qa", password: "synthetic")
-      try require(store.waitingCount == 0 && ProtocolFixture.content[third.id + ".md"] != nil,
+      try require(store.waitingCount == 0 && ProtocolFixture.content[waiting.id + ".md"] != nil,
         "signing in again did not resume the queue")
 
       let timeline = try LibraryStore(directory:store.directory)

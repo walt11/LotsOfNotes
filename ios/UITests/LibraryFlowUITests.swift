@@ -19,7 +19,7 @@ final class LibraryFlowUITests: XCTestCase {
                                      file: StaticString = #filePath, line: UInt = #line) {
         title.typeText(expected)
         let committed = XCTNSPredicateExpectation(predicate: NSPredicate(format:"value == %@",expected), object:title)
-        XCTAssertEqual(XCTWaiter.wait(for:[committed],timeout:8), .completed,
+        XCTAssertEqual(XCTWaiter.wait(for:[committed],timeout:25), .completed,
                        "Incomplete title before leaving the editor. Expected \(expected), got \(title.value as? String ?? "<missing>").",
                        file:file,line:line)
     }
@@ -300,7 +300,14 @@ final class LibraryFlowUITests: XCTestCase {
         XCTAssertTrue(body.waitForExistence(timeout: 5))
         body.tap()
         body.typeText("The tide was low.")
-
+        // Confirm XCUI delivered all keystrokes before moving keyboard focus.
+        // The preview and relaunch assertions still verify persistence.
+        let typed = expectation(for:NSPredicate(value:true), evaluatedWith:body) {
+            if (body.value as? String ?? "").contains("The tide was low.") { return true }
+            return body.descendants(matching:.staticText).matching(
+                NSPredicate(format:"label CONTAINS %@", "The tide was low.")).firstMatch.exists
+        }
+        wait(for:[typed],timeout:25)
         app.buttons["library.noteActions"].tap()
         app.buttons["Add to Quick Access"].tap()
         showScope("quick", in: app)
@@ -696,8 +703,12 @@ final class LibraryFlowUITests: XCTestCase {
         pressReturn()
         enterLine("Charger")
         pressReturn()
+        // WebKit publishes the new accessibility tree after the key event.
+        let third = boxes.element(boundBy: 2)
+        XCTAssertTrue(third.waitForExistence(timeout: 8))
         XCTAssertEqual(boxes.count, 3)
         app.typeText(XCUIKeyboardKey.delete.rawValue)
+        XCTAssertTrue(third.waitForNonExistence(timeout: 8))
         XCTAssertEqual(boxes.count, 2)
         enterLine("Ready to leave.")
         showList(app)

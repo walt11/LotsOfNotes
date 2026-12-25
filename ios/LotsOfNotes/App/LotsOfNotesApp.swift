@@ -140,18 +140,32 @@ struct LotsOfNotesApp: App {
 enum BackgroundUpload {
     private static var task = UIBackgroundTaskIdentifier.invalid
 
+    private static var generation = UUID()
+
     static func begin(_ sync: JoplinSync) {
-        guard task == .invalid, sync.isConnected else { return }
+        guard task == .invalid, sync.needsHandoff else { return }
+        let owner = UUID()
+        generation = owner
         var work: Task<Void, Never>?
         task = UIApplication.shared.beginBackgroundTask(withName: "Upload edits") {
             // iOS ends the app if this time runs out. Queued edits stay saved.
-            MainActor.assumeIsolated { work?.cancel(); sync.cancelPass(); end() }
+            MainActor.assumeIsolated {
+                guard generation == owner, task != .invalid else { return }
+                work?.cancel()
+                sync.expireHandoff()
+                end()
+            }
         }
         guard task != .invalid else { return }
         work = Task { @MainActor in
+            guard generation == owner else { return }
             await sync.uploadBeforeSuspension()
-            if !Task.isCancelled { end() }
+            if !Task.isCancelled, generation == owner { end() }
         }
+    }
+    static func returnToForeground() {
+        generation = UUID()
+        end()
     }
     private static func end() {
         guard task != .invalid else { return }
@@ -173,7 +187,56 @@ enum AttachmentMaintenance {
         current = store
         return store
     }
+    private static let syncID = "net.lotsofnotes.ios.server-sync"
+    private static weak var engine: JoplinSync?
+
+    static func sharedEngine(_ store: LibraryStore) -> JoplinSync {
+        if let engine, engine.store === store { return engine }
+        let sync = JoplinSync(store:store)
+        engine = sync
+        return sync
+    }
+
+    static func scheduleSync(_ sync: JoplinSync) {
+        guard LotsOfNotesApp.uiTestID == nil, !LotsOfNotesApp.isEditorTestHost else { return }
+        guard sync.canSchedule else {
+            BGTaskScheduler.shared.cancel(taskRequestWithIdentifier:syncID)
+            return
+        }
+        let request = BGProcessingTaskRequest(identifier:syncID)
+        request.requiresNetworkConnectivity = true
+        request.requiresExternalPower = false
+        request.earliestBeginDate = Date(timeIntervalSinceNow:sync.needsHandoff ? 60 : 1800)
+        do { try BGTaskScheduler.shared.submit(request) }
+        catch { print("iOS background sync scheduling unavailable") }
+    }
+
     static func register() {
+        BGTaskScheduler.shared.register(forTaskWithIdentifier:syncID, using:.main) { task in
+            let owner = UUID()
+            let work = Task { @MainActor in
+                var success = false
+                defer { task.setTaskCompleted(success:success && !Task.isCancelled) }
+                guard !Task.isCancelled, LotsOfNotesApp.uiTestID == nil, !LotsOfNotesApp.isEditorTestHost,
+                      UIApplication.shared.applicationState == .background else { return }
+                // The existing database and device-only Keychain item use
+                // after-first-unlock protection. Never create a cold library
+                // when the saved account is unavailable.
+                guard engine != nil || JoplinKeychain.load() != nil else { return }
+                do {
+                    let store = try sharedStore()
+                    guard store.syncCursor(for:"mobile-account") != nil else { return }
+                    let sync = sharedEngine(store)
+                    defer { scheduleSync(sync) }
+                    try await sync.scheduledRefresh(id:owner, conservingPower:ProcessInfo.processInfo.isLowPowerModeEnabled)
+                    success = true
+                } catch { return }
+            }
+            task.expirationHandler = {
+                work.cancel()
+                Task { @MainActor in engine?.expireBackgroundPass(owner) }
+            }
+        }
         BGTaskScheduler.shared.register(forTaskWithIdentifier: identifier, using: .main) { task in
             let work = Task { @MainActor in
                 do {
@@ -246,7 +309,7 @@ private struct NotesWorkspace: View {
     init(store: LibraryStore) {
         self.store = store
         if LotsOfNotesApp.uiTestID == nil {
-            _sync = StateObject(wrappedValue: JoplinSync(store: store))
+            _sync = StateObject(wrappedValue: AttachmentMaintenance.sharedEngine(store))
         } else {
             _sync = StateObject(wrappedValue: JoplinSync(store: store, defaults: LotsOfNotesApp.preferences, readCredentials: { nil },
                 writeCredentials: { _ in throw JoplinFault.message("Server access is disabled during UI testing.") },
@@ -284,10 +347,12 @@ private struct NotesWorkspace: View {
                 captureError = nil
                 sync.suspend()
                 BackgroundUpload.begin(sync)
+                AttachmentMaintenance.scheduleSync(sync)
                 privacy.relock()
                 AttachmentMaintenance.schedule(for: store)
             }
             if next == .active {
+                BackgroundUpload.returnToForeground()
                 // Catch up if iOS suspended the app during the unlock notification.
                 refreshWidgets(recovering: true)
                 if !privacy.appLocked { sync.resume(); importInbox() }

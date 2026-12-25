@@ -1446,7 +1446,7 @@
     state.pendingCount = state.notes.filter(n=>state.pendingIds.has(n.id) && !n.trashed && !n.protected && !n.privacyLocked && !n.conflict && !state.templateFolders.has(n.notebookId)).length;
     state.conflictCount = state.notes.filter(n => n.conflict && !n.trashed && !n.privacyLocked && !state.templateFolders.has(n.notebookId)).length;
     const pins=offlineBranches(), pinnedFiles = new Set();
-    for (const row of snapshot.notes) {
+    if (pins.size) for (const row of snapshot.notes) {
       if (!pins.has(row.id) && !notebookIds(row).some(id => pins.has(id))) continue;
       for(const id of api.referenceIds({id:row.id,body:row.body,markup_language:row.markupLanguage})) pinnedFiles.add(id);
     }
@@ -2473,7 +2473,13 @@
   let offlineTimer, offlineJob=Promise.resolve();
   function scheduleOffline(){
     clearTimeout(offlineTimer);
-    offlineTimer=setTimeout(()=>fillOffline().catch(()=>{}),750);
+    if (!prefs.offlineBooks?.length) return;
+    offlineTimer=setTimeout(()=>{
+      // The sync completion event will schedule a fresh scan after the
+      // snapshot has been updated. Don't compete with incoming files.
+      if (state.sync.running) { state.offlineSync = undefined; return; }
+      fillOffline().catch(()=>{});
+    },750);
   }
   function fillOffline(target){
     const run=async()=>{
@@ -4329,7 +4335,23 @@
     if (accessibleDrafts().length)
       notify('Saved drafts are available under Settings → Recovery → Recover a draft.');
     window.addEventListener('focus', scheduleRefresh);
-    document.addEventListener('visibilitychange', scheduleRefresh);
+    let pollTimer;
+    async function pollVisibleLibrary() {
+      clearTimeout(pollTimer);
+      if (document.hidden) return;
+      try {
+        if (root.hidden || state.busy || loadingView || state.sync.running) return;
+        const token = await api.changeToken?.();
+        if (token == null || token !== snapshotToken) scheduleRefresh();
+      } catch (error) { report(error); }
+      finally { armPoll(); }
+    }
+    function armPoll() {
+      clearTimeout(pollTimer);
+      if (!document.hidden) pollTimer = setTimeout(pollVisibleLibrary, 30000);
+    }
+    document.addEventListener('visibilitychange', () => { armPoll(); scheduleRefresh(); });
+    armPoll();
     window.addEventListener('lots-sync-state', event => {
       state.sync.running = event.detail;
       // Starting a retry does not prove that the preceding failure has cleared.
@@ -4339,11 +4361,6 @@
         else scheduleRefresh();
       }
     });
-    setInterval(async () => {
-      if (document.hidden || root.hidden || state.busy || loadingView) return;
-      const token = await api.changeToken?.();
-      if (token == null || token !== snapshotToken) scheduleRefresh();
-    }, 30000);
     const sweep = () => api.sweepAttachmentCache().catch(() => {});
     scheduleOffline();
     setInterval(scheduleOffline, 15*60000);

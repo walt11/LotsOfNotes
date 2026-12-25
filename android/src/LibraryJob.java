@@ -41,9 +41,14 @@ public final class LibraryJob extends JobService {
             scheduler.cancel(SYNC);
             return;
         }
-        if (scheduler.getPendingJob(SYNC) == null) {
+        // Migrate the old unconstrained periodic job once. Widget edits use
+        // TASKS and can still be saved locally without power or a connection.
+        JobInfo pending = scheduler.getPendingJob(SYNC);
+        if (pending == null || !pending.isRequireBatteryNotLow() || pending.getRequiredNetwork() == null) {
             JobInfo info = new JobInfo.Builder(SYNC, new ComponentName(context, LibraryJob.class))
                 .setPeriodic(15 * 60 * 1000L)
+                .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
+                .setRequiresBatteryNotLow(true)
                 .setPersisted(true)
                 .build();
             if (scheduler.schedule(info) != JobScheduler.RESULT_SUCCESS) throw new IllegalStateException();

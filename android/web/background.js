@@ -5,6 +5,16 @@ const jobArgs = location.hash.match(/^#job-(\d+)-(5101|5102)$/);
 let idleTimer,
     autoRunning = false,
     needsSync = false;
+// Avoid a second full pass on rapid app switches or when Android's job
+// coincides with the foreground timer. A pending edit always wins.
+function checkDue(now = Date.now()) {
+    if (!prefs.connected) return false;
+    const age = now - prefs.lastDownloadCheck;
+    if (!(age >= 0 && age < 60000) || prefs.error || prefs.unreadable?.length) return true;
+    if (!prefs.upload) return false;
+    const { waiting, paused } = lib.syncQueue();
+    return waiting > paused;
+}
 function scheduleSync(delay = 2200) {
     if (jobArgs || !prefs.connected) return;
     needsSync = true;
@@ -191,7 +201,7 @@ async function runJob(token, tasksOnly) {
             return;
         }
         if (!locked) await applyTasks();
-        if (prefs.backgroundSync) await automatic(true);
+        if (prefs.backgroundSync && checkDue()) await automatic(true);
         if (!tasksOnly) await maintain();
         await snapshots();
         await lib.configure({ lastJob: Date.now() });
