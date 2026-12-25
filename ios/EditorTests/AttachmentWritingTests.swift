@@ -829,6 +829,48 @@ final class AttachmentWritingTests: XCTestCase {
             entryPoint: "runChecklistReturnBrowserRegression", expectedReport: "empty-list exits")
     }
 
+    func testBackspaceExitsChecklistAndSavesFollowingParagraph() async throws {
+        let page = try await openEditor()
+        defer { page.close() }
+        let id = String(repeating:"c", count:32)
+        try await page.open(noteID:id, html:"<ul><li data-checked='false'>Passport</li><li data-checked='false'>Charger</li></ul>")
+        _ = try await page.web.callAsyncJavaScript("""
+            const rich = document.querySelector('.lon-rich');
+            rich.focus();
+            const caret = document.createRange();
+            caret.selectNodeContents(rich.querySelector('li:last-child'));
+            caret.collapse(false);
+            const selection = getSelection();
+            selection.removeAllRanges();
+            selection.addRange(caret);
+            function key(inputType, count) {
+                const event = new InputEvent('beforeinput', {inputType,bubbles:true,cancelable:true});
+                if (rich.dispatchEvent(event) || rich.querySelectorAll('li input').length !== count)
+                    throw Error('Unexpected row count after ' + inputType);
+            }
+            key('insertParagraph', 3);
+            key('deleteContentBackward', 2);
+            if (!document.execCommand('insertText', false, 'Ready to leave.')) throw Error('Lost caret');
+            await phoneWriter.flush();
+            """, arguments:[:], in:nil, contentWorld:.page)
+        let saved = try XCTUnwrap(page.bridge?.changes.last)
+        XCTAssertEqual(saved["id"] as? String, id)
+        let html = try XCTUnwrap(saved["body"] as? String)
+        try await page.open(noteID:String(repeating:"d",count:32), html:"<p>Other note</p>")
+        try await page.open(noteID:id, html:html)
+        let intact = try await page.web.evaluateJavaScript("""
+            (() => {
+                const rich = document.querySelector('.lon-rich');
+                const rows = [...rich.querySelectorAll('li')];
+                return rows.length === 2 && rows.every((row,i) =>
+                    row.querySelector('input')?.checked === false &&
+                    row.textContent.trim() === ['Passport','Charger'][i]) &&
+                    rich.lastElementChild.matches('p') && rich.lastElementChild.textContent === 'Ready to leave.';
+            })()
+            """)
+        XCTAssertEqual(intact as? Bool, true, html)
+    }
+
     func testContinueExistingSyncedChecklistsInPhoneWriter() async throws {
         let page = try await openEditor()
         defer { page.close() }

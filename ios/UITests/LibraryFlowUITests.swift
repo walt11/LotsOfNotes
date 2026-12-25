@@ -682,17 +682,30 @@ final class LibraryFlowUITests: XCTestCase {
             XCTAssertTrue(keyboard.waitForExistence(timeout: 20))
             XCTAssertTrue(keyboard.keys.firstMatch.waitForExistence(timeout: 10))
         }
-        typeTitle("Packing list", into: title)
+        // A single synthetic burst can drop the tail of a word while WebKit
+        // switches keyboard contexts. Send real key events one at a time and
+        // check the complete result without retyping any missing characters.
+        func typeKeys(_ text: String) {
+            for character in text { app.typeText(String(character)) }
+        }
+        typeKeys("Packing list")
+        let named = expectation(for:NSPredicate(format:"value == %@", "Packing list"), evaluatedWith:title)
+        wait(for:[named],timeout:35)
         body.tap()
         app.webViews.buttons["Checklist"].tap()
-        func enterLine(_ text:String) {
-            app.typeText(text)
-            let committed = expectation(for:NSPredicate(value:true), evaluatedWith:body) {
-                if (body.value as? String ?? "").contains(text) { return true }
-                return body.descendants(matching:.staticText).matching(NSPredicate(format:"label CONTAINS %@", text)).firstMatch.exists
-            }
-            wait(for:[committed],timeout:10)
+        func visibleBody() -> String {
+            let value = body.value as? String ?? ""
+            let labels = body.descendants(matching:.staticText).allElementsBoundByIndex.map(\.label)
+            return ([value] + labels).joined(separator:"\n")
         }
+        func enterLine(_ text:String) {
+            typeKeys(text)
+            let committed = expectation(for:NSPredicate(value:true), evaluatedWith:body) {
+                visibleBody().contains(text)
+            }
+            wait(for:[committed], timeout:35)
+        }
+        XCTAssertTrue(boxes.firstMatch.waitForExistence(timeout:15))
         enterLine("Passport")
         let keyboardReturn = app.keyboards.descendants(matching: .any)
             .matching(NSPredicate(format: "label ==[c] %@ OR identifier ==[c] %@", "return", "return")).firstMatch
@@ -701,14 +714,19 @@ final class LibraryFlowUITests: XCTestCase {
             else { app.typeText("\n") }
         }
         pressReturn()
+        XCTAssertTrue(boxes.element(boundBy:1).waitForExistence(timeout:15))
         enterLine("Charger")
         pressReturn()
         // WebKit publishes the new accessibility tree after the key event.
         let third = boxes.element(boundBy: 2)
-        XCTAssertTrue(third.waitForExistence(timeout: 8))
+        XCTAssertTrue(third.waitForExistence(timeout: 15))
         XCTAssertEqual(boxes.count, 3)
-        app.typeText(XCUIKeyboardKey.delete.rawValue)
-        XCTAssertTrue(third.waitForNonExistence(timeout: 8))
+        // Prefer a real Backspace tap. Injecting a hardware Delete while the
+        // software keyboard is visible can dismiss it during the next word.
+        let delete = app.keyboards.keys["delete"].firstMatch
+        if delete.exists && delete.isHittable { delete.tap() }
+        else { app.typeText(XCUIKeyboardKey.delete.rawValue) }
+        XCTAssertTrue(third.waitForNonExistence(timeout: 15))
         XCTAssertEqual(boxes.count, 2)
         enterLine("Ready to leave.")
         showList(app)
@@ -721,7 +739,8 @@ final class LibraryFlowUITests: XCTestCase {
         row.tap()
         // After a cold relaunch the row can appear before WebKit has started.
         XCTAssertTrue(body.waitForExistence(timeout: 35))
-        let saved = (body.value as? String ?? "") + body.descendants(matching: .staticText).allElementsBoundByIndex.map(\.label).joined()
+        XCTAssertTrue(boxes.element(boundBy:1).waitForExistence(timeout:15))
+        let saved = visibleBody()
         for text in ["Passport", "Charger", "Ready to leave."] {
             XCTAssertTrue(saved.contains(text), saved)
         }
@@ -739,7 +758,8 @@ final class LibraryFlowUITests: XCTestCase {
         XCTAssertNotEqual(initialValue, checkedValue)
         showList(app)
         row.tap()
-        XCTAssertTrue(firstBox.waitForExistence(timeout: 10))
+        XCTAssertTrue(body.waitForExistence(timeout: 35))
+        XCTAssertTrue(firstBox.waitForExistence(timeout: 15))
         XCTAssertEqual(String(describing: try XCTUnwrap(firstBox.value)), checkedValue)
     }
 
