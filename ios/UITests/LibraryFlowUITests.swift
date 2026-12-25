@@ -719,7 +719,8 @@ final class LibraryFlowUITests: XCTestCase {
         app.launch()
         XCTAssertTrue(row.waitForExistence(timeout: 12))
         row.tap()
-        XCTAssertTrue(body.waitForExistence(timeout: 12))
+        // After a cold relaunch the row can appear before WebKit has started.
+        XCTAssertTrue(body.waitForExistence(timeout: 35))
         let saved = (body.value as? String ?? "") + body.descendants(matching: .staticText).allElementsBoundByIndex.map(\.label).joined()
         for text in ["Passport", "Charger", "Ready to leave."] {
             XCTAssertTrue(saved.contains(text), saved)

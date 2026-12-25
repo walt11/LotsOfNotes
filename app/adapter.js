@@ -821,9 +821,9 @@
     async function sync() {
         await ready;
         if (!Number(core.Setting.value('sync.target'))) return settings();
-        await writeQueue;
-        // The registry waits for an in-flight run, then starts another.
-        return window.LotsAccount.synchronize();
+        const snapshot = writeQueue;
+        await snapshot;
+        return window.LotsAccount.synchronize(() => writeQueue !== snapshot ? writeQueue : null);
     }
 
     const pickedResources = new Map();

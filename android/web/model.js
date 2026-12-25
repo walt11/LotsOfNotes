@@ -1160,7 +1160,7 @@ function checked(result) {
 // on servers that only provide a coarse timestamp or no validator.
 async function checkRevision(call, id, before) {
     if (before.status === 404 || /^"[^"\r\n]+"$/.test(before.etag || '')) return;
-    const current = checked(await call('read', { id }));
+    const current = checked(await fetchSyncRead(call, 'read', { id }));
     if (current.body !== before.body) {
         const [prior, next] = await Promise.all([
             prepareChange(id, before.body),
@@ -1289,7 +1289,7 @@ async function synchronize(lib, call, progress, status) {
             }
             const id = row.id;
             try {
-                const before = await call('read', { id });
+                const before = await fetchSyncRead(call, 'read', { id });
                 if (before.status !== 404) {
                     checked(before);
                     if (typeof before.body !== 'string') throw Error('Missing server response. Retry sync.');
@@ -1310,7 +1310,7 @@ async function synchronize(lib, call, progress, status) {
                             throw Error('The server version changed before removal. Review this item.');
                         if (lib.get(id) !== row) continue;
                         checked(await call('delete', { id, etag: before.etag, modified: before.modified }));
-                        if ((await call('read', { id })).status !== 404)
+                        if ((await fetchSyncRead(call, 'read', { id })).status !== 404)
                             throw Error('The server did not confirm removal.');
                     }
                     if (lib.get(id) === row) await lib.save({ id, remove: true });
@@ -1394,7 +1394,7 @@ async function synchronize(lib, call, progress, status) {
                         modified: before.modified,
                     });
                     if ([409, 412].includes(result.status) && row.type === 1) {
-                        const newest = checked(await call('read', { id }));
+                        const newest = checked(await fetchSyncRead(call, 'read', { id }));
                         if (newest.body !== before.body) {
                             await lib.applyPage(
                                 [await prepareChange(id, newest.body)],
@@ -1406,7 +1406,7 @@ async function synchronize(lib, call, progress, status) {
                         }
                     }
                     checked(result);
-                    const after = checked(await call('read', { id }));
+                    const after = checked(await fetchSyncRead(call, 'read', { id }));
                     confirmed = await prepareChange(id, after.body);
                     if (!confirmed.incoming || !matchesSent(sent, confirmed.incoming)) {
                         // A JSON reserialization or a newer remote setting can change

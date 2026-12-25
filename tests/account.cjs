@@ -286,3 +286,20 @@ test('competing Mac sync actions share one follow-up and recover from rejection'
     c.engine.reg.waitForSyncFinishedThenSync=async()=>{c.engine.store.getState().syncReport.completedTime++;};
     await c.open.synchronize();
 });
+
+test('Mac catches up once after in-flight saves and rechecks the account after waiting',async()=>{
+    const c=await client({'sync.target':9});
+    let calls=0, saved=false;
+    c.engine.reg.waitForSyncFinishedThenSync=async()=>{
+        if (++calls===2) assert.ok(saved);
+        c.engine.store.getState().syncReport.completedTime++;
+    };
+    await c.open.synchronize(()=>Promise.resolve().then(()=>{saved=true;}));
+    assert.equal(calls,2);
+    await c.open.synchronize(()=>null);
+    assert.equal(calls,3);
+    await assert.rejects(c.open.synchronize(()=>Promise.resolve().then(()=>{
+        c.values['sync.target']=0;
+    })),/access changed/);
+    assert.equal(calls,4);
+});

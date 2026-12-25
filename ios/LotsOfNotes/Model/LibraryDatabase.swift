@@ -130,7 +130,7 @@ final class LibraryDatabase {
   // Narrow commits are used only by operations whose complete write set is
   // known. All modes use the same SQLite transaction and stale-writer guard.
   enum CommitScope {
-    case full, settings, acknowledge(String), edit(String)
+    case full, settings, uploadAttempt(String), acknowledge(String), edit(String)
   }
   func commit(from old: LibraryState, to new: LibraryState, scope: CommitScope = .full) throws {
     try execute("BEGIN IMMEDIATE")
@@ -141,6 +141,9 @@ final class LibraryDatabase {
       switch scope {
       case .settings:
         break
+      case .uploadAttempt(let token):
+        try changes("outbox", [token:old.pending[token]].compactMapValues { $0 },
+                    [token:new.pending[token]].compactMapValues { $0 })
       case .acknowledge(let id):
         try changes("outbox", old.pending, new.pending)
         try changes("remote", [id:old.baseline[id]].compactMapValues { $0 },
@@ -166,7 +169,7 @@ final class LibraryDatabase {
       case .edit(let id), .acknowledge(let id):
         try changes("activity", [id:old.activity[id]].compactMapValues { $0 },
                     [id:new.activity[id]].compactMapValues { $0 })
-      case .settings: break
+      case .settings, .uploadAttempt: break
       }
       if new.settings != old.settings || old.items.isEmpty {
         try changes("settings", [:], ["library": new.settings])

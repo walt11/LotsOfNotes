@@ -22,7 +22,7 @@
     static var deltaStatus = [Int]()
     static var lastDeltaQuery: String?
     static var nextDelta = [String](), incomingWrite = 0
-    static var afterNextRead: [String: Data] = [:], dropNextWrite = Set<String>()
+    static var afterNextRead: [String: Data] = [:], dropNextWrite = Set<String>(), loseReply = Set<String>()
     static var failNextConfig = false
     static var loseNextRevocation = false
     static var offlineBinary = false
@@ -283,6 +283,7 @@
         }
         let upload = readBody(r)
         if Self.dropNextWrite.remove(name) == nil { Self.content[name] = upload }
+        if Self.loseReply.remove(name) != nil { json(504, [:]); return }
         json(200, [:])
         return
       }
@@ -1410,6 +1411,44 @@
       let session = JoplinCredentials(
         base: URL(string: "https://sync.example.test/base")!, email: "qa", sessionID: token,
         userID: "user1")
+      for competing in [false,true] {
+        let path = directory.appendingPathComponent(UUID().uuidString)
+        func client(_ db:LibraryStore) -> JoplinSync {
+          JoplinSync(store:db, client:server, editDelay:.seconds(60), readCredentials:{ session },
+            writeCredentials:{ _ in }, deleteCredentials:{})
+        }
+        let original = try LibraryStore(directory:path)
+        try original.setSyncCursor(session.account,for:"mobile-account")
+        let folder = try original.createNotebook(title:"Receipts")
+        let note = try original.createNote(notebookID:folder.id,title:"Draft",body:"first")
+        let name = note.id + ".md"
+        ProtocolFixture.loseReply.insert(name)
+        let uploader = client(original)
+        do { try await uploader.sync() } catch { /* Check the durable outcome below. */ }
+        try require(original.waitingCount == 1 && ProtocolFixture.content[name] != nil,
+          "lost reply did not leave an unconfirmed upload")
+        var saved = try JoplinWire.parse(ProtocolFixture.content[name]!,expectedID:note.id)
+        if competing {
+          saved.body = "another writer"
+          ProtocolFixture.content[name] = try JoplinWire.encode(saved)
+        }
+        let reopened = try LibraryStore(directory:path)
+        let interim = try reopened.saveNote(id:note.id,title:"Draft",body:"interim",expectedUpdatedAt:saved.libraryUpdated)
+        _ = try reopened.saveNote(id:note.id,title:"Draft",body:"second",expectedUpdatedAt:interim.updatedAt)
+        try require(reopened.data.pending.count == 2, "unsent drafts were retained or the attempted revision was lost")
+        let retry = client(reopened)
+        try await retry.sync()
+        let latest = try JoplinWire.parse(ProtocolFixture.content[name]!,expectedID:note.id)
+        if competing {
+          try require(latest.body == "another writer" && reopened.syncIssues > 0,
+            "a competing server edit was overwritten after a lost reply")
+        } else {
+          try require(latest.body == "second" && reopened.waitingCount == 0 && reopened.syncIssues == 0,
+            "server echo after restart stranded the newer edit")
+        }
+        ProtocolFixture.content = [:]
+      }
+      print("PASS: lost upload reply, restart, newer edit and distinct competing content")
       let store = try LibraryStore(directory: directory)
       try store.setSyncCursor(session.account, for: "mobile-account")
       var keychain: JoplinCredentials? = session

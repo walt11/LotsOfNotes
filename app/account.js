@@ -211,7 +211,7 @@
     // A registry request can finish without actually starting a transfer.
     // Only confirm a fresh, completed report from the same account.
     let activeSync, queuedSync;
-    function synchronize() {
+    function synchronize(lateWrites) {
         const initial = account();
         const user = engine.settings.value('sync.userId');
         const revision = accessRevision;
@@ -242,11 +242,21 @@
             if (!queuedSync) queuedSync = activeSync.then(() => {
                 queuedSync = undefined;
                 checkConnection();
-                return synchronize();
+                return synchronize(lateWrites);
             }, error => { queuedSync = undefined; throw error; });
             return queuedSync.then(checkConnection);
         }
-        activeSync = run().finally(() => { activeSync = undefined; });
+        async function drain() {
+            await run();
+            // Capture saves queued after the renderer took its initial snapshot.
+            // Bound the work even if the editor is continuously saving.
+            const pending = lateWrites?.();
+            if (pending) {
+                await pending;
+                await run();
+            }
+        }
+        activeSync = drain().finally(() => { activeSync = undefined; });
         return activeSync;
     }
     function downloadPreferenceKey() {

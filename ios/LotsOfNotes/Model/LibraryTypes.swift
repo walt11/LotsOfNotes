@@ -99,6 +99,8 @@ struct LibrarySyncChange: Codable, Identifiable, Sendable, Equatable {
   var baseFolder: [String:String]? = nil
   // Local to this exact outbox revision. A later edit gets a fresh token.
   var retriesPaused: Bool? = nil
+  // A PUT may have committed even if the app never received its reply.
+  var attemptedUpload: Bool? = nil
   var id: String { token }
 }
 

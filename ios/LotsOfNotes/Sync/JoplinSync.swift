@@ -948,6 +948,7 @@ import Foundation
   }
 
   private func push(_ change: LibrarySyncChange, _ session: JoplinCredentials) async throws {
+    var change = change
     let item = change.item
     guard JoplinWire.validID(item.id), JoplinWire.supported.contains(item.type) else {
       throw JoplinFault.item("The outbox contains an invalid item.")
@@ -989,6 +990,7 @@ import Foundation
         try store.acknowledgeSync(token: change.token)
         return
       }
+      change = try store.reconcileAttempt(remote, for:change)
       if (Int64(remote.fields["updated_time"] ?? "") ?? 0) < change.baseUpdatedAt {
         throw JoplinFault.item("Server version moved backwards. Upload paused to preserve both versions. Check the server restore before retrying.")
       }
@@ -1083,6 +1085,7 @@ import Foundation
           }
         }
         guard store.isCurrent(change) else { return }
+        try store.markUploadAttempt(change)
         try await client.writeItem(
           "PUT", path: stem + "/content", session: session,
           data: payload, previous: versioned?.1)

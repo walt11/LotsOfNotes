@@ -66,6 +66,8 @@ enum JoplinDeltaMutation: Sendable {
   func hasAcknowledgedItem(_ id: String) -> Bool
   func applySyncPage(_ updates: [JoplinDeltaMutation], cursor: String?, account: String) throws
   func pendingSyncItems() -> [LibrarySyncChange]
+  func markUploadAttempt(_ change: LibrarySyncChange) throws
+  func reconcileAttempt(_ remote: JoplinSyncItem, for change: LibrarySyncChange) throws -> LibrarySyncChange
   func acknowledgeSync(token: String) throws
   func applyRemote(_ item: JoplinSyncItem) throws
   func applyConcurrentRemote(_ item: JoplinSyncItem) throws
@@ -84,6 +86,8 @@ enum JoplinDeltaMutation: Sendable {
 }
 
 extension JoplinSyncStore {
+  func markUploadAttempt(_ change: LibrarySyncChange) throws {}
+  func reconcileAttempt(_ remote: JoplinSyncItem, for change: LibrarySyncChange) throws -> LibrarySyncChange { change }
   func heldSyncItemIDs() -> Set<String> { [] }
   func applyConcurrentRemote(_ item: JoplinSyncItem) throws { try applyRemote(item) }
   var syncIssues: Int { 0 }

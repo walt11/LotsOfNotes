@@ -100,7 +100,9 @@ final class AttachmentWritingTests: XCTestCase {
                 if let request = writer.photoRequest { return request }
                 _ = try? await web.evaluateJavaScript("""
                     (() => {
-                        const card = document.querySelector('.lon-file')
+                        // Both copies use the same file. The second preview may
+                        // hydrate first while the edited copy is being rebuilt.
+                        const card = document.querySelector('[data-lon-image]')?.querySelector('.lon-file')
                         if (!card?.querySelector('img') || card.querySelector('.lon-file-actions')) return
                         card.querySelector('img').click()
                         card.querySelector('.lon-file-more').click()

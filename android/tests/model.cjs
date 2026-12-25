@@ -1383,3 +1383,31 @@ test('leaving during upload drains one late edit without an endless background l
         assert.equal(runs, enabled ? 2 : 1);
     }
 });
+
+test('gateway failures during upload verification retry only the read and respect Retry-After', async () => {
+    for (const limited of [false, true]) {
+        const { db, peer, id } = await syncedNote();
+        await db.change(id, 'Title', 'edited', 2);
+        let puts = 0, confirmations = 0;
+        const sync = run(db, (action, data) => {
+            if (data?.id === id) {
+                if (action === 'write') puts++;
+                if (puts && action === 'read' && ++confirmations === 1)
+                    return limited ? { status: 504, retryAfter: 30 } : { status: 502 };
+            }
+            return peer.call(action, data);
+        });
+        if (limited) {
+            await assert.rejects(sync, /504/);
+            assert.equal(confirmations, 1);
+            assert.ok(db.get(id).dirty);
+            await run(db, peer.call);
+        } else {
+            await sync;
+            assert.equal(confirmations, 2);
+        }
+        assert.equal(puts, 1);
+        assert.ok(!db.get(id).dirty);
+        assert.equal(decode(peer.items.get(id), id).body, 'edited');
+    }
+});

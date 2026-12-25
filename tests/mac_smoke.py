@@ -603,14 +603,26 @@ def verify_manual_sync(executable):
                 const api=window.notesAPI;
                 const book=await api.createNotebook('Sync checkpoint');
                 const id=await api.createNote(book,'Confirmed upload','Local sync fixture',1);
-                await api.sync();
+                const account=window.LotsAccount;
+                let edit;
+                window.LotsAccount={...account,synchronize:pending=>account.synchronize(()=>{
+                    edit=api.saveNote(id,{body:'Saved during sync'});
+                    return pending();
+                })};
+                try { await api.sync(); await edit; }
+                finally { window.LotsAccount=account; }
+                return {id, first:(await api.snapshot()).sync.lastComplete};
+            })()""", timeout=100)
+            assert "Saved during sync" in (target / (receipt["id"] + ".md")).read_text()
+            receipt = driver.js("""(async()=>{
+                const api=window.notesAPI;
                 const first=(await api.snapshot()).sync.lastComplete;
                 await Promise.all([api.sync(),api.sync(),api.sync()]);
                 const last=(await api.snapshot()).sync;
-                return {id, first, last:last.lastComplete, failed:last.failed};
+                return {first, last:last.lastComplete, failed:last.failed};
             })()""", timeout=100)
             assert not receipt["failed"] and 0 < receipt["first"] < receipt["last"], receipt
-            assert "Local sync fixture" in (target / (receipt["id"] + ".md")).read_text()
+
         print("Passed real Mac sync, queued refresh and confirmed upload on a disposable filesystem target")
 
 

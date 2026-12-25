@@ -253,7 +253,7 @@ import Foundation
       next.items[item.id] = item
     }
     if item.fields["is_conflict"] == "1" { return }
-    for (token, change) in next.pending where change.item.id == item.id && !issued.contains(token) {
+    for (token, change) in next.pending where change.item.id == item.id && !issued.contains(token) && change.attemptedUpload != true {
       next.pending.removeValue(forKey: token)
     }
     if deleted && next.baseline[item.id] == nil

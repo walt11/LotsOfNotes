@@ -144,6 +144,28 @@ extension LibraryStore: JoplinSyncStore {
       !$0.libraryShare.isEmpty && data.settings.shareAccess?[$0.libraryShare] != true
     }.map(\.id))
   }
+  func markUploadAttempt(_ change: LibrarySyncChange) throws {
+    guard isCurrent(change) else { throw LibraryError.stale }
+    guard data.pending[change.token]?.attemptedUpload != true else { return }
+    try transaction(local:false, project:false, scope:.uploadAttempt(change.token)) { state in
+      state.pending[change.token]?.attemptedUpload = true
+    }
+  }
+
+  // A delta can lag behind a successful write. Only rebase on the exact
+  // previous payload. Attachment bytes require independent verification.
+  func reconcileAttempt(_ remote: JoplinSyncItem, for change: LibrarySyncChange) throws -> LibrarySyncChange {
+    guard remote.type != 4, remote.id == change.item.id, isCurrent(change),
+      let prior = data.pending.values.first(where: {
+        $0.item.id == remote.id && $0.attemptedUpload == true && !$0.deleted &&
+          $0.item.libraryUpdated < change.item.libraryUpdated && $0.item.matchesRemote(remote) &&
+          $0.item.syncDigest == remote.syncDigest
+      }) else { return change }
+    try acknowledgeSync(token:prior.token)
+    guard let updated = data.pending[change.token] else { throw LibraryError.stale }
+    return updated
+  }
+
   func acknowledgeSync(token: String) throws {
     guard let change = data.pending[token] else { return }
     let merge = data.settings.pendingMerges?.contains {
