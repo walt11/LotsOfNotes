@@ -6,6 +6,8 @@ This is a development build for Android 10 and later with a current Android Syst
 
 With background sync enabled, Android schedules periodic checks when a network is available and the battery is above its low threshold. Quick app switches skip a repeat check within one minute of success. New edits, failed checks and manual refresh can still sync immediately. Widget edits can queue locally while offline.
 
+If you leave the app while sync is running, it can make one follow-up pass for newer edits. The app can retry a temporary gateway failure once when downloading changes. If the server returns an invalid page, the last saved checkpoint and queued edits stay on the device.
+
 ## Media in notes
 
 Use the paperclip and choose a file to attach audio or video. Tap Play on a downloaded attachment. Tap **1×** to change speed or drag the timeline to seek. Keep the note open to listen in the background. Closing or locking the note stops playback.

@@ -1327,3 +1327,59 @@ test('automatic sync coalesces rapid resumes without delaying edits, retries or 
     prefs.connected = false;
     assert.equal(due(90000), false);
 });
+
+test('malformed final pages cannot advance the checkpoint or send local edits', async () => {
+    const { db, peer, id } = await syncedNote();
+    await db.change(id, 'Title', 'pending', 2);
+    const saved = db.prefs.cursor;
+    const original = peer.items.get(id);
+    for (const page of [
+        { items: [] }, { items: [], cursor: true }, { items: [], cursor: '  ' },
+        { items: [], cursor: 'bad', has_more: 'false' },
+        { items: [{}], cursor: 'bad' },
+        { items: [{ item_name: id+'.md', type: 3.5 }], cursor: 'bad' },
+        { items: [{ item_name: id+'.md', type: 3 }], cursor: saved },
+    ]) {
+        const call = (op, data) => op === 'delta' ? {status:200,body:JSON.stringify(page)} : peer.call(op,data);
+        await assert.rejects(run(db, call), /cursor|page|change/);
+        assert.equal(db.prefs.cursor, saved);
+        assert.equal(peer.items.get(id), original);
+        assert.equal(db.get(id).body, 'pending');
+    }
+    await run(db, peer.call);
+    assert.equal(decode(peer.items.get(id), id).body, 'pending');
+});
+
+test('gateway retries are bounded and honor Retry-After', async () => {
+    const db = new Memory(), peer = mock();
+    for (const [reply, expected] of [[{status:502},2],[{status:504,retryAfter:'120'},1],[{status:429},1]]) {
+        let calls = 0;
+        await assert.rejects(run(db, (op,data) => {
+            if (op !== 'delta') return peer.call(op,data);
+            calls++;
+            return reply;
+        }), /HTTP/);
+        assert.equal(calls,expected);
+    }
+    let tries = 0;
+    await run(db,(op,data) => op === 'delta' && !tries++ ? {status:504} : peer.call(op,data));
+    assert.equal(tries,2);
+});
+
+test('leaving during upload drains one late edit without an endless background loop', async () => {
+    const source = require('node:fs').readFileSync(require.resolve('../web/background.js'), 'utf8');
+    let runs = 0;
+    const harness = new Function('location','prefs','lib','document','onRun',`
+        const busy=false,locked=false,sheet={open:false},server={},syncIndicator=()=>{},refreshSyncPage=()=>{};
+        const setTimeout=()=>0, clearTimeout=()=>{};
+        async function synchronize(){ document.hidden=true; onRun(); scheduleSync(); }
+        ${source}
+        return () => automatic(false);
+    `);
+    for (const enabled of [true,false]) {
+        runs=0;
+        await harness({hash:''},{connected:true,lastDownloadCheck:10,backgroundSync:enabled,upload:true},
+            {syncQueue:()=>({waiting:1,paused:0})},{hidden:false},()=>runs++)();
+        assert.equal(runs, enabled ? 2 : 1);
+    }
+});

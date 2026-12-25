@@ -1107,6 +1107,15 @@ async function prepareChange(id, wire) {
     ]);
     return { id, incoming, baseline, digest };
 }
+// A transient gateway failure can be retried on the same read. Never
+// replay a mutation or ignore a server-specified delay.
+async function fetchSyncRead(call, action, request) {
+    if (action !== 'delta' && action !== 'read') throw Error('Expected a sync read.');
+    const response = await call(action, request);
+    if (![502, 504].includes(response.status) || response.retryAfter != null) return response;
+    await new Promise(resolve => setTimeout(resolve, 350 + Math.random() * 400));
+    return call(action, request);
+}
 async function fetchPage(call, work, report) {
     if (work.length) report?.(0, work.length);
     const changes = [];
@@ -1115,7 +1124,7 @@ async function fetchPage(call, work, report) {
         // overlap unresolved requests from the previous attempt.
         const group = await Promise.allSettled(
             work.slice(i, i + 6).map(async ({ id, deleted }) => {
-                const result = await call('read', { id });
+                const result = await fetchSyncRead(call, 'read', { id });
                 if (result.status === 404) return deleted ? deletion(id) : { id, missing: true };
                 checked(result);
                 try {
@@ -1189,7 +1198,7 @@ async function synchronize(lib, call, progress, status) {
     for (;;) {
         const label = 'Batch ' + ++batch;
         status?.('Loading batch ' + batch);
-        const reply = await call('delta', { cursor });
+        const reply = await fetchSyncRead(call, 'delta', { cursor });
         if (!rescan && cursor && reply.status === 400 && reply.code === 'resyncRequired') {
             // Keep the expired cursor on disk until reconciliation finishes.
             // Interrupted rescans must not lose the set of unmatched server IDs.
@@ -1199,15 +1208,26 @@ async function synchronize(lib, call, progress, status) {
             continue;
         }
         const page = JSON.parse(checked(reply).body);
-        if (!Array.isArray(page.items)) throw Error('Invalid delta page.');
-        if (rescan && !(typeof page.cursor === 'string' && page.cursor.trim() || Number.isSafeInteger(page.cursor)))
-            throw Error('Missing cursor during sync recovery.');
-        const next = String(page.cursor ?? '');
-        if (page.has_more && (!next || seen.has(next))) throw Error('The server cursor did not advance.');
+        if (!Array.isArray(page?.items) || ![undefined, false, true, 0, 1].includes(page.has_more))
+            throw Error('Invalid delta page.');
+        const raw = page.cursor;
+        const empty = raw == null || raw === '';
+        const valid = typeof raw === 'string' ? raw.trim().length > 0 : Number.isSafeInteger(raw) && raw >= 0;
+        if (!valid && !(empty && !cursor && !rescan && !page.has_more && !page.items.length))
+            throw Error('Missing or invalid sync cursor. Retry sync.');
+        const next = String(raw ?? '');
+        if (seen.has(next) && (page.has_more || page.items.length || next !== cursor))
+            throw Error('The server cursor did not advance.');
         seen.add(next);
-        const work = page.items
-            .filter((event) => /^[a-f0-9]{32}\.md$/i.test(event.item_name))
-            .map((event) => ({ id: event.item_name.slice(0, -3), deleted: +event.type === 3 }));
+        const work = [];
+        for (const event of page.items) {
+            if (typeof event?.item_name !== 'string' || !event.item_name)
+                throw Error('Incomplete server change. Retry sync.');
+            if (!/^[a-f0-9]{32}\.md$/i.test(event.item_name)) continue;
+            if (![1, 2, 3, '1', '2', '3'].includes(event.type))
+                throw Error('Unrecognized server change. Retry sync.');
+            work.push({ id: event.item_name.slice(0, -3), deleted: +event.type === 3 });
+        }
         // Each read returns the current revision. Replaying older events for
         // the same ID can otherwise replace a later delete with a missing read.
         const unique = new Map(work.map((item) => [item.id, item]));

@@ -23,7 +23,7 @@ function scheduleSync(delay = 2200) {
 }
 // The same runner owns first sign-in, pull to refresh and automatic sync.
 // Reserve the blocking busy flag for exclusive recovery and share transitions.
-async function automatic(background, manual = false) {
+async function automatic(background, manual = false, allowCatchUp = true) {
     if (
         !prefs.connected ||
         busy ||
@@ -77,7 +77,14 @@ async function automatic(background, manual = false) {
         syncIndicator();
         refreshSyncPage();
         if (!locked && sheet.open && sheet.querySelector('.syncSummary')) recovery();
-        if (needsSync && !background) scheduleSync();
+        if (needsSync && !document.hidden) scheduleSync();
+    }
+    // The user can leave after the active pass took its upload snapshot.
+    // A hidden WebView may suspend its debounce timer. Drain new edits once
+    // before handing control back to the job, without looping on failures.
+    if (allowCatchUp && !failure && needsSync && document.hidden && prefs.backgroundSync && prefs.upload) {
+        const { waiting, paused } = lib.syncQueue();
+        if (waiting > paused) await automatic(true, false, false);
     }
     if (
         manual &&

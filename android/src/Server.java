@@ -350,6 +350,7 @@ final class Server {
             int status = c.getResponseCode();
             JSONObject result = new JSONObject()
                 .put("status", status)
+                .put("retryAfter", c.getHeaderField("Retry-After"))
                 .put("etag", c.getHeaderField("ETag"))
                 .put("modified", c.getHeaderField("Last-Modified"));
             if (method.equals("HEAD")) return result;

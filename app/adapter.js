@@ -120,9 +120,9 @@
                 nativeTask: !!note.is_todo && !note.todo_completed, markupLanguage: note.markup_language, readOnly: !canEdit(note, folderParents), trashed: Boolean(note.deleted_time),
             })),
             sync: { configured: syncTarget > 0, server: [9,10,11].includes(syncTarget), running: Boolean(state.syncStarted),
-                failed: Boolean(state.mustAuthenticate || state.syncReport?.errors?.length),
+                failed: Boolean(state.mustAuthenticate || state.syncReport?.errors?.length || state.syncReport?.cancelling),
                 error: window.LotsAccount?.syncFailure?.(state) || '',
-                lastComplete: !state.syncStarted && !state.mustAuthenticate && !state.syncReport?.errors?.length ?
+                lastComplete: !state.syncStarted && !state.mustAuthenticate && !state.syncReport?.cancelling && !state.syncReport?.errors?.length ?
                     Number(state.syncReport?.completedTime) || 0 : 0,
                 pendingInvitations: state.shareService.shareInvitations.filter(invite => invite.status === 0).length },
         };

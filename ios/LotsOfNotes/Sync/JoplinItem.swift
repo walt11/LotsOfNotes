@@ -60,6 +60,7 @@ enum JoplinDeltaMutation: Sendable {
 @MainActor protocol JoplinSyncStore: AnyObject {
   var syncIssues: Int { get }
   var waitingCount: Int { get }
+  var hasRunnableUploads: Bool { get }
   func isCurrent(_ change: LibrarySyncChange) -> Bool
   func acknowledgedSyncItemIDs() -> Set<String>
   func hasAcknowledgedItem(_ id: String) -> Bool
@@ -87,6 +88,7 @@ extension JoplinSyncStore {
   func applyConcurrentRemote(_ item: JoplinSyncItem) throws { try applyRemote(item) }
   var syncIssues: Int { 0 }
   var waitingCount: Int { pendingSyncItems().count }
+  var hasRunnableUploads: Bool { waitingCount > 0 }
   func isCurrent(_ change: LibrarySyncChange) -> Bool { pendingSyncItems().contains { $0.token == change.token } }
   func acknowledgedSyncItemIDs() -> Set<String> { [] }
   func hasAcknowledgedItem(_ id: String) -> Bool { acknowledgedSyncItemIDs().contains(id) }

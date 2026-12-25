@@ -32,14 +32,15 @@ async function client(initial={},storage=new Map(),profile='first'){
         async refreshShareInvitations(){}, setProcessingShareInvitationResponse(x){calls.push(x);},
         async respondInvitation(id,share,key,yes){calls.push([id,share.id,key,yes]);this.shareInvitations=[];},
     };
+    const syncReport={completedTime:0};
     const engine={settings:{value:key=>values[key],setValue:(k,v)=>values[k]=v,saveAll:async()=>{}},
         targets:{classById:()=>({checkConfig:async fields=>{
             checks.push([fields.path(),fields.username(),fields.password()]);return {ok:fields.password()==='test-pass'};
         }})},
-        syncInfo:{getEncryptionEnabled:()=>!!values.encrypted},keys:{},store:{getState:()=>({})},
+        syncInfo:{getEncryptionEnabled:()=>!!values.encrypted},keys:{},store:{getState:()=>({syncReport})},
         share:service,shareModule:{PublicKeyStatus:{Changed:3}},fingerprint:async()=>'ABCD',
         folder:{load:async id=>({id,title:'Synthetic notebook'})},
-        reg:{resetSyncTarget(){},waitForSyncFinishedThenSync:async()=>{},
+        reg:{resetSyncTarget(){},waitForSyncFinishedThenSync:async()=>{syncReport.completedTime++;},
             setupRecurrentSync(){schedules.push('recurring');},async scheduleSync(delay){schedules.push(delay);}},
     };
     const window=new EventTarget();
@@ -157,7 +158,7 @@ test('manual sync in settings saves drafts before requesting the next pass',asyn
     const c=await client({'sync.target':9});
     const order=[];
     c.window.lotsFlushDrafts=async()=>{await tick();order.push('save');};
-    c.engine.reg.waitForSyncFinishedThenSync=async()=>order.push('sync');
+    c.engine.reg.waitForSyncFinishedThenSync=async()=>{order.push('sync'); c.engine.store.getState().syncReport.completedTime++;};
     const done=c.open.openSettings();
     await tick();
     c.action('Sync now').dispatchEvent(new Event('click'));
@@ -252,3 +253,36 @@ test('an in-place replacement of a reviewed share or its key requires a fresh in
     }
 });
 
+
+test('manual sync rejects an old receipt, an interrupted pass or a changed account',async()=>{
+    const c=await client({'sync.target':9});
+    const report=c.engine.store.getState().syncReport;
+    report.completedTime=111;
+    c.engine.reg.waitForSyncFinishedThenSync=async()=>{};
+    await assert.rejects(c.open.synchronize(),/did not confirm/);
+    c.engine.reg.waitForSyncFinishedThenSync=async()=>{report.completedTime++;report.cancelling=true;};
+    await assert.rejects(c.open.synchronize(),/interrupted/);
+    report.cancelling=false;
+    c.engine.reg.waitForSyncFinishedThenSync=async()=>{report.completedTime++;c.values['sync.target']=0;};
+    await assert.rejects(c.open.synchronize(),/access changed/);
+});
+
+test('competing Mac sync actions share one follow-up and recover from rejection',async()=>{
+    const c=await client({'sync.target':9});
+    let calls=0, release;
+    c.engine.reg.waitForSyncFinishedThenSync=async()=>{
+        calls++;
+        if(calls===1)await new Promise(resolve=>{release=resolve;});
+        c.engine.store.getState().syncReport.completedTime++;
+    };
+    const work=[c.open.synchronize(),c.open.synchronize(),c.open.synchronize()];
+    assert.equal(calls,1);
+    release();
+    await Promise.all(work);
+    assert.equal(calls,2);
+    c.engine.reg.waitForSyncFinishedThenSync=async()=>{throw Error('offline');};
+    const failures=await Promise.allSettled([c.open.synchronize(),c.open.synchronize()]);
+    assert.ok(failures.every(f=>f.status==='rejected'));
+    c.engine.reg.waitForSyncFinishedThenSync=async()=>{c.engine.store.getState().syncReport.completedTime++;};
+    await c.open.synchronize();
+});

@@ -141,34 +141,40 @@ enum BackgroundUpload {
     private static var task = UIBackgroundTaskIdentifier.invalid
 
     private static var generation = UUID()
+    private static var work: Task<Void, Never>?
 
     static func begin(_ sync: JoplinSync) {
         guard task == .invalid, sync.needsHandoff else { return }
         let owner = UUID()
         generation = owner
-        var work: Task<Void, Never>?
+        let inherited = sync.passID
         task = UIApplication.shared.beginBackgroundTask(withName: "Upload edits") {
             // iOS ends the app if this time runs out. Queued edits stay saved.
             MainActor.assumeIsolated {
                 guard generation == owner, task != .invalid else { return }
                 work?.cancel()
-                sync.expireHandoff()
+                if let inherited { sync.expireBackgroundPass(inherited) }
+                sync.expireBackgroundPass(owner)
                 end()
             }
         }
         guard task != .invalid else { return }
         work = Task { @MainActor in
-            guard generation == owner else { return }
-            await sync.uploadBeforeSuspension()
+            guard generation == owner, !Task.isCancelled else { return }
+            await sync.uploadBeforeSuspension(owner:owner)
             if !Task.isCancelled, generation == owner { end() }
         }
     }
     static func returnToForeground() {
+        // Retire the previous waiter, leaving the owned sync task running.
+        // It must not wake up on a later trip to the background.
         generation = UUID()
+        work?.cancel()
         end()
     }
     private static func end() {
         guard task != .invalid else { return }
+        work = nil
         UIApplication.shared.endBackgroundTask(task)
         task = .invalid
     }
@@ -206,7 +212,9 @@ enum AttachmentMaintenance {
         let request = BGProcessingTaskRequest(identifier:syncID)
         request.requiresNetworkConnectivity = true
         request.requiresExternalPower = false
-        request.earliestBeginDate = Date(timeIntervalSinceNow:sync.needsHandoff ? 60 : 1800)
+        // Don't request a minute-by-minute retry of a refused upload.
+        let urgent = sync.isSyncing || (sync.needsHandoff && sync.lastError == nil)
+        request.earliestBeginDate = Date(timeIntervalSinceNow:urgent ? 60 : 1800)
         do { try BGTaskScheduler.shared.submit(request) }
         catch { print("iOS background sync scheduling unavailable") }
     }

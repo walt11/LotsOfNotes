@@ -181,14 +181,14 @@ import Foundation
     return credentials
   }
   private var lastCompletedCheck: ContinuousClock.Instant?
-  private var passID: UUID?
+  private(set) var passID: UUID?
   var canSchedule: Bool {
     isConnected && !signingOut && !needsSignIn && !requiresEncryptionPassword
   }
-  var needsHandoff: Bool { isSyncing || (canSchedule && store.waitingCount > 0) }
+  var needsHandoff: Bool { isSyncing || (canSchedule && store.hasRunnableUploads) }
   var needsAutomaticCheck: Bool {
     guard canSchedule, !connecting, !isSyncing else { return false }
-    guard store.waitingCount == 0, lastError == nil, let lastCompletedCheck else { return true }
+    guard !store.hasRunnableUploads, lastError == nil, let lastCompletedCheck else { return true }
     return lastCompletedCheck.duration(to: .now) >= min(pollInterval, .seconds(60))
   }
 
@@ -198,7 +198,7 @@ import Foundation
   }
   func scheduledRefresh(id: UUID, conservingPower: Bool) async throws {
     guard !Task.isCancelled, !foreground, needsAutomaticCheck,
-          !conservingPower || store.waitingCount > 0 else { return }
+          !conservingPower || store.hasRunnableUploads else { return }
     try await sync(owner:id)
   }
 
@@ -212,7 +212,7 @@ import Foundation
         if let self, self.isSyncing { await self.passFinished() }
         guard !Task.isCancelled else { return }
         if let self, self.needsAutomaticCheck { try? await self.sync() }
-        let saveEnergy = ProcessInfo.processInfo.isLowPowerModeEnabled && self?.store.waitingCount == 0
+        let saveEnergy = ProcessInfo.processInfo.isLowPowerModeEnabled && self?.store.hasRunnableUploads == false
         let delay = saveEnergy ? interval * 3 : interval
         do { try await Task.sleep(for: delay, tolerance: min(delay / 10, .seconds(30))) } catch { return }
       }
@@ -273,19 +273,23 @@ import Foundation
   }
 
   private func passFinished() async {
-    if let inFlight { _ = await inFlight.result }
-    // The caller that started the pass clears it on its next turn.
-    while isSyncing { await Task.yield() }
+    // Sign-out must drain even when its own caller was cancelled.
+    while let current = inFlight {
+      let owner = passID
+      _ = await current.result
+      // The caller clears the completed pass on its next turn. If a new
+      // transfer started meanwhile, await it instead of spinning until done.
+      if owner == passID { await Task.yield() }
+    }
   }
-  func expireHandoff() { if !foreground { cancelPass() } }
   func cancelPass() { inFlight?.cancel() }
   /// Sends queued edits in the short time iOS allows after leaving the app.
-  func uploadBeforeSuspension() async {
+  func uploadBeforeSuspension(owner: UUID = UUID()) async {
     guard canSchedule, !Task.isCancelled else { return }
     // A running pass may have read the queue before the last edit.
     await passFinished()
-    guard !Task.isCancelled, !foreground, canSchedule, store.waitingCount > 0 else { return }
-    _ = try? await sync()
+    guard !Task.isCancelled, !foreground, canSchedule, store.hasRunnableUploads else { return }
+    _ = try? await sync(owner:owner)
   }
   func suspend() {
     foreground = false
@@ -298,7 +302,7 @@ import Foundation
     debounce = nil
   }
   func scheduleSync() {
-    guard isConnected, foreground, !signingOut else { return }
+    guard canSchedule, foreground else { return }
     debounce?.cancel()
     let delay = editDelay
     debounce = Task { [weak self] in
@@ -307,8 +311,8 @@ import Foundation
       // The active pass may already have read a snapshot of the queue.
       // Joining it would consume the debounce without sending the later edit.
       await self.passFinished()
-      guard !Task.isCancelled, self.foreground, self.isConnected,
-            !self.signingOut, self.store.waitingCount > 0 else { return }
+      guard !Task.isCancelled, self.foreground, self.canSchedule,
+            self.store.hasRunnableUploads else { return }
       _ = try? await self.sync()
     }
   }
@@ -509,6 +513,7 @@ import Foundation
       pause(change.item.id, "Rename items containing a line break and retry sync.")
     }
     for change in queue {
+      try Task.checkCancellation()
       // Input can change while an earlier upload is awaiting a response.
       guard store.isCurrent(change) else { continue }
       if held.contains(change.item.id) || blocked[change.item.id] != nil { continue }
@@ -649,6 +654,19 @@ import Foundation
       ids.isEmpty ? nil : ids.sorted().joined(separator: ","), for: unreadableKey(session))
   }
 
+  // An empty target can return an empty cursor. Once changes exist, a
+  // malformed checkpoint must never erase an earlier one or start uploads.
+  private static func deltaCursor(_ raw: Any?) throws -> String? {
+    if raw == nil || raw is NSNull { return nil }
+    if let text = raw as? String {
+      if text.isEmpty { return nil }
+      if !text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty { return text }
+    }
+    if let number = raw as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
+       let n = UInt64(number.stringValue) { return String(n) }
+    throw JoplinFault.message("Invalid sync cursor. Your previous checkpoint is safe.")
+  }
+
   private func pull(_ session: JoplinCredentials) async throws {
     var cursor = store.syncCursor(for: session.account)
     var unreadable = unreadableItems(session)
@@ -687,20 +705,35 @@ import Foundation
       guard let events = result["items"] as? [JoplinServer.Object] else {
         throw JoplinFault.message("Invalid Joplin delta response.")
       }
-      let next = result["cursor"] as? String ?? (result["cursor"] as? NSNumber)?.stringValue
-      if reconciling && (next ?? "").isEmpty {
-        throw JoplinFault.message("The server omitted the sync recovery cursor. Retry sync.")
-      }
-      if JoplinServer.flag(result["has_more"]) {
-        guard let next, !next.isEmpty, seen.insert(next).inserted else {
-          throw JoplinFault.message("The server's sync cursor did not advance.")
+      let more: Bool
+      if let value = result["has_more"] {
+        guard let flag = value as? NSNumber, flag == 0 || flag == 1 else {
+          throw JoplinFault.message("Invalid Joplin pagination flag. Retry sync.")
         }
+        more = flag.boolValue
+      } else { more = false }
+      let next = try Self.deltaCursor(result["cursor"])
+      if next == nil && (reconciling || cursor != nil || !events.isEmpty || more) {
+        throw JoplinFault.message("The server omitted the sync cursor. Retry sync.")
       }
-      let changes: [(String, Bool)] = events.compactMap { event in
-        guard let name = event["item_name"] as? String, name.hasSuffix(".md") else { return nil }
+      if let next, !seen.insert(next).inserted && (more || !events.isEmpty || next != cursor) {
+        throw JoplinFault.message("The server's sync cursor did not advance.")
+      }
+      var changes = [(String, Bool)]()
+      for event in events {
+        guard let name = event["item_name"] as? String, !name.isEmpty else {
+          throw JoplinFault.message("Incomplete Joplin change. Retry sync.")
+        }
+        guard name.hasSuffix(".md") else { continue }
         let id = String(name.dropLast(3))
-        guard JoplinWire.validID(id) else { return nil }
-        return (id, JoplinServer.number(event["type"]) == 3)
+        guard JoplinWire.validID(id) else { continue }
+        let kind = event["type"] as? String ?? (event["type"] as? NSNumber).flatMap {
+          CFGetTypeID($0) == CFBooleanGetTypeID() ? nil : $0.stringValue
+        }
+        guard let kind, ["1","2","3"].contains(kind) else {
+          throw JoplinFault.message("Unrecognized Joplin change. Retry sync.")
+        }
+        changes.append((id, kind == "3"))
       }
       // Reads return the current version. Do not apply an obsolete deletion
       // before a newer edit to the same ID on this page.
@@ -731,7 +764,7 @@ import Foundation
         }
       }
       for (id, _) in work { candidates.remove(id) }
-      let final = !JoplinServer.flag(result["has_more"])
+      let final = !more
       if reconciling && final {
         // Old cursors can outlive removal events. Confirm each unmatched
         // acknowledged item against the server before reconciling its deletion.
@@ -744,6 +777,7 @@ import Foundation
           }
         }
       }
+      try Task.checkCancellation()
       // Record these before the cursor moves. A crash can only repeat a fetch.
       try saveUnreadable(unreadable, session)
       // On interrupted rescan we replay from zero rather than losing the set
@@ -751,7 +785,7 @@ import Foundation
       try store.applySyncPage(
         mutations, cursor: reconciling && !final ? nil : next, account: session.account)
       if let next { cursor = next }
-      if !JoplinServer.flag(result["has_more"]) { return }
+      if final { return }
     } while !Task.isCancelled
     throw CancellationError()
   }

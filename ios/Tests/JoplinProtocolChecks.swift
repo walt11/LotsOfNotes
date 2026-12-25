@@ -18,6 +18,9 @@
     private static let lock = NSRecursiveLock()
     static var bulkIDs = [String](), race: [String: Data] = [:], guardedWrites = 0
     static var noValidator = false, weakValidator = false, dateOnly = false
+    static var deltaPages = [[String:Any]]()
+    static var deltaStatus = [Int]()
+    static var lastDeltaQuery: String?
     static var nextDelta = [String](), incomingWrite = 0
     static var afterNextRead: [String: Data] = [:], dropNextWrite = Set<String>()
     static var failNextConfig = false
@@ -180,6 +183,15 @@
       if api == "items/root:/:/delta" {
         let cursor = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first?
           .value
+        Self.lastDeltaQuery = url.query
+        if !Self.deltaStatus.isEmpty {
+          let code = Self.deltaStatus.removeFirst()
+          if code == -1 { client?.urlProtocol(self, didFailWithError:URLError(.networkConnectionLost)) }
+          else if code == -2 { send(504,Data(),["Retry-After":"120"]) }
+          else { json(code,[:]) }
+          return
+        }
+        if !Self.deltaPages.isEmpty { json(200,Self.deltaPages.removeFirst()); return }
         if !Self.nextDelta.isEmpty {
           json(200, ["items": [], "cursor": Self.nextDelta.removeFirst(), "has_more": true])
           return
@@ -771,6 +783,37 @@
       ProtocolFixture.nextDelta = ["page-A", "page-B", "page-A"]
       do { try await sync.sync(); throw Failure.unexpected } catch JoplinFault.message {}
       try require(store.cursor[session.account] == "page-B", "cyclic delta advanced cursor")
+      let badPages:[[String:Any]] = [
+        ["items":[]], ["items":[], "cursor":false], ["items":[], "cursor":"  "],
+        ["items":[], "cursor":"bad", "has_more":"false"],
+        ["items":[["type":1]],"cursor":"bad"],
+        ["items":[["item_name":noteID+".md","type":3.5]],"cursor":"bad"],
+        ["items":[["item_name":noteID+".md","type":3]],"cursor":"page-B"]
+      ]
+      for page in badPages {
+        ProtocolFixture.deltaPages = [page]
+        do { try await sync.sync(); throw Failure.unexpected } catch JoplinFault.message {}
+        try require(store.cursor[session.account] == "page-B" && store.removed.isEmpty, "invalid page applied")
+      }
+      ProtocolFixture.deltaPages = [["items":[],"cursor":"opaque+cursor/=","has_more":true],
+                                    ["items":[],"cursor":"opaque+cursor/="]]
+      try await sync.sync()
+      try require(ProtocolFixture.lastDeltaQuery?.contains("%2B") == true, "literal plus lost in cursor")
+      func reads() -> Int { ProtocolFixture.requests.filter { $0.1.hasSuffix("/delta") }.count }
+      for code in [-1,502,504] {
+        let start = reads()
+        ProtocolFixture.deltaStatus = [code]
+        try await sync.sync()
+        try require(reads() == start+2 && store.cursor[session.account] == "end", "read retry failed")
+      }
+      for (codes, expected) in [([502,502],502),([-2],504),([429],429)] {
+        let start = reads()
+        ProtocolFixture.deltaStatus = codes
+        do { try await sync.sync(); throw Failure.unexpected }
+        catch JoplinFault.http(let status,_) where status == expected {}
+        try require(reads() == start+codes.count && store.cursor[session.account] == "end","read retry budget exceeded")
+      }
+      print("PASS: invalid checkpoints, cycles, opaque cursors, bounded read retries and server throttling")
       let id = String(repeating: "3", count: 32)
       let name = id + ".md"
       var note = JoplinSyncItem(id:id,type:1,title:"Save me",body:"new\r\nnote",
@@ -1406,9 +1449,20 @@
       try require(store.waitingCount == 0 && ProtocolFixture.content[second.id + ".md"] != nil,
         "edit made during a running sync was left behind")
       let third = try store.createNote(notebookID: book.id, title: "Third", body: "text")
-      let expiring = Task { await sync.uploadBeforeSuspension() }
+      guard let paused = store.currentUpload(third.id) else { throw Failure.unexpected }
+      try store.setRetriesPaused(true,for:paused)
+      let beforePaused = ProtocolFixture.requests.count
+      try require(!sync.needsHandoff && store.waitingCount == 1, "paused upload requested background time")
+      await sync.uploadBeforeSuspension()
+      try require(ProtocolFixture.requests.count == beforePaused, "paused upload woke the network")
+      guard let current = store.currentUpload(third.id) else { throw Failure.unexpected }
+      try store.setRetriesPaused(false,for:current)
+      try require(sync.needsHandoff, "resuming the upload didn't restore the handoff")
+      let handoff = UUID()
+      let expiring = Task { await sync.uploadBeforeSuspension(owner:handoff) }
       while !sync.isSyncing { await Task.yield() }
-      sync.cancelPass()
+      try require(sync.passID == handoff, "handoff lost transfer ownership")
+      sync.expireBackgroundPass(handoff)
       await expiring.value
       try require(store.waitingCount == 1 && sync.lastError == nil && !sync.isSyncing,
         "expired background upload lost an edit or reported an error")

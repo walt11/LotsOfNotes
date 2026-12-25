@@ -585,6 +585,35 @@ def exercise_backup_schedule(exe, profile):
         print('PASS: Dismissible setup, progress, initial backup, relaunch catch-up, manual backup, disabling schedule and disconnected drive')
 
 
+def verify_manual_sync(executable):
+    """Exercise Joplin's real completion reports with an isolated filesystem target."""
+    with tempfile.TemporaryDirectory(prefix="lots-sync-") as directory:
+        home = Path(directory).resolve()
+        (home / ".lotsofnotes-test-home").touch()
+        target = home / "sync-target"
+        target.mkdir()
+        with launch(executable, home) as driver:
+            assert driver.js("(async()=>!(await notesAPI.snapshot()).sync.configured)()")
+        path = home / "profile/settings.json"
+        settings = json.loads(path.read_text())
+        settings.update({"sync.target": 2, "sync.2.path": str(target), "sync.2.context": ""})
+        path.write_text(json.dumps(settings))
+        with launch(executable, home) as driver:
+            receipt = driver.js("""(async()=>{
+                const api=window.notesAPI;
+                const book=await api.createNotebook('Sync checkpoint');
+                const id=await api.createNote(book,'Confirmed upload','Local sync fixture',1);
+                await api.sync();
+                const first=(await api.snapshot()).sync.lastComplete;
+                await Promise.all([api.sync(),api.sync(),api.sync()]);
+                const last=(await api.snapshot()).sync;
+                return {id, first, last:last.lastComplete, failed:last.failed};
+            })()""", timeout=100)
+            assert not receipt["failed"] and 0 < receipt["first"] < receipt["last"], receipt
+            assert "Local sync fixture" in (target / (receipt["id"] + ".md")).read_text()
+        print("Passed real Mac sync, queued refresh and confirmed upload on a disposable filesystem target")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("bundle", type=Path, nargs="?", default=ROOT / "dist/LotsOfNotes.app")
@@ -594,6 +623,7 @@ def main():
     if info["CFBundleIdentifier"] != "net.lotsofnotes.mac-desktop":
         raise SystemExit("The smoke test requires the Lots of Notes development bundle")
     exe = (args.bundle / "Contents/MacOS" / info["CFBundleExecutable"]).resolve()
+    verify_manual_sync(exe)
     with tempfile.TemporaryDirectory(prefix="lotsofnotes-smoke-") as directory:
         profile = Path(directory).resolve()
         (profile / ".lotsofnotes-test-home").touch()

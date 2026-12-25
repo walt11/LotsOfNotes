@@ -117,11 +117,16 @@ final class JoplinServer {
     base: URL, token: String?, method: String, path: String, query: [URLQueryItem],
     data: Data?, json: Bool
   ) throws -> URLRequest {
+    try Task.checkCancellation()
     guard var parts = URLComponents(url: base, resolvingAgainstBaseURL: false) else {
       throw URLError(.badURL)
     }
     parts.path += "/" + path
-    if !query.isEmpty { parts.queryItems = query }
+    if !query.isEmpty {
+      parts.queryItems = query
+      // Joplin parses form-style queries where a literal + means a space.
+      parts.percentEncodedQuery = parts.percentEncodedQuery?.replacingOccurrences(of:"+", with:"%2B")
+    }
     guard let url = parts.url else { throw URLError(.badURL) }
     var r = URLRequest(url: url)
     r.httpMethod = method
@@ -233,6 +238,23 @@ final class JoplinServer {
     }
   }
 
+  // Only delta and item reads are retried. An interrupted write might
+  // already be committed, so it must go through normal reconciliation.
+  private func readSyncData(_ request: URLRequest) async throws -> (Data, URLResponse) {
+    precondition(request.httpMethod == "GET")
+    try Task.checkCancellation()
+    do {
+      let result = try await network.data(for:request)
+      guard let http = result.1 as? HTTPURLResponse, [502,504].contains(http.statusCode),
+            http.value(forHTTPHeaderField:"Retry-After") == nil else { return result }
+    } catch let error as URLError where [.networkConnectionLost,.timedOut].contains(error.code) {
+      // Retry once after a brief, cancellable delay with jitter.
+    }
+    try await Task.sleep(for:.milliseconds(Int.random(in:350...750)))
+    try Task.checkCancellation()
+    return try await network.data(for:request)
+  }
+
   func data(
     _ method: String, _ path: String, _ session: JoplinCredentials, query: [URLQueryItem] = [],
     body: Data? = nil, json: Bool = false
@@ -240,7 +262,8 @@ final class JoplinServer {
     let r = try request(
       base: session.base, token: session.sessionID, method: method, path: path, query: query,
       data: body, json: json)
-    let (bytes, response) = try await network.data(for: r)
+    let (bytes, response) = try await (method == "GET" && path.hasSuffix("/delta")
+      ? readSyncData(r) : network.data(for:r))
     try check(response, body: bytes)
     return bytes
   }
@@ -269,7 +292,7 @@ final class JoplinServer {
       json: false)
     req.cachePolicy = .reloadIgnoringLocalCacheData
     req.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
-    let (bytes, response) = try await network.data(for: req)
+    let (bytes, response) = try await readSyncData(req)
     try check(response, body: bytes)
     guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
     return (bytes, Validator(response: http))

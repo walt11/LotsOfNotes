@@ -191,7 +191,7 @@
     function syncFailure(state) {
         const errors = state.syncReport?.errors;
         if (state.mustAuthenticate) return 'Sign in again to synchronize your notes.';
-        if (!errors?.length) return '';
+        if (!errors?.length) return state.syncReport?.cancelling ? 'Sync was interrupted. Retry to finish checking for changes.' : '';
         const item = errors[0];
         if (item instanceof SyncError) return item.message;
         const text = [item?.code,item?.status,item?.message,typeof item === 'string' ? item : ''].join(' ');
@@ -208,12 +208,46 @@
         if (status) return 'The server returned HTTP '+status+'. Retry when the service is available.';
         return 'Sync reported an error. Check your connection and account settings before trying again.';
     }
-    async function synchronize() {
-        try { await engine.reg.waitForSyncFinishedThenSync(); }
-        catch (error) { throw safeSyncError(error); }
-        const state = engine.store.getState();
-        const error = syncFailure(state);
-        if (error) throw new SyncError(error);
+    // A registry request can finish without actually starting a transfer.
+    // Only confirm a fresh, completed report from the same account.
+    let activeSync, queuedSync;
+    function synchronize() {
+        const initial = account();
+        const user = engine.settings.value('sync.userId');
+        const revision = accessRevision;
+        function checkConnection() {
+            const next = account();
+            if (!initial.target || initial.target !== next.target ||
+                initial.path !== next.path || initial.email !== next.email ||
+                (user && user !== engine.settings.value('sync.userId')) ||
+                revision !== accessRevision || window.LotsPrivacy?.status?.().appLocked)
+                throw new SyncError('Sync access changed. Check your account before trying again.');
+        }
+        async function run() {
+            checkConnection();
+            const previous = Number(engine.store.getState().syncReport?.completedTime);
+            try { await engine.reg.waitForSyncFinishedThenSync(); }
+            catch (error) { throw safeSyncError(error); }
+            checkConnection();
+            const state = engine.store.getState();
+            const error = syncFailure(state);
+            if (error) throw new SyncError(error);
+            const completed = Number(state.syncReport?.completedTime);
+            if (state.syncStarted || !Number.isFinite(completed) || completed <= 0 || completed === previous)
+                throw new SyncError('Joplin did not confirm a new sync. Check sync activity and retry.');
+        }
+        // Edits made after the first snapshot need a follow-up. A burst of
+        // requests while it runs should never launch several passes together.
+        if (activeSync) {
+            if (!queuedSync) queuedSync = activeSync.then(() => {
+                queuedSync = undefined;
+                checkConnection();
+                return synchronize();
+            }, error => { queuedSync = undefined; throw error; });
+            return queuedSync.then(checkConnection);
+        }
+        activeSync = run().finally(() => { activeSync = undefined; });
+        return activeSync;
     }
     function downloadPreferenceKey() {
         return 'lots.attachment-download-mode.' + encodeURIComponent(window.lotsDraftNamespace || 'primary');

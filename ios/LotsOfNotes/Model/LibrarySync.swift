@@ -84,8 +84,14 @@ extension LibraryStore: JoplinSyncStore {
     return copyID
   }
 
-  func pendingSyncItems() -> [LibrarySyncChange] {
-    let latest = Dictionary(grouping: data.pending.values, by: { $0.item.id }).compactMap {
+  // Scheduling is a read. It must not mark a token as issued or cause
+  // superseded edits to be kept for a transfer that never started.
+  var hasRunnableUploads: Bool {
+    !data.pending.isEmpty && eligibleUploads().contains { $0.retriesPaused != true }
+  }
+
+  private func eligibleUploads() -> [LibrarySyncChange] {
+    Dictionary(grouping: data.pending.values, by: { $0.item.id }).compactMap {
       _, changes in
       changes.max { $0.item.libraryUpdated < $1.item.libraryUpdated }
     }.filter { change in
@@ -103,6 +109,10 @@ extension LibraryStore: JoplinSyncStore {
       }
       return true
     }
+  }
+
+  func pendingSyncItems() -> [LibrarySyncChange] {
+    let latest = eligibleUploads()
     func rank(_ change: LibrarySyncChange) -> Int {
       switch change.item.type {
       case 2: return 0
