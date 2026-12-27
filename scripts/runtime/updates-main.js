@@ -11,12 +11,16 @@ function install({app, ipcMain, trustedWorkspace, root, writingPanes, shellWindo
   const enabled = current.distribution && !process.env.LOTSOFNOTES_TEST_HOME &&
     process.arch === 'arm64' && !process.execPath.includes('/AppTranslocation/');
   const file = path.join(root,'software-updates.json');
-  const prefs = {automatic:true, download:true, checked:0};
+  const prefs = {automatic:true, download:!current.sparkle, checked:0};
   try {
     const stored = JSON.parse(fs.readFileSync(file,'utf8'));
     for (const k of Object.keys(prefs)) if (typeof stored[k] === typeof prefs[k]) prefs[k] = stored[k];
   } catch (err) {
     if (err.code !== 'ENOENT') prefs.automatic = false;
+  }
+  if (current.sparkle) {
+    return require('./sparkle-main.js').install({app,ipcMain,trustedWorkspace,writingPanes,shellWindows,
+      current,prefs,enabled,setRestart:flag => { restartPending = flag; }});
   }
   const save = () => {
     fs.writeFileSync(file + '.tmp',JSON.stringify(prefs),{mode:0o600});

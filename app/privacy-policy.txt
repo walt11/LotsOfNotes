@@ -23,7 +23,7 @@ Media and microphone
 The microphone is used when you choose to record a voice memo. Saved recordings become note attachments and follow the same sync, sharing and backup settings as your note. Attached audio and video play locally. Playback positions are stored on this device. Online video links connect to YouTube or Vimeo when you open the player.
 
 Mac software updates
-Distribution builds check GitHub for stable releases daily and download verified updates automatically. GitHub and its download providers receive normal network information including your IP address. Update requests contain no notes, files or sign-in details. Change these options in Settings → Software Updates.
+Distribution builds can check GitHub daily for stable releases. You can choose whether to download updates automatically. GitHub and its download providers receive normal network information including your IP address. Update requests contain no notes, files or sign-in details. Change these options in Settings → Software Updates.
 
 External services
 Opening a web link or playing an embedded video can send your IP address and request details to the site or media provider. A browser clipper sends the content you select to the paired Mac app. Apple or your operating system may process diagnostics and backups according to your settings. GitHub hosts the public version of this page and receives web requests when you visit it. Reading the built-in policy does not load the website.

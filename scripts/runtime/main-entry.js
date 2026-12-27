@@ -77,12 +77,15 @@ function historyItems(send) {
 }
 
 const checkUpdates = require('./updates-main.js').install({app, ipcMain, trustedWorkspace, root, writingPanes, shellWindows});
-const updateMenu = () => ({label:'Check for Updates…', click:checkUpdates});
+const updateMenu = () => [
+  {label:'Check for Updates…', click:checkUpdates},
+  ...(checkUpdates?.menu ? [checkUpdates.menu()] : [])
+];
 function getWorkspaceMenu() {
   if (workspaceMenu) return workspaceMenu;
   workspaceMenu = Menu.buildFromTemplate([
     { label: 'Lots of Notes', submenu: [
-      { role: 'about' }, updateMenu(), { type: 'separator' },
+      { role: 'about' }, ...updateMenu(), { type: 'separator' },
       command('Settings…', 'settings', 'Command+,'),
       { type: 'separator' }, { role: 'services' }, { type: 'separator' },
       { role: 'hide' }, { role: 'hideOthers' }, { role: 'unhide' },
@@ -150,7 +153,7 @@ function getWriterMenu(owner, child) {
     else if (shellWindows.has(owner)) owner.send('lots:writer-command',action);
   }});
   const menu = Menu.buildFromTemplate([
-    {label:'Lots of Notes',submenu:[{role:'about'},updateMenu(), {role:'services'}, {role:'hide'}, {role:'quit'}]},
+    {label:'Lots of Notes',submenu:[{role:'about'},...updateMenu(), {role:'services'}, {role:'hide'}, {role:'quit'}]},
     {label:'File',submenu:[send('Save Note','save','Command+S'), send('Sync Now','sync'), {role:'close'}]},
     {label:'Edit',submenu:[...historyItems(send),{type:'separator'},{role:'cut'},{role:'copy'},
       {role:'paste'},{role:'selectAll'},{type:'separator'},send('Find in Note…','find','Command+F'),

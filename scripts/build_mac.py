@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Build the local macOS app from an installed, known Joplin Desktop release."""
 import argparse
+import build_sparkle
 import hashlib
 import html
 import importlib.util
@@ -19,8 +20,8 @@ MAC_NAME = "LotsOfNotes"
 PRODUCT_NAME = "Lots of Notes"
 BUNDLE_ID = "net.lotsofnotes.mac-desktop"
 VERSION = "3.7.24"
-APP_VERSION = "1.1.11"
-APP_BUILD = "62"
+APP_VERSION = "1.1.12"
+APP_BUILD = "63"
 EXPECTED_HEADER = "d85f871a957954e20d13b017ed8e845097d1a6396a404b72a7afd8bfeb674343"
 BLOCK_SIZE = 4 * 1024 * 1024
 
@@ -119,7 +120,7 @@ def add_app_files(archive, runtime_only):
     for entry in sorted(folder.rglob('*')):
         if entry.is_file() and not entry.name.startswith('.'):
             archive.put(f"lots/{entry.relative_to(folder).as_posix()}", entry.read_bytes())
-    for name in ['main-entry.js', 'stable-update.js', 'updates-main.js', 'update-progress.js', 'stable-public.pem', 'menu-keys.js', 'privacy-main.js', 'export-main.js', 'clipper-main.js', 'sync-policy.js', 'attachment-cache.js', 'upnote-index.js']:
+    for name in ['main-entry.js', 'stable-update.js', 'updates-main.js', 'sparkle-main.js', 'update-progress.js', 'stable-public.pem', 'menu-keys.js', 'privacy-main.js', 'export-main.js', 'clipper-main.js', 'sync-policy.js', 'attachment-cache.js', 'upnote-index.js']:
         archive.put('lots/' + name, (ROOT / 'scripts/runtime' / name).read_bytes())
     markup = archive.read('index.html').decode()
     if not runtime_only:
@@ -154,7 +155,7 @@ html[data-lots-window] body > :not(#lots-app) { display:none !important }
 
 def add_changes(archive, runtime_only, developer_id=False):
     archive.put('lots/mac-version.json', json.dumps(dict(
-        version=APP_VERSION, build=int(APP_BUILD), distribution=developer_id)).encode())
+        version=APP_VERSION, build=int(APP_BUILD), distribution=developer_id, sparkle=True)).encode())
     package = json.loads(archive.read('package.json'))
     package.update(name='lotsofnotes', productName=PRODUCT_NAME, main='lots/main-entry.js')
     archive.put('package.json', json.dumps(package, indent=2).encode())
@@ -277,6 +278,8 @@ def customize_bundle(app, temporary, archive_hash, identity, developer_id=False)
                 CFBundleIdentifier=BUNDLE_ID, CFBundleExecutable=PRODUCT_NAME,
                 CFBundleShortVersionString=APP_VERSION, CFBundleVersion=APP_BUILD,
                 LSApplicationCategoryType='public.app-category.productivity')
+    info.update(build_sparkle.settings())
+    build_sparkle.embed(contents, temporary, identity, signing)
     info.pop('CFBundleURLTypes', None)
     if BUNDLE_ID == 'net.lotsofnotes.mac-desktop':
         info['CFBundleURLTypes'] = [dict(CFBundleURLName=BUNDLE_ID + '.clip',

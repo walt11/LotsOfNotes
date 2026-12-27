@@ -1,0 +1,25 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
+const feed = require('../scripts/sparkle_feed.cjs');
+const stable = require('../scripts/runtime/stable-update.js');
+test('Sparkle signs the exact stable ZIP and feed bytes, including Unicode release notes',()=>{
+  const {privateKey,publicKey} = crypto.generateKeyPairSync('ed25519');
+  const bytes = Buffer.from('disposable update');
+  const item = {...stable.artifact('1.1.12',63),size:bytes.length};
+  const meta = {item,bundle:'net.lotsofnotes.mac-desktop',minimum:'12.0',notes:'Café & <demo>'};
+  const xml = feed(meta,bytes,privateKey).toString();
+  const [body,footer] = xml.split('<!-- sparkle-signatures:');
+  assert.equal(+footer.match(/length: (\d+)/)[1],Buffer.byteLength(body));
+  assert.ok(body.includes('Café &amp; &lt;demo&gt;'));
+  assert.ok(body.includes('url="'+item.url+'"'));
+  assert.ok(body.includes('<sparkle:bundleIdentifier>'+meta.bundle+'</sparkle:bundleIdentifier>'));
+  const sig = Buffer.from(footer.match(/edSignature: (\S+)/)[1],'base64');
+  const archiveSig = Buffer.from(body.match(/sparkle:edSignature="([^"]+)"/)[1],'base64');
+  assert.ok(crypto.verify(null,Buffer.from(body),publicKey,sig));
+  assert.ok(crypto.verify(null,bytes,publicKey,archiveSig));
+  assert.ok(!crypto.verify(null,Buffer.from(body.replace('63','64')),publicKey,sig));
+  assert.ok(!crypto.verify(null,Buffer.from('changed'),publicKey,archiveSig));
+  assert.throws(()=>feed(meta,Buffer.alloc(0),privateKey));
+});

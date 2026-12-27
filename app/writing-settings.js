@@ -149,7 +149,7 @@
           <p data-last-check></p>
           <label class="ln-auto-width"><input type="checkbox" data-update="automatic" disabled> Check daily for stable releases</label>
           <label class="ln-auto-width"><input type="checkbox" data-update="download" disabled> Download automatically</label>
-          <p>Verified updates install when you quit. GitHub receives update requests without your notes or credentials.</p>
+          <p>Choose when to install an update in the Mac update window. Automatic downloads can install when you quit. GitHub receives update requests without your notes or credentials.</p>
         </div>
         <div data-section="recovery" hidden><h3>Saved drafts</h3><p data-saved-drafts></p>
         <button class="ln-button" type="button" data-open="recover">Recover a draft…</button>
@@ -278,7 +278,7 @@
             box.disabled = !info.enabled || (box.dataset.update === 'download' && !info.automatic);
           }
           check.disabled = !info.enabled || info.busy;
-          check.textContent = info.ready && info.busy ? 'Restarting…' : info.ready ? 'Restart and Update' : info.available && !info.busy ? 'Download Update' : 'Check for Updates';
+          check.textContent = info.sparkle ? (info.waiting ? 'Finish Saving…' : info.available ? 'View Update…' : 'Check for Updates') : info.ready && info.busy ? 'Restarting…' : info.ready ? 'Restart and Update' : info.available && !info.busy ? 'Download Update' : 'Check for Updates';
           check.onclick = () => refreshUpdates(info.ready ? 'restart' : 'check');
           updateTimer = setTimeout(() => refreshUpdates(),info.busy ? 500 : 3000);
         } catch { status.textContent = 'Unable to load or save update settings.'; }

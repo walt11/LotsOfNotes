@@ -1,5 +1,6 @@
 """Check signed release assets and optionally emit a machine-readable build manifest."""
 import argparse
+import build_sparkle
 import hashlib
 import json
 from pathlib import Path
@@ -48,6 +49,10 @@ def desktop_assets(developer_id=False):
         directory /= 'developer-id'
     app = directory / 'LotsOfNotes.app'
     info = check_app(app, BUNDLE_ID, APP_VERSION, APP_BUILD, desktop=True)
+    if any(info.get(k) != v for k,v in build_sparkle.settings().items()):
+        raise ValueError('Unexpected Sparkle trust or scheduling settings')
+    for name in ['Sparkle.framework', 'LotsUpdates.node']:
+        subprocess.run(['codesign','--verify','--strict','--deep',app/'Contents/Frameworks'/name],check=True)
     if developer_id:
         check_developer_id(app)
     icon = app / 'Contents/Resources' / info['CFBundleIconFile']
@@ -68,7 +73,7 @@ def desktop_assets(developer_id=False):
         entries = json.loads(header)['files']['lots']
         config = entries['files']['mac-version.json']
         archive.seek(8 + size + int(config['offset']))
-        if json.loads(archive.read(config['size'])) != dict(version=APP_VERSION, build=int(APP_BUILD), distribution=developer_id):
+        if json.loads(archive.read(config['size'])) != dict(version=APP_VERSION, build=int(APP_BUILD), distribution=developer_id, sparkle=True):
             raise ValueError('Incorrect stable updater configuration')
         for path in sorted(paths):
             entry = entries
