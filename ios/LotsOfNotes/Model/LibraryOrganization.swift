@@ -246,6 +246,7 @@ extension LibraryStore {
     }
     let missing = seeds.filter { org.times[$0.key] == nil }
     guard !missing.isEmpty else { return }
+    try makeRecoverySnapshot()
     try transaction { state in
       for (key,value) in missing {
         try setOrganization(key, value, in:&state, migrating:true)

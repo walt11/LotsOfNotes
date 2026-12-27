@@ -6,6 +6,8 @@ const uuid = '0fd7ad6b-ce33-493e-ae3c-17d4696dea22';
 let sourceNote, imageResource, primaryFolder;
 
 async function verifyUpNote(core, api) {
+  window.LotsPrivacy ??= {status:()=>({appLocked:false}),canAccessNote:()=>true,canAccessFolder:()=>true,
+    isProtected:()=>false,isNoteProtected:()=>false};
   const root = path.join(core.Setting.value('profileDir'), 'UpNote_2026-10-23_10-30-00');
   const space = path.join(root, 'Work');
   for (const folder of ['Files', 'notebooks/Studio/Ideas', 'notebooks/Meetings', 'notebooks/Unused'])
@@ -117,6 +119,7 @@ async function verifyUpNote(core, api) {
       (await api.snapshot()).notes.filter(n => n.title === 'Retry' && n.tags.includes('Retry')).length, 1);
   const previous = window.LotsPrivacy;
   window.LotsPrivacy = {
+    ...previous,
     canAccessFolder: () => true,
     canAccessNote: id => id !== sourceNote,
     status: () => ({folders: [], notes: [sourceNote]})

@@ -10,6 +10,7 @@ struct PortableImportView: View {
   @State private var selection = ""
   @State private var picker = false
   @State private var chosen: URL?
+  @State private var password = ""
   @State private var package: PortableNotes?
   @State private var message: String?
   @State private var completed = false
@@ -20,6 +21,7 @@ struct PortableImportView: View {
       Form {
         Section {
           if !completed {
+            SecureField("Password if encrypted",text:$password).disabled(job != nil)
             Button("Choose extracted folder") { picker = true }
               .disabled(job != nil || privacy.appLocked)
           }
@@ -93,12 +95,14 @@ struct PortableImportView: View {
     .onDisappear { stop() }
   }
   private func stop() {
+    password = ""
     job?.cancel()
     chosen = nil
     package = nil
   }
   private func read(_ folder: URL, restore: Bool, verifyOnly: Bool = false) {
     guard !privacy.appLocked, job == nil else { return }
+    let pass = password
     let expected = package
     let key = selection
     if !restore && !verifyOnly {
@@ -117,10 +121,10 @@ struct PortableImportView: View {
         let work = Task.detached(priority: .userInitiated) {
           () throws -> (PortableNotes, PortableNotes.Prepared?) in
           try Task.checkCancellation()
-          let details = try PortableNotes.manifest(at: folder)
+          let (details,cipher) = try PortableNotes.readPackage(at: folder, password:pass)
           if restore || verifyOnly {
             guard let expected, details == expected else { throw PortableNotes.changed }
-            return (details, try details.prepare(from: folder, verifyOnly: verifyOnly, selection:key))
+            return (details, try details.prepare(from: folder, selection: verifyOnly ? "" : key, cipher:cipher))
           }
           return (details, nil)
         }
@@ -130,7 +134,9 @@ struct PortableImportView: View {
         try Task.checkCancellation()
         guard !privacy.appLocked else { return }
         if verifyOnly {
-          message = "All included note and file checksums match. Nothing was imported."
+          guard let batch else { throw PortableNotes.bad }
+          try PortableNotes.testRestore(batch)
+          message = "Verified by restoring all included notes and files into a temporary library. Your library was unchanged."
         } else if let batch {
           let title = try store.importPortable(batch)
           message = "Imported \(batch.manifest.notes.count) notes into \(title)."

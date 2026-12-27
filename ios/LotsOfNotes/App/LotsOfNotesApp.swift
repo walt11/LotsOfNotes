@@ -9,6 +9,8 @@ struct LotsOfNotesApp: App {
     @StateObject private var routes = MobileRouteInbox()
     @State private var store: LibraryStore?
     @State private var openError: String?
+    @State private var safeMode = false
+    @State private var checkedDatabase = false
     @AppStorage("appAppearance") private var appearance = "System"
     @AppStorage("workspaceTheme") var workspaceTheme = WorkspaceTheme.classic
     @AppStorage("appAccent") private var accent = "Ocean"
@@ -54,11 +56,22 @@ struct LotsOfNotesApp: App {
                     NotesWorkspace(store: store)
                 } else if let openError {
                     ContentUnavailableView {
-                        Label("Couldn’t open your notes", systemImage: "externaldrive.badge.exclamationmark")
+                        Label(safeMode ? "Safe mode" : "Couldn’t open your notes", systemImage: "externaldrive.badge.exclamationmark")
                     } description: {
                         Text(openError)
                     } actions: {
-                        Button("Try again") { openLibrary() }
+                        if safeMode && !checkedDatabase {
+                            Button("Check local database") {
+                                do {
+                                    try LibraryStore.openDefault().verifyDatabase()
+                                    self.openError = "The database passed its integrity check. You can try opening normally."
+                                } catch {
+                                    self.openError = "The database could not be verified. Keep the app installed to preserve local changes. Check free space and restart the device."
+                                }
+                                checkedDatabase = true
+                            }
+                        }
+                        Button(safeMode ? "Try normal startup" : "Try again") { openLibrary(override:true) }
                     }
                 } else {
                     ProgressView("Opening notes…").task { openLibrary() }
@@ -114,7 +127,7 @@ struct LotsOfNotesApp: App {
     }
     #endif
 
-    @MainActor private func openLibrary() {
+    @MainActor private func openLibrary(override:Bool = false) {
         do {
             if let id = Self.uiTestID {
                 let root = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
@@ -126,11 +139,65 @@ struct LotsOfNotesApp: App {
                 }
                 #endif
             } else {
-                store = try AttachmentMaintenance.sharedStore()
+                if !override, LaunchHealth.requiresRecovery {
+                    safeMode = true
+                    openError = LaunchHealth.updateInProgress
+                        ? "This update has not opened successfully. Sync and cleanup are paused. Keep the app installed. iOS manages app versions through the App Store or TestFlight."
+                        : "Startup was interrupted twice. Sync and cleanup are paused. You can check the database before opening your notes."
+                    return
+                }
+                LaunchHealth.begin()
+                safeMode = false
+                let library = try AttachmentMaintenance.sharedStore()
+                if LaunchHealth.updateInProgress && !library.data.items.isEmpty {
+                    try LaunchHealth.snapshotBeforeUpgrade(library)
+                }
+                store = library
+                Task { @MainActor in
+                    try? await Task.sleep(for:.seconds(8))
+                    LaunchHealth.succeeded()
+                }
             }
             openError = nil
         }
-        catch { openError = error.localizedDescription }
+        catch {
+            if Self.uiTestID == nil { LaunchHealth.failed() }
+            openError = error.localizedDescription
+        }
+    }
+}
+
+// This marker covers only startup. Suspension or termination later in a
+// session must never trigger safe mode. No automatic downgrade or destructive
+// data restoration is attempted on a failed launch.
+@MainActor private enum LaunchHealth {
+    private static let defaults = UserDefaults.standard
+    private static let key = "launch.incomplete"
+    private static let knownBuild = "launch.workingBuild"
+    private static let version = Bundle.main.object(forInfoDictionaryKey:"CFBundleVersion") as? String ?? ""
+    private static var starting = false
+    static var requiresRecovery:Bool { !starting && defaults.integer(forKey:key) >= 2 }
+    static var updateInProgress:Bool {
+        guard let working = defaults.string(forKey:knownBuild) else { return false }
+        return working != version
+    }
+    static func snapshotBeforeUpgrade(_ store:LibraryStore) throws {
+        let marker = "launch.snapshotBuild"
+        guard defaults.string(forKey:marker) != version else { return }
+        try store.makeRecoverySnapshot()
+        defaults.set(version,forKey:marker)
+    }
+    static func begin() {
+        guard !starting else { return }
+        starting = true
+        defaults.set(min(3,defaults.integer(forKey:key)+1),forKey:key)
+    }
+    static func failed() { starting = false }
+    static func succeeded() {
+        guard starting else { return }
+        defaults.set(version,forKey:knownBuild)
+        defaults.removeObject(forKey:key)
+        starting = false
     }
 }
 
@@ -188,6 +255,7 @@ enum AttachmentMaintenance {
     private static var running = false
 
     static func sharedStore() throws -> LibraryStore {
+        guard !LaunchHealth.requiresRecovery else { throw LibraryError.unavailable }
         if let current { return current }
         let store = try LibraryStore.openDefault()
         current = store
@@ -272,6 +340,10 @@ enum AttachmentMaintenance {
         defer { running = false }
         let checker = active ?? JoplinSync(store:store)
         await store.offloadUnusedAttachments(verify:checker.canRedownload)
+        if !Task.isCancelled, !ProcessInfo.processInfo.isLowPowerModeEnabled, !store.applicationLocked,
+           !checker.isSyncing {
+            _ = try? await checker.checkCachedAttachments(limit:8)
+        }
         if !Task.isCancelled { UserDefaults.standard.set(Date(), forKey: lastSweepKey) }
     }
 }

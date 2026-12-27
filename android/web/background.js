@@ -1,6 +1,21 @@
 'use strict';
 // No job may run a second writer. A live Activity and a cold JobService
 // use the same entry point and origin, with mutually exclusive ownership.
+const offlineRecovery = location.hash === '#safe';
+let transfer, lastTransfer;
+function transferMessage() {
+    if (!transfer) return 'Checking server…';
+    const { label, done, total, start } = transfer;
+    const seconds = Math.round((Date.now() - start) * (total - done) / (done * 1000));
+    return label + (total ? ' · ' + done + ' / ' + total +
+        (done && seconds > 0 ? ' · ~' + seconds + 's left in this batch' : '') : '') +
+        (Date.now() - lastTransfer > 45000 ? ' · Waiting for the server. Requests have a time limit.' : '');
+}
+function retryDelay(attempt, retryAfter, now = Date.now()) {
+    const limit = 86400000;
+    const requested = /^\d+$/.test(retryAfter) ? Number(retryAfter)*1000 : Date.parse(retryAfter)-now;
+    return Math.min(limit, Math.max(requested || 0, Math.min(900000, 15000 * 2 ** Math.min(6,attempt-1)) * (1+Math.random()/5)));
+}
 const jobArgs = location.hash.match(/^#job-(\d+)-(5101|5102)$/);
 let idleTimer,
     autoRunning = false,
@@ -8,7 +23,8 @@ let idleTimer,
 // Avoid a second full pass on rapid app switches or when Android's job
 // coincides with the foreground timer. A pending edit always wins.
 function checkDue(now = Date.now()) {
-    if (!prefs.connected) return false;
+    if (offlineRecovery || !prefs.connected || prefs.removalReview ||
+        (prefs.retryAt > now && prefs.retryAt - now <= 86400000)) return false;
     const age = now - prefs.lastDownloadCheck;
     if (!(age >= 0 && age < 60000) || prefs.error || prefs.unreadable?.length) return true;
     if (!prefs.upload) return false;
@@ -16,8 +32,10 @@ function checkDue(now = Date.now()) {
     return waiting > paused;
 }
 function scheduleSync(delay = 2200) {
-    if (jobArgs || !prefs.connected) return;
+    if (offlineRecovery || jobArgs || !prefs.connected) return;
     needsSync = true;
+    if (prefs.retryAt > Date.now() && prefs.retryAt-Date.now() <= 86400000)
+        delay = Math.max(delay, prefs.retryAt-Date.now()+10);
     clearTimeout(idleTimer);
     idleTimer = setTimeout(() => automatic(false), delay);
 }
@@ -25,6 +43,8 @@ function scheduleSync(delay = 2200) {
 // Reserve the blocking busy flag for exclusive recovery and share transitions.
 async function automatic(background, manual = false, allowCatchUp = true) {
     if (
+        offlineRecovery ||
+        (!manual && (prefs.removalReview || (prefs.retryAt > Date.now() && prefs.retryAt-Date.now() <= 86400000))) ||
         !prefs.connected ||
         busy ||
         autoRunning ||
@@ -38,6 +58,15 @@ async function automatic(background, manual = false, allowCatchUp = true) {
     clearTimeout(idleTimer);
     needsSync = false;
     autoRunning = true;
+    const started = Date.now();
+    lastTransfer = started;
+    transfer = { label: 'Checking server', start: started };
+    const monitor = setInterval(() => {
+        if (sheet.open && !locked) {
+            const label = sheet.querySelector('.liveTransfer');
+            if (label) label.textContent = transferMessage();
+        }
+    }, 2000);
     const initial = !jobArgs && !prefs.lastDownloadCheck && !prefs.lastSync;
     if (initial) {
         countSyncedNotes();
@@ -53,7 +82,11 @@ async function automatic(background, manual = false, allowCatchUp = true) {
                 if (initial) countSyncedNotes();
                 refreshSyncPage();
             },
-            initial ? showSyncPhase : undefined,
+            (label,done,total) => {
+                lastTransfer = Date.now();
+                transfer = { label, done, total, start: label === transfer.label ? transfer.start : lastTransfer };
+                if (initial) showSyncPhase(label, done, total);
+            },
         );
         if (initial && prefs.offline?.length) showSyncPhase('Saving offline files');
         if (!locked)
@@ -66,9 +99,15 @@ async function automatic(background, manual = false, allowCatchUp = true) {
             }
     } catch (error) {
         failure = error;
-        await lib.configure({ error: error.message });
     } finally {
+        clearInterval(monitor);
         autoRunning = false;
+        const attempts = failure ? Math.min(10, (prefs.attempts || 0) + 1) : 0;
+        const retryAt = failure && !prefs.removalReview ? Date.now() + retryDelay(attempts, failure.retryAfter) : 0;
+        const event = { time: started, duration: Date.now()-started, ok: !failure, background: !!background };
+        await lib.configure?.({ attempts, retryAt, error: failure?.message || '',
+            syncLog: [event,...(prefs.syncLog || [])].slice(0,30) });
+        if (retryAt && !jobArgs) scheduleSync(retryAt - Date.now() + 10);
         if (initial) {
             $('#initialSync').hidden = true;
             if (!failure && !locked && !document.hidden && !sheet.open && !current.note)
@@ -77,7 +116,7 @@ async function automatic(background, manual = false, allowCatchUp = true) {
         syncIndicator();
         refreshSyncPage();
         if (!locked && sheet.open && sheet.querySelector('.syncSummary')) recovery();
-        if (needsSync && !document.hidden) scheduleSync();
+        if (!failure && needsSync && !document.hidden) scheduleSync();
     }
     // The user can leave after the active pass took its upload snapshot.
     // A hidden WebView may suspend its debounce timer. Drain new edits once
@@ -116,6 +155,8 @@ function cacheCandidates() {
     const preserve = offlineCoverage(prefs.offline || []),
         protectedFiles = new Set();
     for (const r of lib.all(1)) {
+        for (const old of [...(r.history || []), lib.draft(r), r.ancestor, r.attempted])
+            if (old?.body) links(old).forEach(id => protectedFiles.add(id.toLowerCase()));
         if (
             r.dirty ||
             lib.draft(r) ||
@@ -124,11 +165,11 @@ function cacheCandidates() {
             lib.protected(r) ||
             preserve.has(r.id)
         )
-            links(r).forEach((id) => protectedFiles.add(id));
+            links(r).forEach((id) => protectedFiles.add(id.toLowerCase()));
     }
     return lib
         .all(4)
-        .filter((r) => r.base && !r.dirty && !r.f.share_id && !protectedFiles.has(r.id))
+        .filter((r) => r.base && !r.dirty && !r.f.share_id && !+r.f.is_shared && !preserve.has(r.id) && !protectedFiles.has(r.id.toLowerCase()))
         .map((r) => r.id);
 }
 async function fileSchedule() {
@@ -175,7 +216,7 @@ async function storagePanel(message = '') {
 }
 let sweeping = false;
 async function maintain() {
-    if (!prefs.connected || sweeping || (prefs.encrypted && !keyring)) return;
+    if (busy || offlineRecovery || prefs.removalReview || !prefs.connected || sweeping || (prefs.encrypted && !keyring)) return;
     if (!+prefs.retention) return 0;
     sweeping = true;
     try {
@@ -217,4 +258,120 @@ async function runJob(token, tasksOnly) {
     } finally {
         await native('jobDone', { token, retry });
     }
+}
+
+// Keep history content-free. Diagnostics stay in the app's private database.
+function healthPanel(message = '') {
+    const copies = JSON.parse(lib.db.copies());
+    const drafts = lib.all(1).filter(r => lib.visible(r) && r.history?.some(h => h.recovered));
+    modal('Library health',
+        message && text(message),
+        !lib.db.room(0) && text('Low storage · Free space to resume sync and downloads.'),
+        prefs.rescan && text('Reconciliation saved · ' + prefs.rescan.remaining.length + ' items left to check'),
+        card(
+            button('Run database check', () => healthPanel(lib.db.integrity()
+                ? 'SQLite consistency check passed.' : 'Database check failed. Keep the app installed for recovery.')),
+            !offlineRecovery && prefs.connected && button('Compare library with server', () => auditLibrary(false)),
+            !offlineRecovery && prefs.connected && button('Verify and repair downloads', () => auditLibrary(true)),
+            button('Create recovery copy', () => { lib.snapshot('manual'); healthPanel('Copy saved.'); }),
+        ),
+        drafts.length && el('h3', '', 'Recovered edits'),
+        drafts.length && card(...drafts.map(r => button(nameOf(r), () => historyMenu(r)))),
+        el('h3', '', 'Recovery copies'),
+        text('The three latest database copies are kept on this device. Restore individual private notes as copies. Attachment files are not duplicated.'),
+        copies?.length ? card(...copies.map(([stamp, reason]) =>
+            button(new Date(stamp).toLocaleString() + ' · ' + reason, () => browseCopy(stamp)))) : text('No copies yet'),
+        el('h3', '', 'Recent syncs'),
+        card(...(prefs.syncLog || []).map(entry => text(new Date(entry.time).toLocaleString() +
+            (entry.background ? ' · Background' : ' · In app') + (entry.ok ? ' · Complete' : ' · Paused') +
+            ' · ' + Math.round(entry.duration/1000) + 's')),
+            button('Clear sync history', async () => { await lib.configure({ syncLog: [] }); healthPanel(); })));
+}
+
+function browseCopy(stamp) {
+    const archive = new Library();
+    let after = '';
+    for (;;) {
+        const page = JSON.parse(lib.db.archived(after, stamp));
+        if (!page) throw Error('The recovery copy could not be read.');
+        if (!page.length) break;
+        for (const r of page) {
+            if (!(r.id > after)) throw Error('Invalid recovery copy.');
+            if (r.id === 'settings') archive.prefs = r;
+            else archive.rows.set(r.id,r);
+            after = r.id;
+        }
+    }
+    archive.index();
+    const allowed = row => archive.visible(row) && !archive.protected(row) && !row.conflict &&
+        !archive.ancestors(row).some(r => r.f.share_id || +r.f.is_shared || prefs.locked.includes(r.id)) &&
+        (!lib.get(row.id) || (lib.visible(lib.get(row.id)) && !lib.protected(lib.get(row.id)) && !shared(lib.get(row.id))));
+    const notes = archive.all(1).filter(allowed);
+    if (!notes.length) return healthPanel('No eligible private notes in this copy.');
+    const pick = document.createElement('select');
+    pick.setAttribute('aria-label', 'Saved note');
+    for (const row of notes) pick.add(new Option(nameOf(row), row.id));
+    modal('Restore a note', text('A new notebook and a private copy will be created. Existing notes stay unchanged.'),
+        pick, card(button('Restore as a copy', async () => {
+            const row = archive.get(pick.value);
+            if (locked || !row || !allowed(row)) throw Error('The note is no longer available.');
+            const folder = make(2, 'Recovered notes', { parent_id: '' });
+            const note = make(1, row.title, { parent_id: folder.id, markup_language: row.f.markup_language || '1' }, row.body);
+            await lib.save(folder,note);
+            close();
+            await openNote(note);
+        })));
+}
+
+function reviewRemovals() {
+    const review = prefs.removalReview;
+    const names = (prefs.held || []).map(id => lib.get(id))
+        .filter(r => r && lib.visible(r) && !lib.protected(r)).map(nameOf);
+    modal('Review server removals',
+        text('Check that this is the expected server and account. ' + review.count +
+            ' items would be removed or moved to Trash. A recovery copy is saved before applying.'),
+        text('Visible items · ' + names.slice(0,30).join(', ') + (names.length > 30 ? '…' : '')),
+        card(button('Keep paused', close), button('Check server again', () => automatic(false,true)),
+            button('Allow these removals', () => confirmAction('Apply removals?', 'Only the reviewed changes will be approved.',
+                'Apply and sync', async () => {
+                    if (prefs.removalReview !== review || autoRunning || busy) throw Error('Review the current changes first.');
+                    await lib.configure({ removalApproval: review.digest });
+                    await automatic(false,true);
+                }), 'danger')));
+}
+
+async function auditLibrary(files) {
+    if (busy || sweeping || autoRunning || locked || offlineRecovery) return toast('Wait for the current operation to finish.');
+    busy = true;
+    const label = text('Checking server…');
+    modal(files ? 'Download integrity' : 'Library comparison', label, text('Close this panel to stop after the current check.'));
+    try {
+        if (prefs.identity && prefs.identity !== await server.identity()) throw Error('Reconnect your original account.');
+        await verifyTarget();
+        const candidates = [...lib.rows.values()].filter(r => r.base && !r.dirty && !r.removed &&
+            !r.conflict && !r.f.share_id && !+r.f.is_shared && !lib.protected(r) && (!files || r.type === 4));
+        const changed = [];
+        let inspected = 0, mismatches = 0, repaired = 0;
+        for (const [i,row] of candidates.entries()) {
+            if (locked || !label.isConnected) return;
+            label.textContent = 'Checking ' + (i+1) + ' of ' + candidates.length;
+            const id = row.id;
+            if (files && !await native('exists',{ id })) continue;
+            if (lib.get(id) !== row) continue;
+            inspected++;
+            if (files && await native('verified',{ id })) continue;
+            const check = await server('read', { id });
+            if (check.status === 404) { mismatches++; continue; }
+            const change = await prepareChange(id, checked(check).body);
+            if (!sameBase(row,change.baseline,change.digest)) { changed.push(id); mismatches++; continue; }
+            if (files && !locked && label.isConnected && lib.get(id) === row) {
+                checked(await server('binary',{ id, size: +row.f.size, repair: true }));
+                repaired++;
+            }
+        }
+        if (changed.length) await lib.configure({ unreadable: [...new Set([...(prefs.unreadable || []), ...changed])] });
+        if (!locked && label.isConnected) healthPanel(inspected + ' checked · ' +
+            mismatches + ' differ from the server' + (files ? ' · ' + repaired + ' downloads refreshed' : '') +
+            (mismatches ? '. Run sync to reconcile changes. No uncertain copies were removed.' : ''));
+    } finally { busy = false; }
 }

@@ -95,5 +95,31 @@
     };
     more.onclick=show;show();return box;
   }
-  scope.LotsConflict = Object.freeze({compare,changesView});
+  // A missing ancestor or a competing edit is ambiguous. Keep the explicit
+  // side-by-side copy option in those cases. Never rewrite either original.
+  function mergeIndependent(base, current, local) {
+    if (!base?.body || !local || !current || current.markupLanguage!==local.markupLanguage) return null;
+    const choose = (before,a,b) => a===b || b===before ? a : a===before ? b : null;
+    const title = choose(base.title,current.title,local.title);
+    if (title===null) return null;
+    const body = choose(base.body,current.body,local.body);
+    if (body!==null) return {title,body};
+    const rich = local.markupLanguage===2;
+    const split = text => {
+      if (!rich) return text.split('\n');
+      // Only flat paragraphs are independent. Do not splice nested markup.
+      const paragraphs=text.match(/<p>[^<>]*<\/p>/g);
+      return paragraphs?.join('')===text ? paragraphs : null;
+    };
+    const original=split(base.body), a=split(current.body), b=split(local.body);
+    if (!original || original.length!==a?.length || original.length!==b?.length) return null;
+    const merged=[], known=new Set(original);
+    for (let i=0;i<original.length;i++) {
+      const value=choose(original[i],a[i],b[i]);
+      if (value===null || (value!==original[i] && known.has(value))) return null;
+      merged.push(value);
+    }
+    return {title,body:merged.join(rich?'':'\n')};
+  }
+  scope.LotsConflict = Object.freeze({compare,changesView,mergeIndependent});
 })(typeof window !== 'undefined' ? window : module.exports);

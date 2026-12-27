@@ -52,6 +52,34 @@ struct JoplinSyncItem: Codable, Equatable, Sendable {
   }
 }
 
+struct NoteMergeBase: Codable, Sendable, Equatable {
+  let title, body, metadata: Data
+  init?(_ item:JoplinSyncItem) {
+    guard item.type == 1, item.fields["deleted_time"] ?? "0" == "0",
+      (item.fields["share_id"] ?? "").isEmpty, item.fields["is_conflict"] != "1",
+      item.fields["is_read_only"] != "1", item.fields["encryption_applied"] != "1" else { return nil }
+    title = Data(SHA256.hash(data:Data(item.title.utf8)))
+    body = Data(SHA256.hash(data:Data(item.body.utf8)))
+    var comparable = item
+    comparable.title = ""
+    comparable.body = ""
+    comparable.fields.removeValue(forKey:"updated_time")
+    comparable.fields.removeValue(forKey:"user_updated_time")
+    metadata = Data(comparable.syncDigest.utf8)
+  }
+  func merge(local:JoplinSyncItem, server:JoplinSyncItem) -> JoplinSyncItem? {
+    guard let lhs = NoteMergeBase(local), let rhs = NoteMergeBase(server),
+      metadata == lhs.metadata, metadata == rhs.metadata else { return nil }
+    var merged = server
+    if lhs.title != title, rhs.title == title, lhs.body == body, rhs.body != body {
+      merged.title = local.title
+    } else if lhs.body != body, rhs.body == body, lhs.title == title, rhs.title != title {
+      merged.body = local.body
+    } else { return nil }
+    return merged
+  }
+}
+
 enum JoplinDeltaMutation: Sendable {
   case upsert(JoplinSyncItem)
   case remove(String)
@@ -123,6 +151,7 @@ enum JoplinFault: LocalizedError {
     case .uploadRejected(let status, let reason):
       return "Upload rejected (HTTP \(status)). " + reason
     case .http(let status, let code):
+      if code.hasPrefix("retry:") { return "Joplin Server requested a pause (HTTP \(status))." }
       if code == "LoginDenied" { return "Joplin Server refused sign-in. Check your email, password and account access." }
       switch status {
       case 401: return "Your server session expired. Connect again."

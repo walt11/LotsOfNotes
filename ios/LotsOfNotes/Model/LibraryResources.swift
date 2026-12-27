@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import JavaScriptCore
 import UniformTypeIdentifiers
@@ -186,6 +187,35 @@ extension LibraryStore {
     if let size = Int(item.fields["size"] ?? ""), size > 0, info.fileSize != size { return nil }
     return url
   }
+  var digestDirectory:URL { directory.appendingPathComponent("resource-digests",isDirectory:true) }
+  private func fingerprint(_ url:URL) -> URL { digestDirectory.appendingPathComponent(url.lastPathComponent) }
+
+  nonisolated static func blobDigest(_ url:URL) throws -> Data {
+    let file = try FileHandle(forReadingFrom:url)
+    defer { try? file.close() }
+    var hash = SHA256()
+    while let block = try file.read(upToCount:1<<20), !block.isEmpty {
+      try Task.checkCancellation()
+      hash.update(data:block)
+    }
+    return Data(hash.finalize())
+  }
+  private func checkFingerprint(_ digest:Data, url:URL) throws -> Bool {
+    let record = fingerprint(url)
+    if FileManager.default.fileExists(atPath:record.path) { return try Data(contentsOf:record) == digest }
+    // Older cache entries had only a size check. Establish a local baseline
+    // without ever writing file contents or names to diagnostics.
+    try FileManager.default.createDirectory(at:digestDirectory,withIntermediateDirectories:true)
+    try digest.write(to:record, options:.atomic)
+    return true
+  }
+  func verifyCachedBlob(id:String) async throws -> Bool {
+    guard let item = data.items[id], let url = readableBlob(item) else { return false }
+    let task = Task.detached(priority:.utility) { try Self.blobDigest(url) }
+    let digest = try await withTaskCancellationHandler(operation:{ try await task.value },onCancel:{ task.cancel() })
+    guard data.items[id] == item, readableBlob(item) == url else { throw LibraryError.stale }
+    return try checkFingerprint(digest,url:url)
+  }
   func installBlob(_ source: URL, for item: JoplinSyncItem) throws {
     guard let target = blobPath(item) else { throw LibraryError.invalidID }
     let stage = resourceDirectory.appendingPathComponent("staged-" + Self.id())
@@ -199,7 +229,11 @@ extension LibraryStore {
     if let size = Int(item.fields["size"] ?? ""), size > 0 && size != info.fileSize {
       throw LibraryError.noLocalFile
     }
+    try Self.requireSpace(at:resourceDirectory,bytes:Int64(info.fileSize ?? 0))
     try FileManager.default.copyItem(at: source, to: stage)
+    guard try checkFingerprint(Self.blobDigest(stage),url:target) else {
+      throw LibraryError.disk("This attachment does not match the previously saved copy. The original has been kept.")
+    }
     // The source document may have been created years before it was opened here.
     try FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: stage.path)
     let handle = try FileHandle(forWritingTo: stage)
@@ -365,7 +399,7 @@ extension LibraryStore {
           !attachmentViewers.values.contains(where: { data.items[$0]?.body.contains(id) == true }),
           let attrs = try? url.resourceValues(forKeys:[.contentModificationDateKey,.isRegularFileKey,.isSymbolicLinkKey]),
           attrs.isRegularFile == true, attrs.isSymbolicLink == false, (attrs.contentModificationDate ?? now) <= cutoff else { continue }
-        do { try FileManager.default.removeItem(at:url); removed += 1 } catch {}
+        do { try FileManager.default.removeItem(at:url); try? FileManager.default.removeItem(at:fingerprint(url)); removed += 1 } catch {}
         continue
       }
       if let verify {

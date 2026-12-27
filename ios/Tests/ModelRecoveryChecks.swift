@@ -14,6 +14,7 @@ struct ModelRecoveryChecks {
             try LibraryStore(directory: root.appendingPathComponent(name))
         }
 
+        try await robustness(profile("robustness"),image)
         try removeParent(profile("deleted-folder"))
         try parentFirst(profile("parent-first"))
         try revokedShare(profile("revoked"))
@@ -39,6 +40,43 @@ struct ModelRecoveryChecks {
     // Simulate clean initial synchronization without any network access.
     static func acknowledgeAll(_ store: LibraryStore) throws {
         for row in store.pendingSyncItems() { try store.acknowledgeSync(token: row.token) }
+    }
+
+    static func robustness(_ store:LibraryStore,_ image:URL) async throws {
+        do {
+            try LibraryStore.requireSpace(at:store.directory,bytes:1,available:32<<20)
+            preconditionFailure("No free space protection")
+        } catch LibraryError.disk { }
+        let book = try store.createNotebook(title:"Checkpoint")
+        let note = try store.createNote(notebookID:book.id,title:"Before",body:"Text")
+        try acknowledgeAll(store)
+        try store.verifyDatabase()
+        try store.makeRecoverySnapshot()
+        var remote = store.data.items[note.id]!
+        try store.saveNote(id:note.id,title:"Renamed",body:note.body,expectedUpdatedAt:note.updatedAt)
+        remote.body = "Edited on server"
+        remote.fields["updated_time"] = String(note.updatedAt + 500)
+        try store.applySyncPage([.upsert(remote)],cursor:"one",account:"test",remaining:[book.id])
+        let reopened = try LibraryStore(directory:store.directory)
+        precondition(reopened.syncCursor(for:"test") == "one" && reopened.data.settings.rescanRemaining == [book.id])
+        precondition(reopened.note(id:note.id)?.title == "Renamed" && reopened.note(id:note.id)?.body == remote.body)
+        precondition(reopened.syncIssues == 0 && reopened.currentUpload(note.id)?.baseDigest == remote.syncDigest)
+        try reopened.applySyncPage([],cursor:"two",account:"test",remaining:nil)
+        precondition(reopened.data.settings.rescanRemaining == nil)
+        try reopened.transaction(local:false) { $0.history.removeAll() }
+        let recovered = try reopened.recoverPrivateHistory()
+        precondition(recovered == 1 && reopened.revisions(noteID:note.id).contains(where:{ $0.title == "Before" }))
+        precondition(reopened.note(id:note.id)?.title == "Renamed")
+        let asset = try reopened.attachFile(image,to:note.id)
+        let url = reopened.syncResourceURL(id:asset.id)!
+        var bytes = try Data(contentsOf:url)
+        bytes[0] ^= 1
+        try bytes.write(to:url)
+        let valid = try await reopened.verifyCachedBlob(id:asset.id)
+        precondition(!valid,"Same-size corruption was not detected")
+        try reopened.eraseLibrary()
+        precondition(reopened.recoveryDate == nil)
+        print("PASS: space, interrupted full scan, disjoint merge, recovery snapshot and same-size corruption")
     }
 
     static func removeParent(_ store: LibraryStore) throws {

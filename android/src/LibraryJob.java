@@ -74,6 +74,35 @@ public final class LibraryJob extends JobService {
         return new File(c.getCacheDir(), "sync-" + id);
     }
 
+    static String checksum(File file) throws Exception {
+        return Portable.digest(new FileInputStream(file), new OutputStream() {
+            public void write(int b) {}
+            public void write(byte[] data, int offset, int length) {}
+        }, 768L << 20);
+    }
+
+    static boolean verified(Context context, String id) throws Exception {
+        File local = file(context,id);
+        String expected = context.getSharedPreferences("downloads",0).getString(id,null);
+        return expected != null && local.isFile() && expected.equals(checksum(local));
+    }
+
+    static void publish(Context context, String id, File source, long size, boolean repair) throws Exception {
+        File target = file(context,id);
+        if (!source.isFile() || source.length() != size) throw new Server.Problem("Incorrect attachment size.");
+        String digest = checksum(source);
+        SharedPreferences checks = context.getSharedPreferences("downloads",0);
+        String expected = checks.getString(id,null);
+        if (expected != null && !digest.equals(expected))
+            throw new Server.Problem("The server attachment changed. Your local file was preserved.");
+        if (target.exists()) {
+            if (!repair) throw new IOException();
+            if (expected == null && !digest.equals(checksum(target)))
+                throw new Server.Problem("The local and server files differ. Both were preserved.");
+        }
+        if (!checks.edit().putString(id,digest).commit() || !source.renameTo(target)) throw new IOException();
+    }
+
     static void touch(Context c, String id) throws IOException {
         File f = file(c, id);
         if (f.isFile()) f.setLastModified(System.currentTimeMillis());
@@ -99,6 +128,7 @@ public final class LibraryJob extends JobService {
         JSONArray ids = data.getJSONArray("ids");
         for (int i = 0; i < ids.length(); i++) {
             File f = file(c, ids.getString(i));
+            if (!verified(c,ids.getString(i))) continue;
             long modified = f.lastModified();
             if (modified > 0 && modified < cutoff && f.delete()) count++;
         }
@@ -107,6 +137,7 @@ public final class LibraryJob extends JobService {
 
     @Override
     public boolean onStartJob(JobParameters p) {
+        if (getSharedPreferences("launch",0).getBoolean("safe",false)) return false;
         if (running != null) {
             main.post(() -> jobFinished(p, true));
             return true;
@@ -194,7 +225,7 @@ public final class LibraryJob extends JobService {
                                 String op = data.getString("action");
                                 if (
                                     !op.matches(
-                                        "info|read|write|delta|attach|binary|delete|sharing|available"
+                                        "identity|info|read|write|delta|attach|binary|delete|sharing|available"
                                     )
                                 ) throw new IOException();
                                 if (

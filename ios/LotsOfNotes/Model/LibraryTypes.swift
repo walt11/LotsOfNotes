@@ -97,6 +97,7 @@ struct LibrarySyncChange: Codable, Identifiable, Sendable, Equatable {
   // Only fields the notebook editor can change. They let a rebase distinguish
   // disjoint changes from two writers changing the same field.
   var baseFolder: [String:String]? = nil
+  var baseNote: NoteMergeBase? = nil
   // Local to this exact outbox revision. A later edit gets a fresh token.
   var retriesPaused: Bool? = nil
   // A PUT may have committed even if the app never received its reply.
@@ -164,6 +165,11 @@ struct LibraryPendingMerge: Codable, Equatable {
 }
 
 struct LibrarySettings: Codable, Equatable {
+  // These IDs belong to the same commit as the cursor. Nil means an
+  // incremental pass, an empty set still means a full scan is in progress.
+  var rescanRemaining: Set<String>?
+  var healthLog: [NoteActivity]?
+  var lastCompleteSync: Date?
   var pendingMerges: [String:LibraryPendingMerge]?
   var sourceDrafts: [String: LibrarySourceDraft]?
   var clientID = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()

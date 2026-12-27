@@ -180,11 +180,28 @@ final class JoplinServer {
       : "The server returned an unrecognized error. Check the Joplin Server log for this upload."
   }
 
+  // Only a normalized delay is allowed past the response boundary. The
+  // reserved colon cannot be supplied through a server's ordinary code token.
+  static func retryDelay(_ response:HTTPURLResponse, now:Date = Date()) -> Int? {
+    guard let raw = response.value(forHTTPHeaderField:"Retry-After")?.trimmingCharacters(in:.whitespaces) else { return nil }
+    if let seconds = Int(raw) { return min(86400,max(0,seconds)) }
+    let date = DateFormatter()
+    date.locale = Locale(identifier:"en_US_POSIX")
+    date.timeZone = TimeZone(secondsFromGMT:0)
+    date.dateFormat = "EEE',' dd MMM yyyy HH':'mm':'ss z"
+    guard let until = date.date(from:raw) else { return nil }
+    return min(86400,max(0,Int(ceil(until.timeIntervalSince(now)))))
+  }
+
   private func check(_ response: URLResponse, body: Data, writingItem: Bool = false) throws {
     guard let status = (response as? HTTPURLResponse)?.statusCode else {
       throw URLError(.badServerResponse)
     }
     if (200..<300).contains(status) { return }
+    if [408,429,500,502,503,504].contains(status), let http = response as? HTTPURLResponse,
+      let seconds = Self.retryDelay(http) {
+      throw JoplinFault.http(status,"retry:\(seconds)")
+    }
     let info = (try? Self.obj(body)) ?? [:]
     if status == 403 {
       let message = (info["error"] as? String ?? info["message"] as? String ?? "").lowercased()

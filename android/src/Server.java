@@ -152,6 +152,11 @@ final class Server {
             ) throw new Problem("Waiting for Wi-Fi to transfer this attachment.");
         }
         JSONObject session = credentials();
+        String bound = session.getString("base") + "#" + session.getString("user");
+        if (!bound.equals(preferences.getString("account", "")))
+            throw new Problem("Account mismatch. Reconnect the original server.");
+        if (action.equals("identity")) return Base64.encodeToString(
+            java.security.MessageDigest.getInstance("SHA-256").digest(bound.getBytes(StandardCharsets.UTF_8)), 2);
         if (action.equals("sharing")) return sharing(session, data);
         String id = data.optString("id"), path;
         if (!id.isEmpty() && !id.matches("[0-9a-fA-F]{32}")) throw new IOException();
@@ -290,6 +295,8 @@ final class Server {
         return result.put("user", session.getString("user"));
     }
 
+    private static final java.util.Timer deadlines = new java.util.Timer("Sync deadlines",true);
+
     private JSONObject http(JSONObject session, String path, String method, JSONObject data)
         throws Exception {
         HttpsURLConnection c = (HttpsURLConnection) new URL(
@@ -302,6 +309,10 @@ final class Server {
         c.setRequestMethod(method);
         c.setRequestProperty("X-API-MIN-VERSION", "2.6.0");
         if (session.has("token")) c.setRequestProperty("X-API-AUTH", session.getString("token"));
+        java.util.TimerTask deadline = new java.util.TimerTask() {
+            public void run() { c.disconnect(); }
+        };
+        deadlines.schedule(deadline, data.optString("action").matches("binary|attach") ? 600000L : 120000L);
         try {
             if (method.equals("DELETE")) {
                 if (!data.optString("etag").isEmpty()) c.setRequestProperty(
@@ -393,6 +404,9 @@ final class Server {
                 return result;
             }
             if (data.optString("action").equals("binary")) {
+                long expected = Math.max(c.getContentLengthLong(), data.optLong("size",0));
+                if (app.getFilesDir().getUsableSpace() - (32L << 20) <= expected)
+                    throw new Problem("Free storage before downloading more files.");
                 File tmp = File.createTempFile("resource", "part", app.getFilesDir());
                 try {
                     try (InputStream in = c.getInputStream(); OutputStream out = new FileOutputStream(tmp)) {
@@ -403,10 +417,8 @@ final class Server {
                         if (
                             !tmp.renameTo(LibraryJob.temp(app, data.getString("handle")))
                         ) throw new IOException();
-                    } else if (
-                        tmp.length() != data.getLong("size") ||
-                        !tmp.renameTo(LibraryJob.file(app, data.getString("id")))
-                    ) throw new IOException();
+                    } else LibraryJob.publish(app, data.getString("id"), tmp,
+                        data.getLong("size"), data.optBoolean("repair"));
                 } finally {
                     tmp.delete();
                 }
@@ -419,6 +431,8 @@ final class Server {
             }
             return result;
         } finally {
+            deadline.cancel();
+            deadlines.purge();
             c.disconnect();
         }
     }

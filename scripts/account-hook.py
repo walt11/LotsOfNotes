@@ -20,4 +20,38 @@ def patch_renderer(bundle: bytes) -> bytes:
         fingerprint: U7().ppkPublicKeyFingerprint,
         settings: oSe.default, folder: r7u.default, store: n7u.default().store()
     }, """
+    policy = b'Qe(Qe("path").join(process.resourcesPath,"app.asar","lots","sync-policy.js")).health'
+    # Bind to the pinned upstream implementation. Abort packaging on anchor drift.
+    def edit(before, after):
+        nonlocal bundle
+        if bundle.count(before) != 1:
+            raise ValueError("Synchronizer hook mismatch: " + before.decode())
+        bundle = bundle.replace(before, after)
+    edit(b'let m=null,g=null,y=!1,b=new Map;try{try{await wEe.default.updateAllShareIds',
+         b'try{await wEe.default.updateAllShareIds')
+    edit(b'try{this.resourceService()&&(Fs.info("Indexing resources...")',
+         b'let m=null,g=null,y=!1,b=new Map,lotsRun=null;try{if(u===9)'+policy+b'.preflight($v.default,this);try{this.resourceService()&&(Fs.info("Indexing resources...")')
+    edit(b'let P=await(0,JS.fetchSyncInfo)(this.api());Fs.info',
+         b'let P=await(0,JS.fetchSyncInfo)(this.api());if(u===9){lotsRun=await '+policy+b'.begin($v.default,!!P.version,this);await lotsRun.trash()}Fs.info')
+    edit(b'(P,...M)=>this.apiCall(P,...M),this.api(),P=>this.dispatch(P));let D=new Set',
+         b'(P,...M)=>this.apiCall(P,...M),this.api(),P=>this.dispatch(P),lotsRun);let D=new Set')
+    edit(b'xN.default=async(e,t,n,r,i,a)=>{let s=i.supportsMultiDelete,l=await Q7.default.deletedItems(e);',
+         b'xN.default=async(e,t,n,r,i,a,lotsRun)=>{let s=i.supportsMultiDelete,l=await Q7.default.deletedItems(e);lotsRun?.outgoing(l.filter(row=>[1,2].includes(row.item_type)).map(row=>row.item_id+"@"+row.deleted_time));')
+    edit(b'for(let X=0;X<$.length;X++){if(this.cancelling()||this.testingHooks_.indexOf("cancelDeltaLoop2")',
+         b'if(lotsRun&&!this.cancelling())await lotsRun.page($,U,gd.default,this.downloadQueue_);for(let X=0;X<$.length;X++){if(this.cancelling()||this.testingHooks_.indexOf("cancelDeltaLoop2")')
+    # Never advance the cursor past deferred folder deletes. On cancellation or
+    # a failed page, return the most recent safe context to the registry.
+    edit(b'if(!V){if(t.saveContextHandler){let X=Object.assign({},B.context);',
+         b'if(!V&&!this.cancelling()){if(!L.size&&t.saveContextHandler){let X=Object.assign({},B.context);')
+    edit(b't.saveContextHandler({delta:X})}if(!B.hasMore)',
+         b't.saveContextHandler({delta:X}),p.delta=X}if(!B.hasMore)')
+    edit(b'if(p.delta=M||s.delta,!this.cancelling())for(let F of L)',
+         b'if(!this.cancelling())for(let F of L)')
+    edit(b'await wEe.default.delete(F,$)}this.cancelling()||await gd.default.deleteOrphanSyncItems()',
+         b'await wEe.default.delete(F,$)}if(!this.cancelling()){p.delta=M||p.delta;await gd.default.deleteOrphanSyncItems()}')
+    edit(b'(!vEe.default.fetchRequestCanBeRetried(x)||T)&&(this.progressReport_.errors.push(x),this.logLastRequests())',
+         b'u===9&&vEe.default.fetchRequestCanBeRetried(x)?this.progressReport_.errors.push("Network unavailable"):(!vEe.default.fetchRequestCanBeRetried(x)||T)&&(this.progressReport_.errors.push(x),this.logLastRequests())')
+    edit(b'for(let[x,T]of b)this.pendingPlaintextUploadConfirmations_',
+         policy+b'.finish(this);for(let[x,T]of b)this.pendingPlaintextUploadConfirmations_')
+    code = code.replace(b'get share()', b'health:'+policy+b',get share()')
     return bundle.replace(anchor, code + anchor)

@@ -1,3 +1,4 @@
+import CommonCrypto
 import CryptoKit
 import Foundation
 import JavaScriptCore
@@ -113,26 +114,26 @@ struct PortableNotes: Codable, Equatable {
     let temp: URL
     func remove() { try? FileManager.default.removeItem(at: temp) }
   }
-  func prepare(from root: URL, verifyOnly: Bool = false, selection: String = "") throws -> Prepared {
-    guard !selection.isEmpty, !verifyOnly else { return try stage(root, verifyOnly:verifyOnly) }
+  func prepare(from root: URL, verifyOnly: Bool = false, selection: String = "", cipher: PortableCipher? = nil) throws -> Prepared {
+    guard !selection.isEmpty, !verifyOnly else { return try stage(root, cipher:cipher, verifyOnly:verifyOnly) }
     let fmt = try PackageFormat()
     guard try fmt.run("validate", [object()], as: Bool.self) else { throw Self.bad }
     var part = try fmt.run("subset", [object(),selection], as: Self.self)
     if files.contains(where: { $0.id == selection }) {
-      return try part.stage(root, verifyOnly:false, fileID:selection)
+      return try part.stage(root, cipher:cipher, verifyOnly:false, fileID:selection)
     }
     var used = Set<String>()
     for page in part.notes {
       try Task.checkCancellation()
-      let data = try Data(contentsOf: Self.file(root, "Source/" + page.id + ".txt"))
+      let data = try Self.readFile(root, "Source/" + page.id + ".txt", cipher)
       guard Self.digest(data) == page.sourceHash, let source = String(data:data, encoding:.utf8)
         else { throw Self.changed }
       used.formUnion(try fmt.run("references", [source,page.language], as:[String].self))
     }
     part.files.removeAll { !used.contains($0.id) }
-    return try part.stage(root, verifyOnly:false)
+    return try part.stage(root, cipher:cipher, verifyOnly:false)
   }
-  private func stage(_ root: URL, verifyOnly: Bool, fileID:String? = nil) throws -> Prepared {
+  private func stage(_ root: URL, cipher:PortableCipher?, verifyOnly: Bool, fileID:String? = nil) throws -> Prepared {
     let fmt = try PackageFormat()
     guard try fmt.run("validate", [object()], as: Bool.self) else { throw Self.bad }
     let manager = FileManager.default
@@ -140,6 +141,9 @@ struct PortableNotes: Codable, Equatable {
       "Import-" + UUID().uuidString, isDirectory: true)
     try manager.createDirectory(
       at: temp, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+    #if os(iOS)
+    try manager.setAttributes([.protectionKey:FileProtectionType.complete],ofItemAtPath:temp.path)
+    #endif
     var keep = false
     defer { if !keep { try? manager.removeItem(at: temp) } }
     var map = [String: String]()
@@ -148,6 +152,14 @@ struct PortableNotes: Codable, Equatable {
     for f in files {
       try Task.checkCancellation()
       let url = try Self.file(root, f.path, limit: Int(UInt32.max) - 1)
+      let size = try url.resourceValues(forKeys:[.fileSizeKey]).fileSize ?? 0
+      if !verifyOnly { try LibraryStore.requireSpace(at:temp,bytes:Int64(size)) }
+      if let cipher {
+        let bytes = try Self.readFile(root, f.path, cipher)
+        guard Self.digest(bytes) == f.hash else { throw Self.changed }
+        if !verifyOnly { try bytes.write(to:temp.appendingPathComponent(f.id),options:.withoutOverwriting) }
+        continue
+      }
       if verifyOnly {
         guard try Self.fileDigest(url) == f.hash else { throw Self.changed }
         continue
@@ -165,14 +177,14 @@ struct PortableNotes: Codable, Equatable {
         bodies[page.id] = "[Open attachment](:/\(fresh))"
         continue
       }
-      let bytes = try Data(contentsOf: Self.file(root, "Source/" + page.id + ".txt"))
+      let bytes = try Self.readFile(root, "Source/" + page.id + ".txt", cipher)
       total += bytes.count
       guard total <= 256 << 20 else {
         throw LibraryError.disk(
           "Import smaller collections. This package has over 256 MiB of note text.")
       }
       guard Self.digest(bytes) == page.sourceHash,
-        try Self.fileDigest(Self.file(root, page.path)) == page.hash,
+        try Self.digest(Self.readFile(root, page.path, cipher)) == page.hash,
         let source = String(data: bytes, encoding: .utf8)
       else { throw Self.changed }
       let restored = try fmt.run("restore", [source, page.language, map], as: String.self)
@@ -263,11 +275,14 @@ struct PortableNotes: Codable, Equatable {
       let id = package.files[index].id
       guard let n = files[id], let path = paths[id] else { throw bad }
       try verify(n)
-      if store.localResourceURL(id: id, noteID: n.id) == nil { try await fetch(id) }
+      if try await !store.verifyCachedBlob(id:id) { try await fetch(id) }
       try verify(n)
       guard let source = store.localResourceURL(id: id, noteID: n.id) else {
         throw LibraryError.noLocalFile
       }
+      let size = Int64(try source.resourceValues(forKeys:[.fileSizeKey]).fileSize ?? 0)
+      guard size <= Int64.max / 3 else { throw bad }
+      try LibraryStore.requireSpace(at:folder, bytes:size * 3)
       let dest = folder.appendingPathComponent(path)
       package.files[index].path = path
       let initial = store.data.items[id]
@@ -341,11 +356,12 @@ extension LibraryStore {
   // changes are committed with the notes. A failure rolls the batch back.
   @discardableResult func importPortable(_ batch: PortableNotes.Prepared) throws -> String {
     guard !applicationLocked else { throw LibraryError.unavailable }
+    try Self.requireSpace(at:directory)
     let pkg = batch.manifest
     let map = batch.map
     let allowed = Set(map.values)
     let root = Self.newRow(2, title: "Imported notes " + String(Self.id().prefix(6)))
-    try transaction { state in
+    try transaction(recoverySnapshot:true) { state in
       guard map.values.allSatisfy({ state.items[$0] == nil }) else { throw LibraryError.invalidID }
       enqueue(root, in: &state)
       for b in pkg.books {
@@ -419,5 +435,100 @@ extension LibraryStore {
       }
     }
     return root.title
+  }
+}
+
+
+// One KDF per package. Each file authenticates its exact portable path and has
+// its own nonce. Keep passwords and derived keys out of settings and the ZIP.
+struct PortableCipher {
+  static let magic = Data("LONENC01".utf8)
+  static let maxSize = 64 << 20
+  private let salt: Data
+  private let key: SymmetricKey
+  static var invalid: LibraryError {
+    .disk("Unable to open this encrypted backup. Check the password and file integrity.")
+  }
+
+  init(password: String, header: Data? = nil) throws {
+    guard !password.isEmpty else { throw Self.invalid }
+    let bytes: Data
+    if let header {
+      guard header.count >= 52, header.starts(with: Self.magic) else { throw Self.invalid }
+      bytes = header.subdata(in: 8..<24)
+    } else {
+      bytes = SymmetricKey(size: .bits128).withUnsafeBytes { Data($0) }
+    }
+    var raw = [UInt8](repeating: 0, count: 32)
+    defer { _ = raw.withUnsafeMutableBytes { $0.initializeMemory(as: UInt8.self, repeating: 0) } }
+    let status = password.withCString { ptr in
+      bytes.withUnsafeBytes { buf in
+        CCKeyDerivationPBKDF(CCPBKDFAlgorithm(kCCPBKDF2), ptr, password.utf8.count,
+          buf.bindMemory(to: UInt8.self).baseAddress, 16, CCPseudoRandomAlgorithm(kCCPRFHmacAlgSHA256),
+          600_000, &raw, 32)
+      }
+    }
+    guard status == kCCSuccess else { throw Self.invalid }
+    key = SymmetricKey(data: raw)
+    salt = bytes
+  }
+  func open(_ data: Data, path: String) throws -> Data {
+    guard data.count >= 52, data.starts(with: Self.magic + salt) else { throw Self.invalid }
+    do {
+      let box = try AES.GCM.SealedBox(combined: data.dropFirst(24))
+      return try AES.GCM.open(box, using: key, authenticating: Data(path.utf8))
+    } catch { throw Self.invalid }
+  }
+  func seal(_ data: Data, path: String) throws -> Data {
+    guard let sealed = try AES.GCM.seal(data, using: key, authenticating: Data(path.utf8)).combined
+      else { throw Self.invalid }
+    return Self.magic + salt + sealed
+  }
+}
+
+extension PortableNotes {
+  static func readPackage(at root: URL, password: String) throws -> (PortableNotes, PortableCipher?) {
+    let path = "LotsOfNotes.json"
+    let bytes = try Data(contentsOf: file(root, path, limit: (16 << 20) + 52))
+    if !bytes.starts(with: PortableCipher.magic) {
+      guard password.isEmpty else { throw PortableCipher.invalid }
+      return (try manifest(at:root), nil)
+    }
+    let cipher = try PortableCipher(password: password, header: bytes)
+    let manifest = try JSONDecoder().decode(Self.self, from: cipher.open(bytes, path:path))
+    guard try PackageFormat().run("validate", [manifest.object()], as: Bool.self) else { throw bad }
+    return (manifest, cipher)
+  }
+  private static func readFile(_ root:URL, _ path:String, _ cipher:PortableCipher?) throws -> Data {
+    let data = try Data(contentsOf: file(root, path, limit: PortableCipher.maxSize + (cipher == nil ? 0 : 52)))
+    return try cipher?.open(data, path:path) ?? data
+  }
+  func encrypt(in root:URL, password:String) throws {
+    let cipher = try PortableCipher(password:password)
+    let paths = files.map(\.path) + notes.map(\.path) + notes.map { "Source/" + $0.id + ".txt" } + ["LotsOfNotes.json"]
+    for path in paths {
+      try Task.checkCancellation()
+      let url = try Self.file(root, path, limit: Int(UInt32.max))
+      guard (try url.resourceValues(forKeys:[.fileSizeKey]).fileSize ?? Int.max) <= PortableCipher.maxSize
+        else { throw LibraryError.disk("Encrypted backups on this device support files up to 64 MiB each.") }
+      let sealed = try cipher.seal(Data(contentsOf:url), path:path)
+      try sealed.write(to:url, options:.atomic)
+    }
+  }
+  // Test the actual database import path, including resource installation, in
+  // an unconnected library that is never published to widgets or sync.
+  @MainActor static func testRestore(_ batch:Prepared) throws {
+    let scratch = batch.temp.appendingPathComponent("restore-"+UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at:scratch) }
+    try LibraryStore(directory:scratch).importPortable(batch)
+    let reopened = try LibraryStore(directory:scratch)
+    for note in batch.manifest.notes {
+      guard let id = batch.map[note.id], let row = reopened.data.items[id],
+        row.type == 1, row.body == batch.bodies[note.id], row.title == note.title else { throw changed }
+    }
+    for file in batch.manifest.files {
+      guard let id = batch.map[file.id], let url = reopened.syncResourceURL(id:id),
+        try fileDigest(url) == file.hash else { throw changed }
+    }
   }
 }

@@ -192,6 +192,7 @@ extension LibraryStore: JoplinSyncStore {
       } else {
         other.baseUpdatedAt = version
         other.baseDigest = change.deleted ? nil : change.item.syncDigest
+        other.baseNote = change.deleted ? nil : NoteMergeBase(change.item)
         other.baseFolder = change.deleted ? nil : change.item.editableFolderFields
         state.pending[token] = other
       }
@@ -246,6 +247,24 @@ extension LibraryStore: JoplinSyncStore {
       if item.libraryUpdated < change.baseUpdatedAt ||
           (item.libraryUpdated == change.baseUpdatedAt && !concurrent
             && item.syncDigest == change.baseDigest) { return }
+      if item.type == 1, changes.count == 1, !change.deleted,
+        change.attemptedUpload != true, change.retriesPaused != true,
+        change.baseDigest != nil, change.baseUpdatedAt > 0, state.items[item.id] == change.item,
+        state.settings.sourceDrafts?[item.id] == nil, !isProtected(noteID:item.id),
+        !change.item.hiddenByEncryption, !item.hiddenByEncryption,
+        max(item.libraryUpdated,change.item.libraryUpdated) < Int64.max,
+        var merged = change.baseNote?.merge(local:change.item, server:item) {
+        Self.revision(change.item,in:&state,preserve:true)
+        state.pending.removeValue(forKey:change.token)
+        state.items[item.id] = item
+        state.baseline[item.id] = item.libraryUpdated
+        let time = max(Self.now(),item.libraryUpdated + 1,change.item.libraryUpdated + 1)
+        merged.fields["updated_time"] = String(time)
+        merged.fields["user_updated_time"] = String(time)
+        enqueue(merged,in:&state,touch:false)
+        state.record(item.id,"Combined independent title and text edits")
+        return
+      }
       if item.type == 2, !change.deleted,
          preserveFolderConflict(change, incoming:item, in:&state) {
         // The server version remains authoritative. A private local conflict
@@ -439,9 +458,12 @@ extension LibraryStore: JoplinSyncStore {
     try transaction(local: false) { try remove(id: id, type: type, from: &$0) }
   }
   func applySyncPage(_ updates: [JoplinDeltaMutation], cursor: String?, account: String) throws {
+    try applySyncPage(updates,cursor:cursor,account:account,remaining:nil)
+  }
+  func applySyncPage(_ updates:[JoplinDeltaMutation], cursor:String?, account:String, remaining:Set<String>?) throws {
     // Idle deltas only need the cursor and SQLite writer-version check.
     // Keep full reconciliation when a merge awaits server confirmation.
-    if updates.isEmpty && data.settings.pendingMerges?.isEmpty != false {
+    if updates.isEmpty && data.settings.pendingMerges?.isEmpty != false && data.settings.rescanRemaining == remaining {
       try setSyncCursor(cursor, for: account)
       return
     }
@@ -453,13 +475,19 @@ extension LibraryStore: JoplinSyncStore {
         }
       }
       state.settings.cursors[account] = cursor
+      state.settings.rescanRemaining = remaining
     }
   }
   func hasAcknowledgedItem(_ id: String) -> Bool { (data.baseline[id] ?? 0) != 0 }
   func acknowledgedSyncItemIDs() -> Set<String> { Set(data.baseline.filter { $0.value != 0 }.keys) }
   func syncCursor(for account: String) -> String? { data.settings.cursors[account] }
   func setSyncCursor(_ cursor: String?, for account: String) throws {
-    try transaction(local: false, project: false, scope: .settings) { $0.settings.cursors[account] = cursor }
+    try transaction(local: false, project: false, scope: .settings) {
+      if account == $0.settings.cursors["mobile-account"], cursor == nil {
+        $0.settings.rescanRemaining = nil
+      }
+      $0.settings.cursors[account] = cursor
+    }
   }
   private func sharingPlan(id: String, shareID: String) throws -> (
     previous: String, records: [JoplinSyncItem], linked: Set<String>

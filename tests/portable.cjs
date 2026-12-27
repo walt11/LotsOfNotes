@@ -86,6 +86,15 @@ module.exports=async (core,api,withReadOnlyShare)=>{
     await assert.rejects(window.LotsExport.backup('library',{...backup,device:-1}),/destination changed/);
     console.log('PASS: Scheduled library snapshot, protected descendants, excluded notes, changed device and separate recovery.');
     bridge.showOpenDialog=async()=>[dir];
+    const encrypted=await window.LotsExport.backup(root,{...backup,sealed:'mock-sealed'});
+    const encryptedDir=path.join(dir,encrypted);
+    assert.equal((await fs.readFile(path.join(encryptedDir,'LotsOfNotes.json'))).subarray(0,8).toString(),'LONENC01');
+    bridge.showOpenDialog=async()=>[encryptedDir];
+    await assert.rejects(window.LotsExport.choosePortable(async()=>'wrong'),/Wrong password/);
+    const unlocked=await window.LotsExport.choosePortable(async()=>'synthetic password');
+    assert.equal(await unlocked.verify(),true);
+    unlocked.dispose();
+    bridge.showOpenDialog=async()=>[dir];
     const snapshot = await window.LotsExport.backup(root,backup);
     assert.match(snapshot,/^Snapshot /);
     assert.equal(JSON.parse(await fs.readFile(path.join(dir,snapshot,'LotsOfNotes.json'),'utf8')).notes.length,2);

@@ -46,7 +46,17 @@ function readStockModels() {
         MarkdownIt:tMt(), MarkdownTasks:Tcr().default.plugin, MarkdownMark:qpr(), HtmlParser:sWe().Parser,
         Katex:Ccr(), MarkdownMath:zcr().default.plugin
     });})();`;
-    const text = bundle.toString();
+    // Exercise the pinned renderer hooks here as well as in the packaged Mac app.
+    const patched = require('node:child_process').execFileSync('python3',['-c',`
+import importlib, sys
+bundle = sys.stdin.buffer.read()
+for name in ("joplin-hook", "account-hook"):
+    bundle = importlib.import_module(name).patch_renderer(bundle)
+sys.stdout.buffer.write(bundle)
+`],{input:bundle,cwd:path.join(__dirname,'../scripts'),maxBuffer:bundle.length+1024*1024});
+    const text = patched.toString().replaceAll(
+        'Qe(Qe("path").join(process.resourcesPath,"app.asar","lots","sync-policy.js"))',
+        'Qe('+JSON.stringify(require.resolve('../scripts/runtime/sync-policy.js'))+')');
     assert.ok(text.includes(originalEntry));
     const file = path.join(loaderDir, 'joplin.cjs');
     // The standalone renderer resolves node-fetch from the ASAR. The test host
@@ -122,6 +132,13 @@ async function localClient(core) {
         }, source: core.ItemChange.SOURCE_UNSPECIFIED,
         isSoleCacheWorkspace:() => !state.hasOtherWorkspace,
         readUpNoteIndex:()=>core.testBridge.readUpNoteIndex(),
+        backupCodec:require('../scripts/runtime/backup-codec.js'),
+        reliability:require('../scripts/runtime/reliability.js'),
+        async backupSecret(action,value){
+            if(action!=='derive'||value!=='mock-sealed')return;
+            const salt=require('node:crypto').randomBytes(16);
+            return {key:require('node:crypto').pbkdf2Sync('synthetic password',salt,600000,32,'sha256'),salt};
+        },
         createAttachmentCache:require('../scripts/runtime/attachment-cache.js'),
         fs: fs.promises, path, crypto: require('node:crypto'),
         runAttachmentPreview:require('./attachment-preview.cjs').render,
@@ -137,6 +154,7 @@ async function localClient(core) {
     require('../app/formula.js');
     require('../app/import-upnote.js');
     require('../app/templates.js');
+    window.LotsMarkdown={fromHTML:body=>body}; // Headless fixtures have no browser DOM.
     require('../app/export.js');
     require('../app/adapter.js');
     let opened = false;
@@ -637,9 +655,54 @@ async function verifyMarkdownUndo(api, core) {
     }
 }
 
+// Exercise the actual server-only branch with an isolated filesystem driver.
+// No Joplin Server credentials or external connections are needed.
+async function verifySyncGuards(core) {
+    const dir = fs.mkdtempSync(path.join(loaderDir,'guard-profile-'));
+    const remotePath = fs.mkdtempSync(path.join(loaderDir,'guard-remote-'));
+    settings = {...initialSettings,clientId:'e'.repeat(32),profileDir:dir,resourceDir:path.join(dir,'resources'),
+        'sync.target':9,'sync.2.path':remotePath,'sync.9.path':'https://synthetic.invalid','sync.9.username':'disposable@example.test'};
+    const db = await database(core);
+    try {
+        const target = await synchronizer(core,db);
+        target.api().setSyncTargetId(9);
+        core.Registry.addClass({id:()=>6,targetName:()=>'webdav'});
+        core.Registry.addClass({id:()=>9,targetName:()=>'joplinServer'});
+        const folder=await core.Folder.save({title:'Disposable folder'});
+        const ids=[];
+        for(let i=0;i<5;i++) ids.push((await core.Note.save({parent_id:folder.id,title:'test'+i,body:'hello'})).id);
+        const guard=require('../scripts/runtime/sync-policy.js').health;
+        await target.start({throwOnError:true});
+        await target.start({throwOnError:true});
+        assert.ok(fs.existsSync(path.join(remotePath,ids[0]+'.md')));
+        await core.Note.batchDelete(ids.slice(0,3),{toTrash:true});
+        await assert.rejects(target.start({throwOnError:true}),/Bulk deletion/);
+        assert.equal(guard.pending().count,3);
+        assert.ok(guard.approve(guard.pending().token));
+        await target.start({throwOnError:true});
+        await target.start({throwOnError:true});
+        let n=0, checkpoint=null;
+        target.api().delta=async()=>{
+            if (++n===2) throw Error('synthetic timeout');
+            return {items:[],context:{cursor:'safe'},hasMore:true};
+        };
+        const result=await target.start({syncSteps:['delta'],saveContextHandler:c=>{checkpoint=c;}});
+        assert.equal(checkpoint.delta.cursor,'safe');
+        assert.equal(result.delta.cursor,'safe');
+        settings['sync.9.username']='changed@example.test';
+        await assert.rejects(target.start({throwOnError:true}),/identity/);
+        await core.ItemChange.waitForAllSaved();
+        console.log('PASS: Joplin bulk deletion guard, interrupted page checkpoint and switched account.');
+    } finally { await db.close(); }
+}
+
 async function main() {
     const core = readStockModels();
     const db = await localClient(core);
+    if (process.argv.includes('--guard-only')) {
+        await db.close();
+        return verifySyncGuards(core);
+    }
     const {id:note, edited} = await verifyEditor(window.notesAPI, core);
     await verifyMarkdown(window.notesAPI,core);
     await require('./portable.cjs')(core,window.notesAPI,async (shareId,run)=>{
@@ -664,6 +727,7 @@ async function main() {
     await verifyProtectedRecords(core, window.notesAPI, note);
     await core.ItemChange.waitForAllSaved();
     await db.close();
+    await verifySyncGuards(core);
     console.log('PASS: visual HTML content, direct same-note rich editing, permissions, and an actual Joplin filesystem sync between two SQLite profiles.');
 }
 main().catch(error => {

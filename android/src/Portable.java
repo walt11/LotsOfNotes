@@ -55,9 +55,10 @@ final class Portable {
         return result.toString();
     }
 
-    static void write(ZipOutputStream zip, String path, String text) throws Exception {
+    static void write(ZipOutputStream zip, String path, String text, BackupCipher cipher) throws Exception {
         zip.putNextEntry(new ZipEntry(path));
-        zip.write(text.getBytes(StandardCharsets.UTF_8));
+        byte[] bytes = text.getBytes(StandardCharsets.UTF_8);
+        zip.write(cipher == null ? bytes : cipher.seal(path, bytes));
         zip.closeEntry();
     }
 
@@ -65,6 +66,8 @@ final class Portable {
         JSONObject pkg = data.getJSONObject("pkg");
         JSONArray notes = pkg.getJSONArray("notes"), files = pkg.getJSONArray("files");
         boolean portable = !data.optBoolean("markdownOnly");
+        String password = data.optString("password", "");
+        BackupCipher cipher = password.isEmpty() ? null : new BackupCipher(password, BackupCipher.fresh(16));
         long remaining = TOTAL_LIMIT, chars = 0;
         if (portable && 1L + 2L * notes.length() + files.length() > 65535) throw tooLarge();
         String key = MainActivity.randomId();
@@ -78,8 +81,11 @@ final class Portable {
                 File input = app.file(f.getString("id"));
                 long limit = Math.min(FILE_LIMIT, remaining);
                 if (input.length() > limit) throw tooLarge();
-                Counter written = new Counter(zip);
-                f.put("hash", digest(new FileInputStream(input), written, limit));
+                if (cipher != null && input.length() > TEXT_LIMIT) throw encryptedLimit();
+                ByteArrayOutputStream bytes = cipher == null ? null : new ByteArrayOutputStream();
+                Counter written = new Counter(bytes == null ? zip : bytes);
+                f.put("hash", digest(new FileInputStream(input), written, bytes == null ? limit : Math.min(limit, TEXT_LIMIT)));
+                if (cipher != null) zip.write(cipher.seal(f.getString("path"), bytes.toByteArray()));
                 remaining -= written.count;
                 zip.closeEntry();
             }
@@ -92,21 +98,28 @@ final class Portable {
                     checkText(source);
                     checkText(n.getString("markdown"));
                 }
-                write(zip, n.getString("path"), (String) n.remove("markdown"));
+                write(zip, n.getString("path"), (String) n.remove("markdown"), cipher);
                 if (!data.optBoolean("markdownOnly")) write(
                     zip,
                     "Source/" + n.getString("id") + ".txt",
-                    (String) n.remove("source")
+                    (String) n.remove("source"), cipher
                 );
             }
             if (portable) {
                 String manifest = pkg.toString();
                 checkText(manifest);
-                write(zip, "LotsOfNotes.json", manifest);
+                write(zip, "LotsOfNotes.json", manifest, cipher);
                 zip.finish();
                 zip.flush();
                 if (target.length() > ZIP_LIMIT) throw tooLarge();
             }
+        } catch (Exception e) {
+            target.delete();
+            throw e;
+        }
+        // Reopen the completed ZIP through the restore path before the picker can publish it.
+        if (portable) try {
+            unpack(new JSONObject().put("id", key).put("verify", true).put("password", password), true);
         } catch (Exception e) {
             target.delete();
             throw e;
@@ -124,14 +137,17 @@ final class Portable {
         final Map<String, Map<String, String>> cache = new HashMap<>();
         int entries;
 
-        Archive(MainActivity app, String key) throws Exception {
+        private BackupCipher cipher;
+        private final String password;
+        Archive(MainActivity app, String key, String password, boolean staged) throws Exception {
+            this.password = password;
             this.app = app;
             tree = app.importTrees.get(key);
             if (tree != null) {
                 zip = null;
                 return;
             }
-            zip = new ZipFile(app.file(key));
+            zip = new ZipFile(staged ? app.temporary(key) : app.file(key));
             try {
                 if (zip.size() > 65535) throw new IOException();
                 Set<String> names = new HashSet<>();
@@ -178,6 +194,38 @@ final class Portable {
         }
 
         InputStream open(String name) throws Exception {
+            BufferedInputStream input = new BufferedInputStream(raw(name));
+            try {
+                if (name.equals("LotsOfNotes.json")) {
+                    input.mark(24);
+                    byte[] header = new byte[24];
+                    new DataInputStream(input).readFully(header);
+                    input.reset();
+                    if (Arrays.equals(Arrays.copyOf(header, 8), BackupCipher.MAGIC)) {
+                        if (password.isEmpty()) throw new Server.Problem("Backup password required.");
+                        cipher = new BackupCipher(password, Arrays.copyOfRange(header, 8, 24));
+                    } else if (!password.isEmpty()) throw new Server.Problem("Expected an encrypted backup.");
+                }
+                if (cipher == null) return input;
+                // Android providers can buffer the entire GCM message. Bound memory and
+                // never hand unauthenticated bytes to the parser or filesystem.
+                ByteArrayOutputStream data = new ByteArrayOutputStream();
+                try (InputStream src = input) {
+                    MainActivity.copy(src, data, TEXT_LIMIT + 52);
+                } catch (IOException e) {
+                    throw encryptedLimit();
+                }
+                return new ByteArrayInputStream(cipher.open(name, data.toByteArray()));
+            } catch (GeneralSecurityException e) {
+                input.close();
+                throw new Server.Problem("Wrong backup password or damaged backup.");
+            } catch (Exception e) {
+                input.close();
+                throw e;
+            }
+        }
+
+        private InputStream raw(String name) throws Exception {
             if (zip != null) {
                 ZipEntry entry = zip.getEntry(name);
                 if (entry == null || entry.isDirectory()) throw new IOException();
@@ -220,9 +268,17 @@ final class Portable {
         return result;
     }
 
+    private static Server.Problem encryptedLimit() {
+        return new Server.Problem("Android supports encrypted backups with files up to 16 MiB each.");
+    }
+
     JSONObject unpack(JSONObject data) throws Exception {
+        return unpack(data, false);
+    }
+
+    private JSONObject unpack(JSONObject data, boolean selfCheck) throws Exception {
         List<File> staged = new ArrayList<>();
-        try (Archive zip = new Archive(app, data.getString("id"))) {
+        try (Archive zip = new Archive(app, data.getString("id"), data.optString("password", ""), selfCheck)) {
             String manifest = read(zip, "LotsOfNotes.json", 16L << 20, data.optString("manifestHash", null));
             JSONObject pkg = new JSONObject(manifest);
             boolean verify = data.optBoolean("verify");

@@ -92,7 +92,27 @@ public final class MainActivity extends Activity {
                 return WindowInsets.CONSUMED;
             });
         }
-        view.loadUrl(ORIGIN + "index.html");
+        android.content.SharedPreferences launch = getSharedPreferences("launch",0);
+        int attempts = launch.getInt("attempts",0);
+        int build;
+        try { build = getPackageManager().getPackageInfo(getPackageName(),0).versionCode; }
+        catch (Exception ignored) { build = 0; }
+        if (build < launch.getInt("highest",0) || (attempts > 0 && build != launch.getInt("lastGood",build)))
+            attempts = 2;
+        launch.edit().putInt("current", build).putInt("highest",Math.max(build,launch.getInt("highest",0))).apply();
+        launch.edit().putInt("attempts",attempts+1).commit();
+        if (attempts >= 2 || launch.getBoolean("safe",false)) {
+            new android.app.AlertDialog.Builder(this).setTitle("Startup recovery")
+                .setMessage("Open offline to inspect recovery copies and export private notes. You can try a normal launch when ready.")
+                .setPositiveButton("Open offline", (d,i) -> startLibrary(true))
+                .setNegativeButton("Try normally", (d,i) -> startLibrary(false))
+                .setOnCancelListener(d -> finish()).show();
+        } else startLibrary(false);
+    }
+
+    private void startLibrary(boolean safeMode) {
+        getSharedPreferences("launch",0).edit().putBoolean("safe",safeMode).commit();
+        view.loadUrl(ORIGIN + "index.html" + (safeMode ? "#safe" : ""));
     }
 
     static void configure(Context context, WebView view) {
@@ -286,7 +306,12 @@ public final class MainActivity extends Activity {
                             reply(id, LibraryJob.cleanup(MainActivity.this, data), null);
                             return;
                         case "server":
+                            if (getSharedPreferences("launch",0).getBoolean("safe",false))
+                                throw new Server.Problem("Offline recovery mode. Restart normally to sync.");
                             reply(id, server.run(data), null);
+                            return;
+                        case "verified":
+                            reply(id, LibraryJob.verified(MainActivity.this, data.getString("id")), null);
                             return;
                         case "exists":
                             if (data.optBoolean("touch")) LibraryJob.touch(
@@ -325,14 +350,8 @@ public final class MainActivity extends Activity {
                             reply(id, true, null);
                             return;
                         case "commit":
-                            File readyFile = temporary(data.getString("handle")), target = file(
-                                data.getString("id")
-                            );
-                            if (
-                                readyFile.length() != data.getLong("size") ||
-                                target.exists() ||
-                                !readyFile.renameTo(target)
-                            ) throw new IOException();
+                            LibraryJob.publish(MainActivity.this, data.getString("id"),
+                                temporary(data.getString("handle")), data.getLong("size"), data.optBoolean("repair"));
                             reply(id, true, null);
                             return;
                         case "range":
@@ -506,6 +525,8 @@ public final class MainActivity extends Activity {
         try {
             switch (action) {
                 case "ready":
+                    android.content.SharedPreferences launch = getSharedPreferences("launch",0);
+                    launch.edit().putInt("attempts",0).putInt("lastGood",launch.getInt("current",0)).apply();
                     ready = true;
                     receive();
                     break;

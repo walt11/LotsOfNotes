@@ -22,6 +22,7 @@ module.exports = function attachmentCache(core, fileFor, inUse) {
                 resource_id TEXT PRIMARY KEY, sync_target INTEGER NOT NULL,
                 blob_time INTEGER NOT NULL, plain TEXT NOT NULL, cipher TEXT NOT NULL,
                 last_access INTEGER NOT NULL, last_check INTEGER NOT NULL DEFAULT 0)`)
+                .then(()=>database.exec('CREATE TABLE IF NOT EXISTS lots_download_hashes(resource_id TEXT PRIMARY KEY,plain TEXT NOT NULL,digest TEXT NOT NULL)'))
                 .then(recoverInterrupted)
                 .catch(error => { initialized = null; throw error; });
         }
@@ -65,6 +66,29 @@ module.exports = function attachmentCache(core, fileFor, inUse) {
         }
         await db().exec(`DELETE FROM ${table} WHERE resource_id=?`,[row.resource_id]);
     }
+    async function digest(file) {
+        const hash=require('node:crypto').createHash('sha256');
+        for await (const chunk of fs.createReadStream(file.name,{flags:fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW|fs.constants.O_NONBLOCK}))hash.update(chunk);
+        return hash.digest('hex');
+    }
+    async function audit(){
+        await initialize();
+        const counts={checked:0,changed:0,missing:0};
+        const rows=await db().selectAll(`SELECT c.*,h.digest FROM ${table} c
+            JOIN resources r ON r.id=c.resource_id AND r.blob_updated_time=c.blob_time
+            LEFT JOIN lots_download_hashes h ON c.resource_id=h.resource_id AND c.plain=h.plain WHERE c.plain<>''`);
+        for(const row of rows){
+            const item=await core.Resource.load(row.resource_id);
+            if(!item||busy(item.id))continue;
+            counts.checked++;
+            try{
+                const file=snapshot(fileFor(item));
+                if(!file.fingerprint)counts.missing++;
+                else if(file.fingerprint!==row.plain||(row.digest&&await digest(file)!==row.digest))counts.changed++;
+            }catch{counts.changed++;}
+        }
+        return counts;
+    }
     async function record(resource, target) {
         await initialize();
         const connected = Number(core.Setting.value('sync.target'));
@@ -81,6 +105,11 @@ module.exports = function attachmentCache(core, fileFor, inUse) {
         await db().exec(`INSERT OR REPLACE INTO ${table}
             (resource_id, sync_target, blob_time, plain, cipher, last_access)
             VALUES (?, ?, ?, ?, ?, ?)`, [resource.id,target,resource.blob_updated_time,resource.encryption_blob_encrypted ? '' : plain.fingerprint,cipher.fingerprint,Date.now()]);
+        if(!resource.encryption_blob_encrypted){
+            const sum=await digest(plain);
+            if(snapshot(fileFor(resource)).fingerprint===plain.fingerprint)
+                await db().exec('INSERT OR REPLACE INTO lots_download_hashes VALUES(?,?,?)',[resource.id,plain.fingerprint,sum]);
+        }
     }
     async function touch(ids) {
         if (!ids.length) return;
@@ -137,6 +166,9 @@ module.exports = function attachmentCache(core, fileFor, inUse) {
             if (!current || current.updated_time !== resource.updated_time || busy(id) || !core.isSoleCacheWorkspace()) return;
             const plain = snapshot(fileFor(resource)), cipher = snapshot(fileFor(resource,true));
             if (!plain.fingerprint || plain.fingerprint !== current.plain || cipher.fingerprint !== current.cipher) return;
+            const saved=await db().selectOne('SELECT digest FROM lots_download_hashes WHERE resource_id=? AND plain=?',[id,plain.fingerprint]);
+            if(saved&&await digest(plain)!==saved.digest)return;
+            if(busy(id)||snapshot(fileFor(resource)).fingerprint!==plain.fingerprint)return;
             const encrypted = remote.encryption_blob_encrypted ? 1 : 0;
             // Clear the explicit mark as well as local state, or Joplin's
             // fetcher immediately downloads the file again. Commit first: an
@@ -180,6 +212,7 @@ module.exports = function attachmentCache(core, fileFor, inUse) {
             try { await offload(row,args,target); }
             catch { /* Offline, unverified and changed files stay on this Mac. */ }
         }
+        await db().exec(`DELETE FROM lots_download_hashes WHERE NOT EXISTS (SELECT 1 FROM resources WHERE id=resource_id)`);
         await db().exec(`DELETE FROM ${table} WHERE NOT EXISTS (SELECT 1 FROM resources WHERE id=resource_id)`);
     }
     return {
@@ -187,7 +220,7 @@ module.exports = function attachmentCache(core, fileFor, inUse) {
           pinned = new Set(ids);
           retention = Math.max(1,Math.min(90,Number(days)||7))*86400000;
         },
-        record, touch, setVisible, openedExternally:id => external.add(id),
+        audit, record, touch, setVisible, openedExternally:id => external.add(id),
         async whenIdle(id) {
             // Local cache accounting cannot block an ordinary authorized read.
             try { await initialize(); await evicting.get(id); } catch { /* The native fetcher rechecks its own state. */ }

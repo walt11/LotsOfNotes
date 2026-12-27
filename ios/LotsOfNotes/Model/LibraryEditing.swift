@@ -77,7 +77,7 @@ extension LibraryStore {
     }
     // Commit all local removals and the outbound deletion queue together.
     // Attachment resources may still be referenced by other notes.
-    try transaction { state in
+    try transaction(recoverySnapshot:items.count > 1) { state in
       for row in items { enqueue(row, in: &state, deleted: true) }
       state.history = state.history.filter { !notes.contains($0.value.noteID) }
       state.settings.pinned.subtract(ids)
@@ -211,7 +211,8 @@ extension LibraryStore {
       Self.newRow(1, title:document.title, body:document.body,
         fields:["markup_language":"1","parent_id":destination.id,"share_id":destination.libraryShare])
     }
-    try transaction { state in
+    try Self.requireSpace(at:directory,bytes:documents.reduce(Int64(0)) { $0 + 3 * Int64($1.body.utf8.count) })
+    try transaction(recoverySnapshot:true) { state in
       for row in rows { enqueue(row, in:&state) }
     }
     return rows.compactMap { note(id:$0.id) }

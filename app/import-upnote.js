@@ -857,6 +857,8 @@
       throw new Error('Choose and preview the export again.');
     if (window.LotsPrivacy?.status?.().appLocked)
       throw new Error('Unlock the app to import notes.');
+    await window.LotsReliability?.checkpoint('import');
+    if(importing||plan?.token!==token)throw Error('Preview the export again.');
     const p = plan, revision = privacyRevision;
     importing = true;
     activeImport = p;
@@ -1073,6 +1075,9 @@
     }
     const ids=hashes.map(h=>byHash.get(h)?.pop());
     if (ids.some(id=>!id)) throw new Error('The selected files no longer match the import receipt.');
+    await window.LotsReliability?.checkpoint('markdown',documents.reduce((n,d)=>n+4*d.body.length,0));
+    check();
+    if(importing)throw Error('An import is already running.');
     if (!raw) storage.setItem(key,JSON.stringify(batch));
     importing=true;
     let imported=0, skipped=0, first='';

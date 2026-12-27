@@ -194,6 +194,7 @@ ipcMain.on('lotsofnotes:shell-visible', (event, visible) => {
   if (file !== path.join(__dirname, '..', 'index.html')) return;
   if (visible === true) {
     shellWindows.add(event.sender);
+    startup?.healthy();
     require('./update-progress.js').finish(root,require('./mac-version.json').build);
   }
   else {
@@ -269,7 +270,12 @@ ipcMain.on('lots:video',(event,url)=>{
 require('./export-main.js').install({ipcMain, shellWindows});
 require('./clipper-main.js').install({app, ipcMain, BrowserWindow, shellWindows, indexFile:path.join(__dirname, '..', 'index.html')});
 require('./privacy-main.js').install({app, ipcMain, BrowserWindow, profile, indexFile: path.join(__dirname, '..', 'index.html')});
-require('../main.bundle.js');
+let startup;
+if (app.isPackaged && process.versions?.electron) {
+  require('./backup-codec.js').install({ipcMain,trustedWorkspace,safeStorage:require('electron').safeStorage});
+  startup=require('./reliability.js').startup(root,require('./mac-version.json'),require('electron'));
+}
+if (!startup?.stop) require('../main.bundle.js');
 
 // One isolated writing window per workspace. Only the opener owns the draft and database.
 ipcMain.on('lots:writing-pane',(event,request)=>{

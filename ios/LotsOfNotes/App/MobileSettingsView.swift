@@ -711,6 +711,7 @@ struct RecoveryPanel: View {
                     }.disabled(retrying || sync.isSyncing)
                 }
             }
+            SyncHealthSection()
             if !attention.isEmpty {
                 Section("Needs attention") {
                     ForEach(attention.sorted(),id:\.self) { id in
@@ -1103,5 +1104,118 @@ extension View {
             .background(theme.backdrop)
             .toolbarBackground(theme.desk, for: .navigationBar)
             .toolbarBackground(theme == .classic ? .automatic : .visible, for: .navigationBar)
+    }
+}
+
+
+private struct SyncHealthSection: View {
+    @EnvironmentObject private var store: LibraryStore
+    @EnvironmentObject private var sync: JoplinSync
+    @EnvironmentObject private var privacy: MobilePrivacy
+    @State private var selected: JoplinSync.DeletionReview?
+    @State private var operation: Task<Void,Never>?
+    @State private var result = ""
+
+    var body: some View {
+        if let review = sync.deletionReview {
+            Section("Removal paused") {
+                Text(review.possibleReset
+                     ? "The server appears to have lost your library. Check the account and server before continuing."
+                     : "The server reports a large removal. Check for an accidental deletion on another device.")
+                Text("\(review.count) items could disappear from this device. Leaving this screen keeps the removal paused.")
+                Button("Review removal",role:.destructive) { selected = review }
+                    .disabled(sync.isSyncing || operation != nil || privacy.appLocked)
+                    .confirmationDialog("Apply these server changes?", isPresented: Binding(
+                        get: { selected != nil }, set: { if !$0 { selected = nil } }), presenting:selected) { decision in
+                            Button("Apply removal of \(decision.count) items",role:.destructive) {
+                                perform { try await sync.approveDeletions(decision); return sync.recoverySummary }
+                            }
+                            Button("Keep paused",role:.cancel) {}
+                        } message: { _ in
+                            Text("A local database snapshot will be taken. It isn’t a complete backup of attachments or deleted notes.")
+                        }
+            }
+        }
+        Section("Sync health") {
+            if !sync.progress.isEmpty {
+                ProgressView().accessibilityHidden(true)
+                Text(sync.progress)
+                Button("Stop this sync") { sync.cancelPass() }
+            }
+            if let retry = sync.retryAt {
+                HStack { Text("Retrying in"); Text(retry,style:.timer).monospacedDigit() }
+            }
+            if let pending = store.data.settings.rescanRemaining {
+                Text("\(pending.count) local records still need comparison with the server. The scan will resume automatically.")
+                    .font(.footnote)
+            }
+            if let date = store.recoveryDate {
+                Text("Local database snapshot " + date.formatted()).font(.footnote)
+            }
+            if operation != nil {
+                ProgressView("Checking…")
+                Button("Cancel") { operation?.cancel(); sync.cancelPass() }
+            } else {
+                actions.disabled(sync.isSyncing || privacy.appLocked)
+            }
+            if !result.isEmpty { Text(result).font(.callout) }
+            if let events = store.data.settings.healthLog, !events.isEmpty {
+                DisclosureGroup("Recent sync attempts") {
+                    ForEach(Array(events.enumerated()),id:\.offset) { pair in
+                        VStack(alignment:.leading) {
+                            Text(pair.element.action)
+                            Text(Date(timeIntervalSince1970:Double(pair.element.time)/1000).formatted())
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    Text("Stored only on this device. No note text, addresses or credentials.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+            }
+        }
+        .onDisappear { operation?.cancel() }
+    }
+
+    @ViewBuilder private var actions: some View {
+        Button("Check local database") {
+            perform {
+                try store.verifyDatabase()
+                return "Database and upload queue passed the integrity check."
+            }
+        }
+        if sync.isConnected {
+            Button("Compare entire library with server") {
+                perform {
+                    try await sync.checkEntireLibrary()
+                    return sync.recoverySummary
+                }
+            }
+        }
+        Button("Check and repair cached attachments") {
+            perform {
+                let audit = try await sync.checkCachedAttachments()
+                return "\(audit.checked) checked · \(audit.repaired) repaired · \(audit.failed) unavailable"
+            }
+        }
+        if store.recoveryDate != nil {
+            Button("Add snapshot versions to note history") {
+                perform {
+                    let count = try store.recoverPrivateHistory()
+                    return "\(count) older versions added for existing unlocked private notes. Current notes are unchanged."
+                }
+            }
+        }
+    }
+    private func perform(_ action:@escaping @MainActor () async throws -> String) {
+        guard !privacy.appLocked, operation == nil, !sync.isSyncing else { return }
+        result = ""
+        operation = Task { @MainActor in
+            defer { operation = nil }
+            do {
+                try Task.checkCancellation()
+                result = try await action()
+            } catch is CancellationError { result = "Stopped. Changes remain queued." }
+            catch { result = error.localizedDescription }
+        }
     }
 }

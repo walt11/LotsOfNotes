@@ -497,7 +497,13 @@ def exercise_backup_schedule(exe, profile):
         assert driver.js("document.querySelector('.ln-policy [data-open=public-policy]').getClientRects().length > 0")
         print("Verified offline privacy policy and public link in Mac Settings")
         driver.click('[data-page="backups"]')
+        driver.click('[data-open="library-health"]')
+        driver.wait("document.querySelector('.ln-dialog')?.innerText.includes('Database check passed')","Health report unavailable")
+        driver.click('.ln-dialog button[type=submit]')
         driver.click('[data-open="library-backups"]')
+        driver.click('.ln-dialog input[name=encrypt]')
+        assert driver.js("!document.querySelector('.ln-dialog [data-password]').hidden")
+        driver.click('.ln-dialog input[name=encrypt]')
         assert driver.js("document.querySelector('.ln-dialog select[name=hours]').value")=='24'
         assert driver.js("document.querySelector('.ln-dialog button[type=submit]').disabled")
         driver.js("window.realFolderPicker=window.LotsExport.chooseBackupFolder; window.LotsExport.chooseBackupFolder=async()=>null")
@@ -556,7 +562,7 @@ def exercise_backup_schedule(exe, profile):
         })()""")
         count=driver.js("notesAPI.snapshot().then(s=>s.notes.length)")
         driver.click('[data-open="verify-backup"]')
-        driver.wait("document.querySelector('.ln-dialog')?.innerText.includes('Checksums match')","Backup verification failed",20)
+        driver.wait("document.querySelector('.ln-dialog')?.innerText.includes('Test restore and checksums passed')","Backup verification failed",20)
         assert driver.js("notesAPI.snapshot().then(s=>s.notes.length)")==count
         driver.click('.ln-dialog button[type=submit]')
         driver.click('[data-open="backup-now"]')

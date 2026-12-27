@@ -54,7 +54,9 @@
 
     function persist(record) {
       const data = contentMatches(record, record.sent) ? { ...record, sent: undefined, sentCurrent: true } : record;
-      storage.setItem(prefix + record.id, JSON.stringify(data));
+      const json = JSON.stringify(data);
+      storage.setItem(prefix + record.id, json);
+      if (storage.getItem(prefix + record.id)!==json) throw failure('DRAFT_STORAGE','Draft write could not be verified.');
     }
 
     function stopTimer(id) {
@@ -85,7 +87,7 @@
       timers.set(id, setTimeout(() => { flush(id).catch(() => {}); }, 480));
     }
 
-    function edit(note, expectedUpdatedAt) {
+    function edit(note, expectedUpdatedAt, original) {
       const { id, title, body, markupLanguage = 1 } = note;
       if (![1, 2].includes(markupLanguage)) throw new TypeError('Unknown draft format.');
       let record = records.get(id);
@@ -95,6 +97,7 @@
       if (!record) {
         if (!Number.isFinite(expectedUpdatedAt)) throw new TypeError('Drafts require a saved note timestamp.');
         record = { id, title, body, expectedUpdatedAt, markupLanguage, origin:note.origin };
+        if (original?.id===id && api.draftDigest) record.expectedDigest=api.draftDigest(original);
         records.set(id, record);
       } else {
         record.title = title;
@@ -119,12 +122,17 @@
           persist(record);
           const expectedShare = record.origin?.shared === false ? '' : record.origin?.shareId;
           const update = typeof expectedShare === 'string' ? {...sent,expectedShare} : sent;
+          if (record.expectedDigest) {
+            update.expectedDigest=record.expectedDigest;
+            update.expectedBook=record.origin?.book;
+          }
           const updatedAt = await api.saveNote(id, update, record.expectedUpdatedAt);
           if (!Number.isFinite(updatedAt)) throw new Error('The editor did not receive a saved timestamp.');
           if (contentMatches(record, sent)) {
             forget(id);
           } else {
             record.expectedUpdatedAt = updatedAt;
+            if (record.expectedDigest) record.expectedDigest=api.draftDigest(sent);
             delete record.sent;
             persist(record);
           }
@@ -196,11 +204,13 @@
         } else if (contentMatches(note, record.sent)) {
           // The previous run committed an intermediate edit and then terminated.
           record.expectedUpdatedAt = note.updatedAt;
+          if (record.expectedDigest) record.expectedDigest=api.draftDigest(note);
           delete record.sent;
           delete record.blocked;
           persist(record);
           schedule(id);
-        } else if (note.updatedAt !== record.expectedUpdatedAt) {
+        } else if (note.updatedAt !== record.expectedUpdatedAt || (record.expectedDigest &&
+              (record.expectedDigest!==api.draftDigest(note) || (record.origin?.book && record.origin.book!==note.notebookId)))) {
           if (record.blocked?.code !== 'NOTE_CHANGED' || !reported.has(id)) {
             block(record, failure('NOTE_CHANGED', 'This note changed elsewhere. Your draft is kept here.'));
           }

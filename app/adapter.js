@@ -10,6 +10,8 @@
         core = window.lotsRuntime;
         core.renderImportMarkdown = body => markdownEngine().render(body);
         attachmentCache = core.createAttachmentCache(core, resourceFile, id => downloads.has(id));
+        if(core.reliability)window.LotsReliability=core.reliability.connect(core,attachmentCache,
+            config=>window.LotsExport.checkpoint(config));
         delete window.lotsRuntime;
         let syncing = Boolean(core.store.getState().syncStarted);
         core.store.subscribe(() => {
@@ -159,7 +161,16 @@
             throw Error('The notebook moved or its access changed. Review it again.');
         await core.Folder.save({id,parent_id:parentId},{userSideValidation:true});
     }
-    async function compareRemote(id) {
+    async function conflictBase(id, originalId) {
+        await ready;
+        const note=await core.Note.load(id);
+        if (!note?.is_conflict || note.conflict_original_id!==originalId || protectedBody(note) || note.share_id ||
+            !window.LotsPrivacy.canAccessNote(id,note.parent_id)) return null;
+        const row=await core.Note.db().selectOne('SELECT base_title,base_body FROM conflict_note_states WHERE note_id=?',[id]);
+        return row?.base_body && window.LotsPrivacy.canAccessNote(id,note.parent_id) ?
+            {title:row.base_title,body:row.base_body} : null;
+    }
+    async function compareRemote(id, checkOnly=false) {
         await ready;
         const target=Number(core.Setting.value('sync.target'));
         const note=await core.Note.load(id);
@@ -179,6 +190,9 @@
               target!==Number(core.Setting.value('sync.target')) || !window.LotsPrivacy.canAccessNote(id,current.parent_id) ||
               item.id!==id || item.type_!==core.Note.modelType() || item.encryption_applied || item.is_locked ||
               (item.share_id||'')!==(current.share_id||''))throw Error();
+            if (checkOnly) return current.title===item.title && current.body===item.body &&
+                current.parent_id===item.parent_id && current.markup_language===item.markup_language &&
+                !!current.deleted_time===!!item.deleted_time;
             return {title:item.title,body:item.body};
         } catch {throw Error('Server copy unavailable. Check the connection and note permissions.');}
     }
@@ -395,6 +409,9 @@
 
     // Serialize local edits. An editor that kept an older note open must reload or
     // explicitly preserve its draft before writing over a version received by sync.
+    // Two offline clients can edit at the same millisecond. Protect draft replay
+    // with the original content as well as Joplin's timestamp.
+    const draftDigest = note => markdownDigest(JSON.stringify([note.title,note.body,note.markupLanguage ?? note.markup_language ?? 1]));
     let writeQueue = Promise.resolve();
     function saveNote(id, changes, expectedUpdatedAt) {
         // The verified source must stay unchanged while awaiting the checkpoint.
@@ -413,7 +430,9 @@
                 error.code = 'NOTE_CHANGED';
                 throw error;
             }
-            if (expectedUpdatedAt !== undefined && expectedUpdatedAt !== note.updated_time) {
+            if ((changes.expectedDigest && changes.expectedDigest!==draftDigest(note)) ||
+                (changes.expectedBook && changes.expectedBook!==note.parent_id) ||
+                (expectedUpdatedAt !== undefined && expectedUpdatedAt !== note.updated_time)) {
                 const error = new Error('A newer version of this note was saved. Keep your draft or reload the newer version.');
                 error.code = 'NOTE_CHANGED';
                 throw error;
@@ -1229,6 +1248,7 @@
         const status = await core.Resource.localState(resource);
         const incoming = status.fetch_status !== core.Resource.FETCH_STATUS_DONE || await cacheFileStatus(file) !== 'present';
         if (incoming) {
+            await core.reliability?.space(core.Setting.value('resourceDir'),resource.size);
             if (!Number(core.Setting.value('sync.target'))) throw new Error('Choose your account in Sync settings to download this attachment.');
             const fetcher = core.ResourceFetcher.instance();
             try {
@@ -1530,7 +1550,7 @@
 
     const organization = window.LotsOrganization.backend({ready, getCore: () => core, canEdit, editableFolder, readOnly, canAccessFolder});
     window.notesAPI = Object.freeze({
-        organization, permittedResource, pendingNoteIds, compareRemote, moveNotebook, changeToken, shareReview, pickDroppedAttachment,
+        organization, permittedResource, pendingNoteIds, draftDigest, conflictBase, compareRemote, moveNotebook, changeToken, shareReview, pickDroppedAttachment,
         referenceIds: note => [...referencesIn(note)],
         notebookTrashIssues,
         trashNotebook: (id, beforeMove) => setNotebookTrash(id, false, beforeMove),

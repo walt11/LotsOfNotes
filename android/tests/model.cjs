@@ -379,7 +379,7 @@ test('cleanup requires a matching remote revision and downloadable file and resp
         'server',
         'requestServer',
         'hash',
-        source + '\nreturn maintain',
+        'const busy = false;\n' + source + '\nreturn maintain',
     )(
         { hash: '' },
         db,
@@ -405,6 +405,8 @@ test('cleanup requires a matching remote revision and downloadable file and resp
     assert.equal(await run(),0);
     prefs.offline = [];
     assert.equal(await run(), 1);
+    await db.save({...db.get(note.id),history:[{body:':/'+file.id}]});
+    assert.equal(await run(),0);
 });
 test('conflict merge retains draft until note and files are confirmed unchanged', async () => {
     for (const changed of [true, false]) {
@@ -878,8 +880,9 @@ async function syncedNote(body = 'original', format = 2) {
 async function competingNotes(body = 'A\nB\nC', local = 'mine\nB\nC', other = 'A\nB\ntheirs', format = 1) {
     const context = await syncedNote(body, format);
     const { db, peer, id, original } = context;
-    await db.change(id, 'Title', local, format);
-    await peer.call('write', { id, body: encode(edit(original, { body: other })) });
+    // Competing titles require review even when independent lines can merge.
+    await db.change(id, 'Local title', local, format);
+    await peer.call('write', { id, body: encode(edit(original, { title: 'Remote title', body: other })) });
     await run(db, peer.call);
     const copy = db.all(1).find((r) => r.conflict === id);
     assert.ok(copy);
@@ -1280,9 +1283,9 @@ test('portable Android exports skip code examples and include the actual attachm
         assert.equal(method,'pack');
         return data.pkg;
     };
-    const pack = new Function('lib','native','books','shared','nameOf','hash',
+    const pack = new Function('lib','native','books','shared','nameOf','hash','Library','make','uid',
         fs.readFileSync(require.resolve('../web/portable.js'),'utf8')+'\nreturn pack;')(
-        db,native,()=>[],()=>false,r=>r.title,hash);
+        db,native,()=>[],()=>false,r=>r.title,hash,Library,make,()=>make(1).id);
     const exported = await pack([note]);
     assert.deepEqual(reads,[picture.id]);
     assert.deepEqual(exported.files.map(f=>f.id),[picture.id]);
@@ -1410,4 +1413,107 @@ test('gateway failures during upload verification retry only the read and respec
         assert.ok(!db.get(id).dirty);
         assert.equal(decode(peer.items.get(id), id).body, 'edited');
     }
+});
+
+test('independent plain lines reconcile with an undo entry, overlaps and markup stay manual', async () => {
+    for (const [before, left, right, expected] of [
+        ['one\ntwo','A\ntwo','one\nB','A\nB'],
+        ['one\ntwo','A\ntwo','B\ntwo',null],
+        ['**one**\ntwo','**A**\ntwo','**one**\nB',null],
+        ['one\ntwo','A\ntwo','one\ntwo\nnew',null],
+    ]) {
+        const { db, peer, id, original } = await syncedNote(before, 1);
+        await db.change(id, 'Title', left, 1);
+        await peer.call('write', { id, body: encode(edit(original, { body: right })) });
+        await run(db, peer.call);
+        if (expected) {
+            assert.equal(decode(peer.items.get(id), id).body, expected);
+            assert.equal(db.get(id).history[0].body, left);
+            assert.equal(db.syncQueue().conflicts,0);
+        } else assert.equal(db.syncQueue().conflicts,1);
+    }
+});
+
+test('removal review survives an interrupted page and invalidates approval on changed IDs', async () => {
+    const db = new Memory(), peer = mock();
+    const rows = Array.from({ length: 8 }, (_, i) => make(2,'Book '+i));
+    for (const row of rows) await peer.call('write', { id: row.id, body: encode(row) });
+    await run(db,peer.call);
+    for (const row of rows.slice(0,6)) {
+        peer.items.delete(row.id);
+        peer.changes.push({ item_name: row.id+'.md',type:3 });
+    }
+    const interrupt = async (op,data) => {
+        if (op !== 'delta') return peer.call(op,data);
+        if (data.cursor === '11') throw Error('Simulated disconnect');
+        return { status:200, body:JSON.stringify({items:peer.changes.slice(8,11),cursor:'11',has_more:true}) };
+    };
+    await assert.rejects(run(db,interrupt), /disconnect/);
+    assert.equal(db.rows.size,8);
+    assert.equal(db.prefs.held.length,3);
+    await assert.rejects(run(db,peer.call),/Review 6/);
+    assert.equal(db.rows.size,8);
+    db.prefs.removalApproval = db.prefs.removalReview.digest;
+    await peer.call('write',{id:rows[0].id,body:encode(rows[0])});
+    await assert.rejects(run(db,peer.call),/Review 5/);
+    assert.equal(db.rows.size,8);
+    db.prefs.removalApproval = db.prefs.removalReview.digest;
+    db.db = { snapshot: () => false };
+    await assert.rejects(run(db,peer.call),/Recovery copy/);
+    assert.equal(db.rows.size,8);
+    db.db = { snapshot: () => true };
+    await run(db,peer.call);
+    assert.equal(db.rows.size,3);
+    assert.equal(db.prefs.removalApproval,null);
+});
+
+test('storage and identity guards stop before the first sync request', async () => {
+    const db = new Memory();
+    const blocked = async () => { throw Error('Unexpected network call'); };
+    db.db = { room: () => false };
+    await assert.rejects(run(db,blocked),/Low storage/);
+    db.db = { room: () => true };
+    db.prefs.identity = 'original';
+    blocked.identity = async () => 'different';
+    await assert.rejects(run(db,blocked), /account changed/);
+});
+
+test('a failed SQLite commit preserves the edit journal for startup history', async () => {
+    const { db, id } = await syncedNote();
+    let pending;
+    db.db = { journal: (key,value) => { pending = value; return true; } };
+    db.save = () => { throw Error('Simulated disk failure'); };
+    await assert.rejects(db.change(id,'new','typed text',2),/disk failure/);
+    assert.equal(JSON.parse(pending).body,'typed text');
+    assert.equal(db.get(id).body,'original');
+    const records = [...db.rows.values(),db.prefs];
+    global.StoragePort = {
+        integrity: () => true,
+        read: after => JSON.stringify(after ? [] : records.sort((a,b)=>a.id.localeCompare(b.id))),
+        journals: () => '['+pending+']',
+        journal: db.db.journal,
+    };
+    try {
+        const restarted = new Memory();
+        await restarted.init();
+        assert.equal(restarted.get(id).history[0].body,'typed text');
+        assert.equal(restarted.get(id).body,'original');
+        assert.equal(pending,'');
+        global.StoragePort.integrity = () => false;
+        await assert.rejects(new Memory().init(),/Database check/);
+    } finally { delete global.StoragePort; }
+});
+
+test('retries respect server limits and offline recovery suppresses automatic work', () => {
+    const source = require('node:fs').readFileSync(require.resolve('../web/background.js'), 'utf8');
+    const api = new Function('location','prefs',source+'\nreturn {checkDue, retryDelay};');
+    const prefs = { connected:true, retryAt:3000 };
+    const normal = api({hash:''},prefs);
+    assert.equal(normal.checkDue(2500),false);
+    assert.equal(normal.checkDue(4000),true);
+    assert.equal(normal.retryDelay(1,'120'),120000);
+    assert.ok(normal.retryDelay(4,null)>=120000);
+    assert.equal(api({hash:'#safe'},prefs).checkDue(4000),false);
+    prefs.removalReview = {count:9};
+    assert.equal(normal.checkDue(4000),false);
 });

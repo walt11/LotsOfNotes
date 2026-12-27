@@ -120,7 +120,7 @@ def add_app_files(archive, runtime_only):
     for entry in sorted(folder.rglob('*')):
         if entry.is_file() and not entry.name.startswith('.'):
             archive.put(f"lots/{entry.relative_to(folder).as_posix()}", entry.read_bytes())
-    for name in ['main-entry.js', 'stable-update.js', 'updates-main.js', 'sparkle-main.js', 'update-progress.js', 'stable-public.pem', 'menu-keys.js', 'privacy-main.js', 'export-main.js', 'clipper-main.js', 'sync-policy.js', 'attachment-cache.js', 'upnote-index.js']:
+    for name in ['main-entry.js', 'stable-update.js', 'updates-main.js', 'sparkle-main.js', 'update-progress.js', 'stable-public.pem', 'menu-keys.js', 'privacy-main.js', 'export-main.js', 'clipper-main.js', 'sync-policy.js', 'backup-codec.js', 'reliability.js', 'attachment-cache.js', 'upnote-index.js']:
         archive.put('lots/' + name, (ROOT / 'scripts/runtime' / name).read_bytes())
     markup = archive.read('index.html').decode()
     if not runtime_only:

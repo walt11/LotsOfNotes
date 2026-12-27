@@ -1535,7 +1535,7 @@ function historyMenu(r) {
     menu('Version history', [
         ['Save current version', saveNow],
         ...(r.history || []).map((v) => [
-            new Date(v.time).toLocaleString(),
+            (v.recovered ? 'Recovered edit · ' : '') + new Date(v.time).toLocaleString(),
             () =>
                 modal(
                     v.title || 'Untitled',
@@ -2708,6 +2708,13 @@ function recovery() {
     modal(
         'Sync and recovery',
         el('p', 'syncSummary', syncLabel()),
+        offlineRecovery && text('Offline recovery mode. Restart normally to resume sync.'),
+        autoRunning && el('p','liveTransfer',transferMessage()),
+        prefs.retryAt > Date.now() && text('Next automatic retry after ' + new Date(prefs.retryAt).toLocaleTimeString()),
+        prefs.removalReview && card(
+            text('Server removals are paused. ' + prefs.removalReview.count + ' items would be affected.'),
+            button('Review server removals', reviewRemovals)),
+        card(button('Library health and recovery copies', () => healthPanel())),
         conflicts.length > 0 &&
             card(
                 ...conflicts.map((r) =>
@@ -3116,8 +3123,14 @@ matchMedia('(prefers-color-scheme: dark)').onchange = appearance;
     };
     appearance();
     render();
-    await applyTasks();
+    if (!offlineRecovery) await applyTasks();
     await native('ready');
+    if (offlineRecovery) {
+        toast('Offline recovery mode · Restart normally to resume sync');
+        return;
+    }
+    if (!locked && lib.all(1).some(r => r.history?.some(h => h.recovered)))
+        toast('Recovered edits are available in note history.');
     await native('schedule', { enabled: prefs.backgroundSync });
     if (checkDue()) scheduleSync(1200);
     setInterval(() => {
@@ -3160,7 +3173,7 @@ function encryptionPrompt() {
         ),
     );
 }
-async function transformFile(id, size, ring, inbound) {
+async function transformFile(id, size, ring, inbound, repair = false) {
     const handle = await native('temporary');
     let output;
     try {
@@ -3191,7 +3204,7 @@ async function transformFile(id, size, ring, inbound) {
             await verifyTarget();
             return await requestServer('attach', { id, handle, create: true });
         }
-        await native('commit', { handle: output, id, size });
+        await native('commit', { handle: output, id, size, repair });
         return result;
     } finally {
         await native('discard', { handle });
@@ -3224,7 +3237,7 @@ async function server(action, data = {}) {
     if (action === 'attach') return transformFile(data.id, +lib.get(data.id).f.size, ring, false);
     if (action === 'binary')
         return +lib.get(data.id).f.encryption_blob_encrypted
-            ? transformFile(data.id, data.size, ring, true)
+            ? transformFile(data.id, data.size, ring, true, data.repair)
             : requestServer(action, data);
     if (action === 'read') {
         const result = await requestServer(action, data);
@@ -3260,6 +3273,7 @@ async function server(action, data = {}) {
         body: encode({ type: inner.type, id: inner.id, f, title: '', body: '' }),
     });
 }
+server.identity = () => requestServer('identity');
 server.unlocked = () => !!keyring;
 
 function pendingTasks(r) {

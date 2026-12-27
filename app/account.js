@@ -9,9 +9,9 @@
         if (!window.lotsAccountRuntime) return;
         engine = window.lotsAccountRuntime;
         delete window.lotsAccountRuntime;
+        monitor();
     }
     window.addEventListener('lots-runtime-ready', connect, { once: true });
-    connect();
 
     function serverAddress(text) {
         const url = new URL(text.trim());
@@ -195,6 +195,9 @@
         const item = errors[0];
         if (item instanceof SyncError) return item.message;
         const text = [item?.code,item?.status,item?.message,typeof item === 'string' ? item : ''].join(' ');
+        if (/Bulk deletion awaiting/.test(text)) return 'Review the pending deletions in Sync and recovery before continuing.';
+        if (/Sync identity changed/.test(text)) return 'The server, account or library changed. Check the original account and server before syncing.';
+        if (/sync identity/.test(text)) return 'Unable to verify this profile. Check the available disk space and permissions.';
         if (/\b(401|invalidCredentials)\b/i.test(text)) return 'Your session expired. Sign in again in Sync settings.';
         if (/\b403\b|forbidden/i.test(text)) return 'The server denied access. Review your notebook permissions.';
         if (/\b413\b|too large/i.test(text)) return 'An item exceeds the server upload limit. Check your file sizes.';
@@ -560,5 +563,106 @@
         if(connected(sheet))void sheet.run('Loading invitations…',()=>drawInvitations(sheet),true);
         return sheet.promise;
     }
-    window.LotsAccount=Object.freeze({openSettings,openShare,openInvitations,renderSettingsPage,attachmentDownloadMode,synchronize,syncFailure});
+    // Only retain timing and counters. Native reports may contain complete
+    // request URLs, server response bodies or note text.
+    function monitor() {
+        if (!engine.health || !engine.store.subscribe) return;
+        const key = 'lots.sync.events.' + encodeURIComponent(window.lotsDraftNamespace || 'primary');
+        const events = [];
+        try {
+            for (const row of JSON.parse(window.localStorage.getItem(key) || '[]').slice(-24)) {
+                if (['complete','paused','interrupted','stalled'].includes(row.status) &&
+                    [row.time,row.read,row.sent].every(Number.isSafeInteger))
+                    events.push({status:row.status,time:row.time,read:row.read,sent:row.sent});
+            }
+        } catch {}
+        let running=false, changedAt=0, signature='', stalled=false, watchdog;
+        let retryAt=0, failures=0, retryTimer, retry;
+        const announce = () => window.dispatchEvent(new Event('lots-sync-health'));
+        function stats() {
+            const report = engine.store.getState().syncReport || {};
+            const n = name => Number.isSafeInteger(report[name]) ? report[name] : 0;
+            return {read:n('fetchingProcessed'),total:n('fetchingTotal'),sent:n('createRemote')+n('updateRemote')+n('deleteRemote'),
+                received:n('createLocal')+n('updateLocal')+n('deleteLocal'),started:n('startTime')};
+        }
+        function remember(status) {
+            const {read,sent}=stats();
+            events.push({status,time:Date.now(),read,sent});
+            if (events.length>24) events.shift();
+            try { window.localStorage.setItem(key,JSON.stringify(events)); } catch {}
+        }
+        function schedule(state) {
+            const errors = state.syncReport?.errors || [];
+            const transient = error => {
+                const message = syncFailure({syncReport:{errors:[error]}});
+                return /Cannot reach|limiting requests|HTTP (500|502|503|504)/.test(message);
+            };
+            if (state.mustAuthenticate || !errors.length || !errors.every(transient) || account().target!==9 || failures>=4) return;
+            const guard = accountGuard(account());
+            const delay = Math.max([30000,60000,120000,300000][failures++],
+                ...errors.map(error => Number(error?.retryAfter)*1000 || 0),
+                errors.some(error=>/limiting requests/.test(syncFailure({syncReport:{errors:[error]}}))) ? 120000 : 0);
+            if (delay>2147483647) return;
+            retryAt=Date.now()+delay;
+            retry=()=>{
+                if (!retryAt || running || window.navigator?.onLine===false) return;
+                retryAt=0;
+                clearTimeout(retryTimer);
+                announce();
+                try { guard(); } catch { return; }
+                synchronize().catch(()=>{ /* Completion reports handle subsequent retries. */ });
+            };
+            retryTimer=setTimeout(retry,delay);
+        }
+        window.addEventListener('online',()=>{ if (retryAt && retryAt<=Date.now()) retry(); });
+        window.LotsHealthSync=()=>{
+            const pending=engine.health.pending();
+            return {...stats(),running,stalled,retryAt,events:events.map(row=>({...row})),
+                pending:pending ? {count:pending.count,direction:pending.direction} : null};
+        };
+        function observe() {
+            const state=engine.store.getState();
+            if (state.syncStarted) {
+                const next=JSON.stringify(stats());
+                if (running && next===signature) return;
+                signature=next;
+                changedAt=Date.now();
+                stalled=false;
+                if (running) return;
+                running=true;
+                clearTimeout(retryTimer);
+                retryAt=0;
+                watchdog=setInterval(()=>{
+                    if (!stalled && Date.now()-changedAt>=180000) {
+                        stalled=true;
+                        remember('stalled');
+                    }
+                    announce();
+                },3000);
+            } else if (running) {
+                clearInterval(watchdog);
+                running=false;
+                stalled=false;
+                const interrupted=state.syncReport?.cancelling || !state.syncReport?.completedTime;
+                if (interrupted) remember('interrupted');
+                else if (syncFailure(state)) { remember('paused'); schedule(state); }
+                else { remember('complete'); failures=0; }
+                announce();
+            }
+        }
+        engine.store.subscribe(observe);
+        observe();
+    }
+    function reviewDeletion() {
+        const item = engine.health?.pending();
+        if (!item) throw Error('This deletion request has changed. Check sync again.');
+        const guard=accountGuard(account());
+        return {count:item.count,direction:item.direction,approve(){
+            guard();
+            if (engine.store.getState().syncStarted || !engine.health.approve(item.token))
+                throw Error('This deletion request has changed. Check sync again.');
+        }};
+    }
+    connect();
+    window.LotsAccount=Object.freeze({reviewDeletion,cancelSync:()=>engine.health?.cancel(),openSettings,openShare,openInvitations,renderSettingsPage,attachmentDownloadMode,synchronize,syncFailure});
 })();

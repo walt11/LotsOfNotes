@@ -12,7 +12,7 @@ async function ensureLocal(r) {
         checked(await server('binary', { id: r.id, size: +r.f.size }));
     }
 }
-async function pack(rows) {
+async function pack(rows, password = "") {
     const pkg = { format: 'LotsOfNotes/1', books: [], notes: [], files: [], external: [] },
         external = new Set();
     const folders = new Set(),
@@ -80,7 +80,14 @@ async function pack(rows) {
     }
     pkg.external = [...external];
     LotsPortableFormat.validate(pkg);
-    return native('pack', { pkg });
+    // Exercise the real import mapping with fresh IDs, detached from the active
+    // profile. Native code separately reopens and authenticates the finished ZIP.
+    const check = new Library();
+    check.db = { commit: () => true };
+    await restoreRows({ ...pkg, files: pkg.files.map(f => ({ ...f, key: uid(), size: +lib.get(f.id).f.size })) }, check);
+    if (check.all(1).length !== pkg.notes.length || check.all(4).length !== pkg.files.length ||
+        check.all(1).some(n => !check.get(n.f.parent_id))) throw Error('Backup restore validation failed.');
+    return native('pack', { pkg, password });
 }
 function exportCount(n, label) {
     return n + ' ' + label + (n === 1 ? '' : 's');
@@ -141,17 +148,37 @@ async function markdownArchive(rows) {
     });
     return native('pack', { markdownOnly: true, pkg: { notes, files: [] } });
 }
-function portableExport(rows, markdownOnly = false) {
+function backupPassword(creating, run) {
+    const pass = field('Backup password', '', 'password'), again = field('Repeat password', '', 'password');
+    pass.autocomplete = again.autocomplete = 'off';
+    modal(creating ? 'Encrypt backup' : 'Unlock backup',
+        text(creating ? 'Choose at least 12 characters. Keep this password safe. Entry names are visible. Each file can be up to 16 MiB.' : 'Your password stays on this device.'),
+        pass, creating && again, card(button(creating ? 'Continue' : 'Unlock', () => {
+            if (!pass.value || (creating && (pass.value.length < 12 || pass.value !== again.value)))
+                return toast('Check the password and try again.');
+            const value = pass.value;
+            pass.value = again.value = '';
+            close();
+            return run(value);
+        }), button('Cancel', close)));
+}
+
+function portableExport(rows, markdownOnly = false, password) {
+    if (!markdownOnly && password === undefined)
+        return menu('Backup protection', [
+            ['Encrypt with password', () => backupPassword(true, value => portableExport(rows, false, value))],
+            ['Save without encryption', () => portableExport(rows, false, '')],
+        ]);
     if (!rows.length) throw Error('Select notes first.');
     confirmAction(
         'Export notes?',
         exportCount(rows.length, 'note') +
             (markdownOnly
                 ? ' will be saved as Markdown in an unencrypted ZIP.'
-                : ' with files will be saved in an unencrypted ZIP. Keep this archive private.'),
+                : password ? ' with files will be encrypted. ZIP entry names remain visible.' : ' with files will be saved in an unencrypted ZIP. Keep this archive private.'),
         'Save ZIP',
         async () => {
-            const handle = markdownOnly ? await markdownArchive(rows) : await pack(rows);
+            const handle = markdownOnly ? await markdownArchive(rows) : await pack(rows, password);
             try {
                 if (!locked)
                     await native('save', { title: 'LotsOfNotes.zip', mime: 'application/zip', handle });
@@ -161,10 +188,11 @@ function portableExport(rows, markdownOnly = false) {
         },
     );
 }
-async function restorePackage(id, manifestHash, selection) {
-    const request={id,restore:true,manifestHash};
+async function restorePackage(id, manifestHash, selection, password) {
+    lib.snapshot?.("import");
+    const request={id,password,restore:true,manifestHash};
     if(selection){
-        const first=await native('unpack',{id});
+        const first=await native('unpack',{id,password});
         const manifest=manifestHash ? first.pkg : first;
         LotsPortableFormat.validate(manifest);
         const part=LotsPortableFormat.subset(manifest,selection);
@@ -184,6 +212,10 @@ async function restorePackage(id, manifestHash, selection) {
     if(selection)pkg=LotsPortableFormat.subset(pkg,selection,request.fileIDs);
     if(pkg.files.some(f=>!identifier.test(f.key)) || pkg.notes.some(n=>typeof n.source!=='string'))
         throw Error('Incomplete selection. Choose the backup again.');
+    if (locked) throw Error('Unlock before restoring a backup.');
+    return restoreRows(pkg, lib);
+}
+async function restoreRows(pkg, target) {
     const root = make(2, 'Imported notes', { parent_id: '' }),
         rows = [root],
         map = {},
@@ -220,7 +252,7 @@ async function restorePackage(id, manifestHash, selection) {
             });
         rows.push(make(1, n.title, fields, LotsPortableFormat.restore(n.source, n.language, map), map[n.id]));
         for (const t of n.tags) {
-            if (!tags.has(t)) tags.set(t, lib.all(5).find((tag) => tag.title === t) || make(5, t));
+            if (!tags.has(t)) tags.set(t, target.all(5).find((tag) => tag.title === t) || make(5, t));
             rows.push(make(6, '', { note_id: map[n.id], tag_id: tags.get(t).id }));
         }
         for (const b of n.books.slice(1)) memberships.push('member.' + map[n.id] + '.' + map[b]);
@@ -236,16 +268,15 @@ async function restorePackage(id, manifestHash, selection) {
         if (b.order?.length) put('order.' + map[b.id], b.order.map(id => map[id]).join(','));
     }
     for (const key of memberships) entries[key] = { v: '', t: stamp };
-    if (prefs.space !== 'personal') entries['place.' + root.id] = { v: prefs.space, t: stamp };
+    if (target.prefs.space !== 'personal') entries['place.' + root.id] = { v: target.prefs.space, t: stamp };
     if (Object.keys(entries).length > 2)
         rows.push(
             make(2, 'Lots of Notes Organization · Import', {
                 user_data: JSON.stringify({ [namespace]: entries }),
             }),
         );
-    for (const tag of tags.values()) if (!lib.get(tag.id)) rows.push(tag);
-    if (locked) throw Error('Unlock before restoring a backup.');
-    await lib.saveBatch(rows);
+    for (const tag of tags.values()) if (!target.get(tag.id)) rows.push(tag);
+    await target.saveBatch(rows);
     return root;
 }
 async function importZip() {
@@ -254,8 +285,20 @@ async function importZip() {
 async function importPortable(folder) {
     const id = folder ? await native('folder') : (await native('pick', { mime: 'application/zip' }))?.[0]?.id;
     if (!id) return;
-    const result = await native('unpack', { id }),
-        pkg = folder ? result.pkg : result;
+    return openBackup(folder, id);
+}
+async function openBackup(folder, id, password) {
+    let result;
+    try {
+        result = await native('unpack', { id, password });
+    } catch (e) {
+        if (e.message === 'Backup password required.' || e.message === 'Wrong backup password or damaged backup.') {
+            if (password) toast(e.message);
+            return backupPassword(false, value => openBackup(folder, id, value));
+        }
+        throw e;
+    }
+    const pkg = folder ? result.pkg : result;
     LotsPortableFormat.validate(pkg);
     const manifestHash = folder ? result.manifestHash : undefined;
     const warnings = [
@@ -286,7 +329,7 @@ async function importPortable(folder) {
                 control.disabled = true;
                 control.textContent = 'Checking files…';
                 try {
-                    await native('unpack', { id, verify: true, manifestHash });
+                    await native('unpack', { id, password, verify: true, manifestHash });
                     control.textContent = 'Verified · Nothing imported';
                 } finally {
                     checking = false;
@@ -298,7 +341,7 @@ async function importPortable(folder) {
                 if (checking) return toast('Wait for verification to finish.');
                 checking = true;
                 close();
-                await go((await restorePackage(id, manifestHash, pick.value)).id);
+                await go((await restorePackage(id, manifestHash, pick.value, password)).id);
             }),
             button('Cancel', close),
         ),

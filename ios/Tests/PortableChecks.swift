@@ -131,6 +131,28 @@ private func check(_ test: Bool, _ reason: String) throws {
     let restoredLong = try LibraryStore(directory:root.appendingPathComponent("long-name"))
     try restoredLong.importPortable(longBatch)
     try check(restoredLong.notebooks.contains(where:{$0.title==title}),"preserve long notebook names")
+    let vectorURL = URL(fileURLWithPath:#filePath).deletingLastPathComponent().deletingLastPathComponent()
+      .deletingLastPathComponent().appendingPathComponent("tests/portable-encryption.json")
+    let vector = try JSONDecoder().decode([String:String].self, from:Data(contentsOf:vectorURL))
+    let ciphertext = Data(base64Encoded:vector["fileBase64"]!)!
+    let cipher = try PortableCipher(password:vector["password"]!,header:ciphertext)
+    try check(try cipher.open(ciphertext,path:vector["path"]!) == Data(vector["plaintext"]!.utf8),"shared cipher vector")
+    try check((try? cipher.open(ciphertext,path:"renamed")) == nil,"path substitution")
+    let encrypted = root.appendingPathComponent("encrypted")
+    try fm.copyItem(at:folder,to:encrypted)
+    try pkg.encrypt(in:encrypted,password:vector["password"]!)
+    try check((try? PortableNotes.readPackage(at:encrypted,password:"incorrect")) == nil,"wrong password")
+    let (read,secret) = try PortableNotes.readPackage(at:encrypted,password:vector["password"]!)
+    try check(read == pkg && secret != nil, "encrypted manifest")
+    let encryptedRestore = try read.prepare(from:encrypted,cipher:secret)
+    defer { encryptedRestore.remove() }
+    try PortableNotes.testRestore(encryptedRestore)
+    let damaged = encrypted.appendingPathComponent(pkg.files[0].path)
+    var bytes = try Data(contentsOf:damaged)
+    bytes[bytes.count - 1] ^= 1
+    try bytes.write(to:damaged)
+    try check((try? read.prepare(from:encrypted,cipher:secret)) == nil,"damaged encrypted attachment")
+    print("PASS: renderer cipher interop, encrypted restore, tamper rejection")
     let asset = folder.appendingPathComponent(pkg.files[0].path)
     try "modified".write(to: asset, atomically: true, encoding: .utf8)
     do {

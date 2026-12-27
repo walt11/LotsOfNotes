@@ -352,6 +352,23 @@
 
   @main private struct JoplinProtocolChecks {
     @MainActor static func main() async throws {
+      do {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:url) }
+        let store = try LibraryStore(directory:url)
+        let book = try store.createNotebook(title:"Disposable")
+        for index in 0..<8 { _ = try store.createNote(notebookID:book.id,title:String(index)) }
+        for change in store.pendingSyncItems() { try store.acknowledgeSync(token:change.token) }
+        let deleting = [book.id:JoplinDeltaMutation.remove(book.id)]
+        let review = JoplinSync.review(deleting,in:store,account:"test",rescanning:true)
+        precondition(review?.possibleReset == true && review?.count == 9)
+        let note = store.notes.first!
+        try store.saveNote(id:note.id,title:"Updated",body:"local",expectedUpdatedAt:note.updatedAt)
+        let changed = JoplinSync.review(deleting,in:store,account:"test",rescanning:true)
+        precondition(changed != review)
+        precondition(JoplinSync.review([note.id:.remove(note.id)],in:store,account:"test",rescanning:false) == nil)
+        print("PASS: mass removal includes descendants and approval expires on edit")
+      }
       let initial = ["A", "B", "C"]
       for (next, expected) in [(["X","A","B","C"], "Added"), (["A","B","B","C"], "Added"),
                                (["C","A","B"], "Moved"), (["A","C"], "Removed")] {
@@ -567,6 +584,7 @@
       try await sync.stopSharing(notebookID: folderID)
       try require(ProtocolFixture.stoppedSharing, "notebook share not revoked")
       try await reliabilityChecks(server)
+      try await deletionSafetyChecks(server)
       try await automaticSyncChecks(server)
       try await renewalChecks(server)
       ProtocolFixture.encrypted = true
@@ -591,6 +609,40 @@
         "PASS: stock serialization, 40-note paged delta, on-demand files, local uploads, HTTP 412 conflict preservation, expired cursor reconciliation, immutable resource IDs, Wi-Fi policy, member roles, public link creation/revocation, and encryption write guard."
       )
     }
+    @MainActor static func deletionSafetyChecks(_ server:JoplinServer) async throws {
+      let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+      defer {
+        ProtocolFixture.deltaPages.removeAll()
+        try? FileManager.default.removeItem(at:root)
+      }
+      let session = JoplinCredentials(base:URL(string:"https://sync.example.test/base")!,
+        email:"qa",sessionID:token,userID:"user1")
+      let library = try LibraryStore(directory:root)
+      let book = try library.createNotebook(title:"Disposable")
+      for index in 0..<8 { _ = try library.createNote(notebookID:book.id,title:String(index)) }
+      for item in library.pendingSyncItems() { try library.acknowledgeSync(token:item.token) }
+      try library.setSyncCursor(session.account,for:"mobile-account")
+      try library.setSyncCursor("initial",for:session.account)
+      let engine = JoplinSync(store:library,client:server,readCredentials:{session},
+        writeCredentials:{ _ in },deleteCredentials:{})
+      let events:[[String:Any]] = library.notes.prefix(6).map { ["item_name":$0.id+".md","type":3] }
+      let pages:[[String:Any]] = [
+        ["items":Array(events.prefix(3)),"cursor":"middle","has_more":true],
+        ["items":Array(events.suffix(3)),"cursor":"done","has_more":false]
+      ]
+      ProtocolFixture.deltaPages = pages
+      do { try await engine.sync(); throw Failure.unexpected }
+      catch JoplinFault.message {}
+      guard let review = engine.deletionReview else { throw Failure.unexpected }
+      try require(review.count == 6 && library.notes.count == 8,"destructive pages committed before approval")
+      ProtocolFixture.deltaPages = pages
+      try await engine.approveDeletions(review)
+      try require(engine.deletionReview == nil && library.notes.count == 2 && library.recoveryDate != nil,
+        "approved removal did not preserve a snapshot")
+      try require(library.syncCursor(for:session.account) == "done","reviewed removal did not commit cursor")
+      print("PASS: two-page mass deletion held until confirmation, with database snapshot")
+    }
+
     @MainActor static func recoveryChecks(_ server: JoplinServer) async throws {
       let base = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
       defer { try? FileManager.default.removeItem(at:base) }

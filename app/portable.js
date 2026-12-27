@@ -11,15 +11,20 @@
   }
   const byteLength=text=>new TextEncoder().encode(text).length;
   function digest(core,str){return core.crypto.createHash('sha256').update(str).digest('hex')}
-  async function readFile(core,dir,relative,limit,output) {
+  async function readFile(core,dir,relative,limit,output,codec,writing) {
     const {fs,path}=core;
     const absolute=path.join(dir,relative);
     if(!absolute.startsWith(dir+path.sep)||await fs.realpath(absolute)!==absolute)fail('A file is outside the selected folder or is a link.');
     const h=await fs.open(absolute,fs.constants.O_RDONLY|fs.constants.O_NONBLOCK|fs.constants.O_NOFOLLOW);
     try{
       const st=await h.stat();
-      if(!st.isFile()||st.nlink!==1||st.size>limit)fail('Unexpected file type or size in portable export.');
-      if(!output)return await h.readFile();
+      if(!st.isFile()||st.nlink!==1||st.size>limit+(codec&&!writing?52:0))fail('Unexpected file type or size in portable export.');
+      if(!output){
+        const data=await h.readFile();
+        return codec?codec.open(relative,data):data;
+      }
+      if(output!==true)await core.reliability?.space(path.dirname(output),st.size+52);
+      if(codec)return await codec.transfer(h,st.size,writing||relative,output,!!writing);
       const hash=core.crypto.createHash('sha256'),dest=output===true?null:await fs.open(output,'wx',0o600);
       try{
         let size=0;
@@ -132,13 +137,28 @@
       }
     }
     await checkDestination();
+    await core.reliability?.space(root);
+    let codec;
+    if(backup?.sealed){
+      const session=await core.backupSecret('derive',backup.sealed);
+      if(!session)throw Object.assign(Error('Cannot unlock backup password.'),{code:'BACKUP_SECRET'});
+      codec=core.backupCodec.codec(session.key,session.salt);
+    }
+    function pathsFor(pkg){
+      const paths=fmt.paths(pkg);
+      if(codec){
+        for(const n of pkg.notes)paths[n.id]=n.path='Notes/'+n.id+'.md';
+        for(const f of pkg.files)paths[f.id]=f.path='Assets/'+f.id+'.bin';
+      }
+      return paths;
+    }
     const dir=await fs.mkdtemp(path.join(root,'.lots-portable-'));
     let published=false;
     try{
       for(const name of ['Source','Assets','Notes'])await fs.mkdir(path.join(dir,name),{mode:0o700});
       const sources=new Map(), files=new Map(), missing=new Set();
       if(backup)pkg.attachmentsIncluded=backup.attachments!==false;
-      const write=async(rel,data)=>{await fs.writeFile(path.join(dir,rel),data,{flag:'wx',mode:0o600})};
+      const write=async(rel,data)=>{await fs.writeFile(path.join(dir,rel),codec?codec.seal(rel,data):data,{flag:'wx',mode:0o600})};
       for(const [index,n] of rows.entries()){
         unlocked();
         backup?.progress?.('Checking note',index+1,rows.length);
@@ -175,14 +195,14 @@
           files.set(id,{item,note:n.id});
         }
       }
-      fmt.paths(pkg);
+      pathsFor(pkg);
       for(const [index,f] of pkg.files.entries()){
         unlocked();
         backup?.progress?.('Copying attachment',index+1,pkg.files.length);
         const {item,note}=files.get(f.id);
         const file=core.Resource.fullPath(item);
         try{
-          f.hash=await readFile(core,await fs.realpath(path.dirname(file)),path.basename(file),4294967294,path.join(dir,f.path));
+          f.hash=await readFile(core,await fs.realpath(path.dirname(file)),path.basename(file),4294967294,path.join(dir,f.path),codec,f.path);
         }catch(error){
           if(!backup||error.code!=='ENOENT')throw error;
           await fs.rm(path.join(dir,f.path),{force:true});
@@ -193,7 +213,7 @@
       }
       pkg.files=pkg.files.filter(f=>!missing.has(f.id));
       if(missing.size)pkg.missingFiles=missing.size;
-      const paths=fmt.paths(pkg),external=new Set(missing);
+      const paths=pathsFor(pkg),external=new Set(missing);
       let total=0;
       for(const [index,n] of pkg.notes.entries()){
         unlocked();
@@ -218,7 +238,7 @@
       await write('LotsOfNotes.json',manifest);
       if(backup){
         backup.progress?.('Verifying backup');
-        await (await openPackage(core,dir)).verify();
+        await (await openPackage(core,dir,codec)).verify();
         backup.progress?.('Finishing backup');
       }
       if((await planFor(scope,backup)).stamp!==stamp)fail('The selection changed. Start the export again.');
@@ -230,24 +250,31 @@
       const name=path.basename(dest);
       backup?.report?.({missing:missing.size,external:external.size});
       return scope.library ? {name,notes:rows.length,files:pkg.files.length,sharedBooks,skipped,exclusions} : name;
-    }finally{if(!published)await fs.rm(dir,{force:true,recursive:true})}
+    }finally{codec?.dispose();if(!published)await fs.rm(dir,{force:true,recursive:true})}
   }
-  async function choosePortable(core){
+  async function choosePortable(core,askPassword,defaultPath){
     unlocked();
-    const selected=await core.bridge.showOpenDialog({properties:['openDirectory'],title:'Choose the folder containing LotsOfNotes.json'});
+    const selected=await core.bridge.showOpenDialog({defaultPath,properties:['openDirectory'],title:'Choose the folder containing LotsOfNotes.json'});
     if(!selected?.length)return null;
-    return openPackage(core,await core.fs.realpath(selected[0]));
+    return openPackage(core,await core.fs.realpath(selected[0]),null,askPassword);
   }
-  async function openPackage(core,dir){
-    const read=(rel,limit=64*1024*1024,out)=>readFile(core,dir,rel,limit,out);
-    const manifest=await read('LotsOfNotes.json',16*1024*1024);
+  async function openPackage(core,dir,codec,askPassword){
+    const read=(rel,limit=64*1024*1024,out)=>readFile(core,dir,rel,limit,out,codec);
+    const raw=await readFile(core,dir,'LotsOfNotes.json',16*1024*1024+52);
+    if(!codec&&core.backupCodec?.encrypted(raw)){
+      const password=await askPassword?.();
+      if(!password)return null;
+      unlocked();
+      codec=await core.backupCodec.fromPassword(password,raw.subarray(8,24));
+    }
+    const manifest=codec?codec.open('LotsOfNotes.json',raw):raw;
     const original=JSON.parse(manifest.toString('utf8'));fmt.validate(original);
     const choices=[['Notebook',original.books],['Note',original.notes],['File',original.files]].flatMap(([kind,list])=>
       list.map(r=>({id:r.id,label:kind+' · '+(r.title||'Untitled')+' · '+r.id.slice(0,6)})));
     let started=false, running=false;
     return {count:original.notes.length,books:original.books.length,files:original.files.length,external:original.external.length,
       missing:original.missingFiles||0,withoutFiles:original.attachmentsIncluded===false,
-      choices,verify:()=>processPackage(true),restore:key=>processPackage(false,fmt.subset(original,key),key)};
+      choices,dispose:()=>codec?.dispose(),verify:()=>processPackage(true),restore:key=>processPackage(false,fmt.subset(original,key),key)};
     async function processPackage(verifyOnly, pkg=original,key){
       if(started||running)fail('This import has already started. Check the destination before trying again.');
       unlocked();
@@ -307,7 +334,7 @@
           const body=fmt.restore(new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(bytes),n.language,map);
           if(window.notesAPI.referenceIds({id:map[n.id],markup_language:n.language,body}).some(id=>!allowed.has(id)))
             fail('The package has an unresolved attachment reference. Choose a complete export.');
-          if(!verifyOnly)source.set(n.id,body);
+          if(!verifyOnly||core.reliability)source.set(n.id,body);
         }
         if(key) {
           const used=new Set();
@@ -326,7 +353,12 @@
           localFiles.set(f.id,file);
         }
         unlocked();
-        if(verifyOnly)return true;
+        if(verifyOnly){
+          core.reliability?.drill(pkg,map,source);
+          return true;
+        }
+        await window.LotsReliability?.checkpoint('restore');
+        unlocked();
         started=true;
         const api=window.notesAPI;
         if((await core.Folder.all({includeDeleted:false})).some(b=>b.title===restoring))

@@ -23,6 +23,7 @@ final class LibraryDatabase {
     do {
       sqlite3_busy_timeout(handle, 3000)
       try execute("PRAGMA synchronous=FULL")
+      try checkIntegrity(quick:true)
       try execute("CREATE TABLE IF NOT EXISTS version (schema INTEGER NOT NULL)")
       let version = try statement("SELECT schema FROM version LIMIT 1")
       let step = sqlite3_step(version)
@@ -126,6 +127,26 @@ final class LibraryDatabase {
     }
   }
   /// Deleted rows stay readable in free pages until the file is rebuilt.
+  func checkIntegrity(quick:Bool = false) throws {
+    let query = try statement(quick ? "PRAGMA quick_check(1)" : "PRAGMA integrity_check(1)")
+    defer { sqlite3_finalize(query) }
+    guard sqlite3_step(query) == SQLITE_ROW, let text = sqlite3_column_text(query,0),
+      String(cString:text) == "ok", sqlite3_step(query) == SQLITE_DONE else { throw LibraryError.damaged }
+  }
+
+  // SQLite creates one consistent image even when another scene is reading.
+  // Never copy an open database and its journal separately.
+  func snapshot(to target:URL) throws {
+    let query = try statement("VACUUM INTO ?")
+    defer { sqlite3_finalize(query) }
+    try bind(target.path,query,1)
+    guard sqlite3_step(query) == SQLITE_DONE else { throw failure() }
+    let file = try FileHandle(forWritingTo:target)
+    try file.synchronize()
+    try file.close()
+    try LibraryDatabase(url:target).checkIntegrity()
+  }
+
   func compact() throws { try execute("VACUUM") }
   // Narrow commits are used only by operations whose complete write set is
   // known. All modes use the same SQLite transaction and stale-writer guard.

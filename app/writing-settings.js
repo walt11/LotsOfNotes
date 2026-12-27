@@ -135,7 +135,13 @@
           <p data-backup-status role="status" style="white-space:pre-line;overflow-wrap:anywhere">Off</p>
           <button class="ln-button emphasis" type="button" data-open="library-backups">Set up backups…</button>
           <button class="ln-button" type="button" data-open="backup-now" hidden>Back up now</button>
-          <p>Copies are unencrypted. Choose a private local folder outside cloud storage. Keep Lots of Notes open and unlocked. Missed backups run when you return.</p>
+          <p>Enable password protection in backup settings. Choose a private local folder outside cloud storage. Keep Lots of Notes open and unlocked. Missed backups run when you return.</p>
+          <button class="ln-button" data-open="stop-backup" type="button" hidden>Stop after current file</button>
+          <h3>Library health</h3>
+          <button class="ln-button" data-open="library-health" type="button">Check library and attachments…</button>
+          <button class="ln-button" data-open="clean-cache" type="button">Clean eligible downloads</button>
+          <p>Before imports and notebook removal, local recovery points save eligible active note text without attachments. They use your library backup password when configured.</p>
+          <button class="ln-button" data-open="local-recovery" type="button">Restore a recovery point…</button>
           <h3>Restore a backup</h3>
           <p>Choose a dated folder to import a separate copy. Existing notes stay in place.</p>
           <button class="ln-button" type="button" data-open="verify-backup">Verify backup…</button>

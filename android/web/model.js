@@ -228,7 +228,13 @@ class Library {
             legacy.close();
         }
     }
+    snapshot(reason) {
+        if (this.db?.snapshot && this.rows.size && !this.db.snapshot(reason))
+            throw Error('Recovery copy failed. Free space before continuing.');
+    }
     async init() {
+        if (StoragePort.integrity && !StoragePort.integrity())
+            throw Error('Database check failed. Sync and changes have been stopped. Keep the app installed for recovery.');
         let after = '',
             hasSettings = false,
             migrating = false;
@@ -258,6 +264,24 @@ class Library {
         this.index();
         this.db = StoragePort;
         if (migrating) await this.save(this.prefs, ...this.rows.values());
+        if (this.db.journals) {
+            const raw = this.db.journals();
+            if (!raw) throw Error('Could not read the edit journal. Changes stopped.');
+            for (const entry of JSON.parse(raw)) {
+                const row = this.get(entry.id);
+                if (!row || row.type !== 1) continue;
+                if ((row.body !== entry.body || row.title !== entry.title || +row.f.markup_language !== entry.format)
+                    && !row.history?.some(h => h.time === entry.time && h.recovered)) {
+                    await this.save({ ...row, history: [{ ...entry, recovered: true }, ...(row.history || [])] });
+                }
+                this.db.journal(entry.id, '');
+            }
+        }
+        const build = this.db.build?.();
+        if (build && build > (this.prefs.lastBuild || 0) && location.hash !== '#safe') {
+            if (!migrating) this.snapshot('update');
+            await this.configure({ lastBuild: build });
+        }
     }
     index() {
         this.org = Object.create(null);
@@ -279,6 +303,11 @@ class Library {
     }
     // Large restored libraries must not exceed WebView's function argument limit.
     saveBatch(items) {
+        if (items.some(r => {
+            const previous = this.get(r.id);
+            return previous && !previous.removed && ((r.remove && !previous.base && previous.type === 1) ||
+                (r.dirty && (r.removed || (+r.f?.deleted_time && !+previous.f.deleted_time))));
+        })) this.snapshot('trash');
         const logs=new Map();
         const batch = items.map(item=>{
             if(item.remove) return [item.id,null];
@@ -427,9 +456,12 @@ class Library {
                 format: +r.f.markup_language || 1,
             });
         }
+        if (this.db?.journal && !this.db.journal(id, JSON.stringify({ id, title, body, format, time: Date.now() })))
+            throw Error('Edit journal could not be saved. Keep this note open and free storage.');
         await this.save(
             edit(r, { title, body, history: history.slice(0, 25) }, { markup_language: String(format) }),
         );
+        this.db?.journal?.(id, '');
     }
     tags(id) {
         return this.all(6)
@@ -733,7 +765,7 @@ class Library {
     // Fetch and hash before entering this synchronous staging pass. Read the
     // latest local rows, including edits made while the server was responding.
     // Later events in this page must see earlier ones, even for the same ID.
-    async applyPage(changes, unreadable, cursor) {
+    async applyPage(changes, unreadable, cursor, checkpoint = {}) {
         const pending = new Map();
         const deferredDeletes = new Set(this.prefs.deferredDeletes || []);
         const view = Object.create(this);
@@ -766,7 +798,7 @@ class Library {
                 unreadable.set(id, e.message);
             }
         }
-        const settings = {};
+        const settings = { ...checkpoint };
         if (view.prefs.locked.length !== this.prefs.locked.length) settings.locked = view.prefs.locked;
         if (cursor !== undefined) {
             if (cursor) settings.cursor = cursor;
@@ -1045,7 +1077,25 @@ function reconcileNote(local, { incoming, baseline, digest }, editing) {
         return null;
     const useTitle = local.title !== base.title && local.title !== incoming.title;
     const useBody = !sameBody(local, base) && !sameBody(local, incoming);
-    if ((useTitle && incoming.title !== base.title) || (useBody && !sameBody(incoming, base))) return null;
+    if (useTitle && incoming.title !== base.title) return null;
+    let mergedBody = local.body;
+    if (useBody && !sameBody(incoming, base)) {
+        // Only merge independent substitutions on unambiguous plain text lines.
+        // Rich text, moved lines, duplicate lines and markup require a review.
+        if ([base, local, incoming].some(r => +(r.f.markup_language || 1) !== 1 ||
+            r.body.length > 512000 || /[<>`|~*_[\\]|^ {4}|^\s*[-+#>]/m.test(r.body))) return null;
+        const [before, mine, theirs] = [base, local, incoming].map(r => r.body.split('\n'));
+        if (mine.length !== before.length || theirs.length !== before.length) return null;
+        const original = new Set(before);
+        if (original.size !== before.length) return null;
+        for (let i = 0; i < before.length; i++) {
+            if ((mine[i] !== before[i] && original.has(mine[i])) ||
+                (theirs[i] !== before[i] && original.has(theirs[i]))) return null;
+            if (mine[i] === before[i]) mine[i] = theirs[i];
+            else if (theirs[i] !== before[i] && theirs[i] !== mine[i]) return null;
+        }
+        mergedBody = mine.join('\n');
+    }
     const fields = {};
     for (const key of new Set([...Object.keys(local.f), ...Object.keys(base.f)])) {
         if (
@@ -1061,9 +1111,13 @@ function reconcileNote(local, { incoming, baseline, digest }, editing) {
     const current = { ...incoming, base: baseline, baseDigest: digest, history: local.history };
     if (!useTitle && !useBody && !Object.keys(fields).length) return current;
     if (useBody) fields.markup_language = local.f.markup_language || '1';
+    if (useBody && mergedBody !== local.body) {
+        current.history = [{ title: local.title, body: local.body, format: 1, time: Date.now() },
+            ...(local.history || [])].slice(0,25);
+    }
     const next = edit(
         current,
-        { title: useTitle ? local.title : incoming.title, body: useBody ? local.body : incoming.body },
+        { title: useTitle ? local.title : incoming.title, body: useBody ? mergedBody : incoming.body },
         fields,
     );
     return { ...next, paused: local.paused };
@@ -1145,7 +1199,7 @@ async function fetchPage(call, work, report) {
 }
 function checked(result) {
     if (!(result.status >= 200 && result.status < 300))
-        throw Error(
+        throw Object.assign(Error(
             'Server returned HTTP ' +
                 result.status +
                 '. ' +
@@ -1153,7 +1207,7 @@ function checked(result) {
                     ([401, 403].includes(result.status)
                         ? 'Check your session and notebook permissions.'
                         : 'Please retry.')),
-        );
+        ), { retryAfter: result.retryAfter });
     return result;
 }
 // Weak ETags cannot guard If-Match. Compare again just before mutation
@@ -1172,6 +1226,13 @@ async function checkRevision(call, id, before) {
     before.modified = current.modified;
 }
 async function synchronize(lib, call, progress, status) {
+    if (lib.db?.room && !lib.db.room(0)) throw Error('Low storage. Free space to resume sync.');
+    if (call.identity) {
+        const identity = await call.identity();
+        if (!identity || (lib.prefs.identity && lib.prefs.identity !== identity))
+            throw Error('Server account changed. Reconnect the original account.');
+        if (!lib.prefs.identity) await lib.configure({ identity });
+    }
     const info = JSON.parse(checked(await call('info')).body);
     if (
         info.version !== 3 ||
@@ -1187,26 +1248,54 @@ async function synchronize(lib, call, progress, status) {
         if (updates.length)
             await lib.save(...updates.map((r) => ({ ...r, writableShare: lib.grants.has(r.f.share_id) })));
     }
-    const seen = new Set([lib.prefs.cursor || '']),
+    const checkpoint = lib.prefs.rescan;
+    const seen = new Set([checkpoint?.cursor || lib.prefs.cursor || '']),
         unreadable = new Map();
     const deletions = new Set(lib.prefs.deferredDeletes || []);
     // An update on a later page can supersede a deferred deletion. Keep
     // pending reads durable, but wait for current deltas before retrying.
     const retry = new Set(lib.prefs.unreadable || []);
     for (const id of retry) unreadable.set(id, 'Waiting to retry this item.');
-    let batch = 0, cursor = lib.prefs.cursor || '', rescan;
+    // Hold destructive changes across page boundaries and interrupted passes.
+    // IDs, cursor and remaining rescan work commit in one SQLite transaction.
+    const held = new Set(lib.prefs.held || []), ready = new Map();
+    const hard = new Set(lib.prefs.hardRemovals || []);
+    const stage = async (changes, cursor, rescan) => {
+        const regular = [];
+        for (const change of changes) {
+            const local = lib.get(change.id);
+            if (local?.base && !local.removed && !+local.f.deleted_time &&
+                (change.incoming === null || +change.incoming?.f.deleted_time > 0)) {
+                held.add(change.id);
+                if (change.incoming === null) hard.add(change.id);
+                else hard.delete(change.id);
+                ready.set(change.id, change);
+            } else {
+                held.delete(change.id);
+                hard.delete(change.id);
+                ready.delete(change.id);
+                regular.push(change);
+            }
+        }
+        await lib.applyPage(regular, unreadable, cursor, { held: [...held], hardRemovals: [...hard], rescan });
+    };
+    let retryCheckpoint = !!checkpoint;
+    let batch = 0, cursor = checkpoint?.cursor || lib.prefs.cursor || '',
+        rescan = checkpoint ? new Set(checkpoint.remaining) : undefined;
     for (;;) {
         const label = 'Batch ' + ++batch;
         status?.('Loading batch ' + batch);
         const reply = await fetchSyncRead(call, 'delta', { cursor });
-        if (!rescan && cursor && reply.status === 400 && reply.code === 'resyncRequired') {
+        if ((!rescan || retryCheckpoint) && cursor && reply.status === 400 && reply.code === 'resyncRequired') {
             // Keep the expired cursor on disk until reconciliation finishes.
             // Interrupted rescans must not lose the set of unmatched server IDs.
+            retryCheckpoint = false;
             rescan = new Set([...lib.rows.values()].filter(r => r.base).map(r => r.id));
             seen.clear();
             cursor = '';
             continue;
         }
+        retryCheckpoint = false;
         const page = JSON.parse(checked(reply).body);
         if (!Array.isArray(page?.items) || ![undefined, false, true, 0, 1].includes(page.has_more))
             throw Error('Invalid delta page.');
@@ -1244,7 +1333,8 @@ async function synchronize(lib, call, progress, status) {
             }
         }
         for (const change of changes) retry.delete(change.id);
-        await lib.applyPage(changes, unreadable, rescan && page.has_more ? lib.prefs.cursor : next);
+        await stage(changes, rescan && page.has_more ? lib.prefs.cursor : next,
+            rescan && page.has_more ? { cursor: next, remaining: [...rescan] } : null);
         cursor = next;
         if (work.length) progress();
         if (!page.has_more) break;
@@ -1252,7 +1342,28 @@ async function synchronize(lib, call, progress, status) {
     if (retry.size) {
         const work = [...retry].map(id => ({ id, deleted: deletions.has(id) }));
         const retryChanges = await fetchPage(call, work, (done, total) => status?.('Retrying', done, total));
-        await lib.applyPage(retryChanges, unreadable, lib.prefs.cursor || '');
+        await stage(retryChanges, lib.prefs.cursor || '', null);
+        progress();
+    }
+    if (held.size || lib.prefs.removalReview) {
+        const pending = [...held].filter(id => !ready.has(id)).map(id => ({ id, deleted: hard.has(id) }));
+        for (const change of await fetchPage(call, pending, (n,total) => status?.('Reviewing removals', n,total)))
+            ready.set(change.id, change);
+        const removals = [...ready.values()].filter(c => c.incoming === null || +c.incoming?.f.deleted_time > 0);
+        const affectedNotes = removals.filter(c => lib.get(c.id)?.type === 1).length;
+        if (removals.length && (lib.prefs.removalReview || removals.length >= 50 ||
+            (removals.length >= 5 && removals.length * 5 >= lib.rows.size) ||
+            (affectedNotes >= 5 && affectedNotes * 5 >= lib.all(1).length))) {
+            const rows = removals.map(c => [c.id, c.digest, lib.get(c.id)?.base]).sort();
+            const digest = await hash(JSON.stringify([lib.prefs.identity, rows]));
+            if (lib.prefs.removalApproval !== digest) {
+                await lib.configure({ removalReview: { digest, count: removals.length }, removalApproval: null });
+                throw Error('Review ' + removals.length + ' server removals before continuing.');
+            }
+            lib.snapshot('removals');
+        }
+        await lib.applyPage([...ready.values()], unreadable, lib.prefs.cursor || '',
+            { held: [], hardRemovals: [], removalReview: null, removalApproval: null });
         progress();
     }
     const issues = [...unreadable].map(([id, message]) => ({ id, message }));
@@ -1266,7 +1377,9 @@ async function synchronize(lib, call, progress, status) {
                 (a.removed ? -1 : 1) * (lib.ancestors(a).length - lib.ancestors(b).length),
         );
         if (pending.length) status?.('Checking uploads');
+        let uploadIndex = 0;
         for (let row of pending) {
+            status?.('Uploading', uploadIndex++, pending.length);
             if (lib.get(row.id) !== row || unreadable.has(row.id) || row.paused) continue;
             const dependencies = [row.f.parent_id, row.f.note_id, row.f.tag_id].filter(Boolean);
             if (row.type === 1)

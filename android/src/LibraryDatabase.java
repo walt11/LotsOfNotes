@@ -15,6 +15,8 @@ final class LibraryDatabase extends SQLiteOpenHelper {
 
     private static LibraryDatabase instance;
     private long owner;
+    private final File space;
+    private int version;
 
     static synchronized Port attach(Context context) {
         if (instance == null) instance = new LibraryDatabase(context.getApplicationContext());
@@ -27,6 +29,9 @@ final class LibraryDatabase extends SQLiteOpenHelper {
         super(context, "lots-library.db", null, 1, db -> {
             throw new SQLiteDatabaseCorruptException("Library needs recovery");
         });
+        space = context.getFilesDir();
+        try { version = context.getPackageManager().getPackageInfo(context.getPackageName(),0).versionCode; }
+        catch (Exception ignored) { version = 0; }
     }
 
     @Override
@@ -55,14 +60,115 @@ final class LibraryDatabase extends SQLiteOpenHelper {
         }
 
         @JavascriptInterface
-        public String read(String after) {
+        public int build() { return version; }
+
+        @JavascriptInterface
+        public boolean room(long requested) {
+            return requested >= 0 && space.getUsableSpace() - (32L << 20) > requested;
+        }
+
+        @JavascriptInterface
+        public boolean integrity() {
+            synchronized (LibraryDatabase.this) {
+                if (token != owner) return false;
+                try {
+                    SQLiteDatabase db = getWritableDatabase();
+                    try (Cursor c = db.rawQuery("PRAGMA quick_check", null)) {
+                        if (!c.moveToFirst() || !"ok".equals(c.getString(0)) || c.moveToNext()) return false;
+                    }
+                    db.execSQL("CREATE TABLE IF NOT EXISTS recovery (stamp INTEGER, reason TEXT, id TEXT, part INTEGER, data BLOB, PRIMARY KEY(stamp,id,part))");
+                    db.execSQL("CREATE TABLE IF NOT EXISTS drafts (id TEXT PRIMARY KEY, data BLOB)");
+                    return true;
+                } catch (Exception e) { return false; }
+            }
+        }
+
+        @JavascriptInterface
+        public boolean snapshot(String reason) {
+            synchronized (LibraryDatabase.this) {
+                if (token != owner || !reason.matches("import|removals|manual|update|trash")) return false;
+                try {
+                    SQLiteDatabase db = getWritableDatabase();
+                    try (Cursor c = db.rawQuery("SELECT coalesce(sum(length(data)),0) FROM library", null)) {
+                        if (!c.moveToFirst() || !room(2*c.getLong(0))) return false;
+                    }
+                    db.beginTransaction();
+                    try {
+                        db.execSQL("INSERT INTO recovery SELECT ?,?,id,part,data FROM library",
+                            new Object[]{ System.currentTimeMillis(), reason });
+                        db.execSQL("DELETE FROM recovery WHERE stamp NOT IN (SELECT DISTINCT stamp FROM recovery ORDER BY stamp DESC LIMIT 3)");
+                        db.setTransactionSuccessful();
+                    } finally { db.endTransaction(); }
+                    return true;
+                } catch (Exception e) { return false; }
+            }
+        }
+
+        @JavascriptInterface
+        public String copies() {
+            synchronized (LibraryDatabase.this) {
+                if (token != owner) return null;
+                try (Cursor c = getReadableDatabase().rawQuery(
+                    "SELECT stamp,reason FROM recovery GROUP BY stamp,reason ORDER BY stamp DESC", null)) {
+                    JSONArray list = new JSONArray();
+                    while (c.moveToNext()) list.put(new JSONArray().put(c.getLong(0)).put(c.getString(1)));
+                    return list.toString();
+                } catch (Exception e) { return null; }
+            }
+        }
+
+        // Separate durable write. A failed note commit leaves this draft in place.
+        @JavascriptInterface
+        public boolean journal(String id, String text) {
+            synchronized (LibraryDatabase.this) {
+                if (token != owner || !id.matches("[a-fA-F0-9]{32}")) return false;
+                try {
+                    SQLiteDatabase db = getWritableDatabase();
+                    if (text.isEmpty()) db.delete("drafts", "id=?", new String[]{id});
+                    else db.execSQL("INSERT OR REPLACE INTO drafts VALUES(?,?)",
+                        new Object[]{ id, text.getBytes(StandardCharsets.UTF_8) });
+                    return true;
+                } catch (Exception e) { return false; }
+            }
+        }
+
+        @JavascriptInterface
+        public String journals() {
+            synchronized (LibraryDatabase.this) {
+                if (token != owner) return null;
+                // Split drafts into chunks smaller than CursorWindow's limit.
+                try (Cursor ids = getReadableDatabase().rawQuery("SELECT id,length(data) FROM drafts", null)) {
+                    StringBuilder result = new StringBuilder("[");
+                    while (ids.moveToNext()) {
+                        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+                        for (int pos = 1; pos <= ids.getInt(1); pos += 524288) {
+                            try (Cursor c = getReadableDatabase().rawQuery("SELECT substr(data,?,524288) FROM drafts WHERE id=?",
+                                new String[]{ Integer.toString(pos), ids.getString(0) })) {
+                                if (!c.moveToFirst()) return null;
+                                bytes.write(c.getBlob(0));
+                            }
+                        }
+                        if (result.length() > 1) result.append(',');
+                        result.append(bytes.toString("UTF-8"));
+                    }
+                    return result.append(']').toString();
+                } catch (Exception e) { return null; }
+            }
+        }
+
+        @JavascriptInterface
+        public String read(String after) { return archived(after, 0); }
+
+        @JavascriptInterface
+        public String archived(String after, long stamp) {
             synchronized (LibraryDatabase.this) {
                 if (token != owner) return null;
                 try (
                     Cursor cursor = getReadableDatabase()
                         .rawQuery(
-                            "SELECT id,part,data FROM library WHERE id>? ORDER BY id,part",
-                            new String[] { after }
+                            stamp == 0 ? "SELECT id,part,data FROM library WHERE id>? ORDER BY id,part" :
+                                "SELECT id,part,data FROM recovery WHERE stamp=? AND id>? ORDER BY id,part",
+                            stamp == 0 ? new String[]{after} : new String[]{Long.toString(stamp), after}
                         )
                 ) {
                     StringBuilder result = new StringBuilder("[");

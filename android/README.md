@@ -42,7 +42,7 @@ The SDK-only project uses JDK 17, Android SDK Platform 35, Build Tools 35.0.0, P
 
 ```sh
 android/build.sh
-node --test android/tests/model.cjs
+node --test android/tests/model.cjs android/tests/backup-cipher.cjs
 node ios/Tests/E2EEInterop.cjs android/tests/interop.cjs
 ```
 
@@ -108,3 +108,14 @@ The local conflict copy stays recoverable in Trash until it is emptied. **Keep b
 ## Organization settings recovery
 
 Android merges settings from matching private records by their individual timestamps, including removed settings. In Sync and recovery, tap the organization error or the waiting row to open Repair and sync. Repair rechecks the server before updating the local record. A missing, previously synced record can be recreated under a fresh ID. Incompatible records are left untouched.
+
+
+## Recovery and diagnostics
+
+Open **Sync and recovery → Library health and recovery copies**. The database check runs SQLite quick_check. Sync keeps a local history of up to 30 timestamps, durations, foreground/background flags and outcomes. It records no note bodies or server credentials in that history. Estimates cover the current batch only. Automatic retries use bounded exponential backoff and server retry hints. Repeated interrupted launches or a detected downgrade offer an offline start. Android controls installation and rollback.
+
+- The edit journal saves a separate draft before committing editor changes. Startup moves interrupted edits into local note history for review.
+- The app keeps three database copies in the same private SQLite file. It takes copies before portable imports, qualifying destructive changes and build upgrades. Restore a private note as a new copy. Attachment bytes are separate. These copies cannot recover device loss or total database failure.
+- Server removals are held across pages and interrupted syncs. Review is required at 50 items or at least five affecting 20% of items or notes. A changed removal set requires fresh approval. Sync compares the saved server URL and user binding before fetching changes.
+- Library comparison checks clean private records against their server revisions. A mismatch is queued for rechecking when the server still has the item. Verify and repair downloads compares local SHA-256 receipts. It refreshes damaged downloads only with matching server content, and preserves uncertain files. Checks use bandwidth.
+- Portable export rehearses restoration with temporary records and reads the finished archive back through the verifier. Optional password protection encrypts each file with authenticated encryption. Paths remain visible and Android supports up to 16 MiB per encrypted entry. Keep a copy of the password separately.

@@ -273,7 +273,7 @@
     const n=paneNote;
     if (!n || change?.id!==n.id || !window.LotsPrivacy.canAccessNote(n.id,n.notebookId))return;
     try {
-      drafts.edit({...change,origin:{book:n.notebookId,shared:false}},n.updatedAt);
+      drafts.edit({...change,origin:{book:n.notebookId,shared:false}},n.updatedAt,n);
       paneIPC.send("lots:writing-pane",{message:drafts.failure(n.id) || "Draft saved locally"});
     } catch(error){ paneIPC.send("lots:writing-pane",{message:error.message});report(error); }
   });
@@ -790,8 +790,22 @@
       'No successful sync recorded this session.';
     panel.querySelector('strong').textContent = info.summary;
     panel.querySelector('p').textContent = info.reason;
-    panel.querySelector('small').textContent = state.sync.configured ? complete : '';
+    const health=window.LotsHealthSync?.();
+    const lines=[complete];
+    if (health?.running) {
+      lines.push(health.read+' of '+health.total+' known items checked · '+health.sent+' uploaded · '+health.received+' downloaded');
+      if (health.stalled) lines.push('No progress for three minutes. You can stop and retry safely.');
+      else if (health.read>=5 && health.started && health.total>health.read) {
+        const seconds=(Date.now()-health.started)*(health.total-health.read)/health.read/1000;
+        if (seconds>0) lines.push('About '+Math.ceil(seconds)+'s left in this batch');
+      }
+    } else if (health?.retryAt) lines.push('Automatic retry after '+new Date(health.retryAt).toLocaleTimeString());
+    panel.querySelector('small').textContent = state.sync.configured ? lines.join(' · ') : '';
     const choices = [
+      ['review-deletion',health?.pending && !state.sync.running && 'Review '+health.pending.count+' deletions'],
+      ['stop-sync',health?.stalled && 'Stop stalled sync'],
+      ['check-versions',state.sync.configured && !state.sync.running && !health?.pending && 'Check server copies…'],
+      ['sync-log',health?.events.length && 'Recent sync activity…'],
       ['recover',info.waiting && 'Recover a draft ('+info.waiting+')'],
       ['conflicts',info.count && 'Review local conflicts ('+info.count+')'],
       ['pending',info.pending && 'Review notes waiting for sync ('+info.pending+')'],
@@ -1866,13 +1880,16 @@
     updatePaneLimits();
     renderEditor();
   }
-  let backupRunning = false, backupProgress = '';
+  window.LotsRecoverySecret=()=>prefs.backups?.library?.sealed;
+  let backupRunning = false, backupProgress = '', stopBackup=false;
   function nextBackup(config) {
     return (config.last || config.scheduledAt || 0) + config.hours * 3600000;
   }
   function backupAdvice(error) {
     // Translate to fixed text. Native error strings can include personal paths.
     const message = String(error?.message || '');
+    if (error?.code === 'BACKUP_SECRET') return 'Unlock Keychain or set a new backup password. No unencrypted backup was created.';
+    if (error?.code === 'STOPPED') return 'Stopped safely. Previous copies are unchanged.';
     if (error?.code === 'BACKUP_MISSING') return 'Backup folder not found. Reconnect the drive or use Choose folder to set a new location.';
     if (error?.code === 'BACKUP_ACCESS') return 'Cannot access the backup folder. Check permissions or use Choose folder to set a new location.';
     if (error?.code === 'ENOSPC') return 'Free space on the backup disk and retry.';
@@ -1893,11 +1910,15 @@
     const now = root.querySelector('[data-open="backup-now"]');
     now.hidden = !config?.folder;
     now.disabled = backupRunning;
+    const stop=root.querySelector('[data-open="stop-backup"]');
+    if(stop){stop.hidden=!backupRunning;stop.disabled=stopBackup;}
     const edit = root.querySelector('[data-open="library-backups"]');
     edit.disabled = backupRunning;
     edit.textContent = config?.folder ? 'Manage backups…' : 'Set up backups…';
     const lines = [({1:'Hourly',24:'Daily',168:'Weekly'})[config?.hours] || 'Off'];
     if (config?.folder) {
+      lines.push(config.sealed?'Password protected':'Unencrypted');
+      if(config.tested)lines.push('Restore checked · '+new Date(config.tested).toLocaleString());
       lines.push("Destination set · View folder in Manage backups");
       if (config.last) {
         lines.push('Last backup · '+new Date(config.last).toLocaleString());
@@ -1918,8 +1939,18 @@
   async function runBackup(id,config) {
     if (backupRunning) throw Error('A backup is already in progress.');
     backupRunning = true;
+    stopBackup=false;
+    let heartbeat=Date.now();
+    const watchdog=setInterval(()=>{
+      if(Date.now()-heartbeat>120000&&!stopBackup){
+        backupProgress='Waiting for a response. Check the drive or network, or stop after the current file.';
+        showBackupStatus();
+      }
+    },15000);
     let lastUpdate = 0, lastStage;
     const progress = (stage,index,total) => {
+      if(stopBackup)throw Object.assign(Error('Backup stopped.'),{code:'STOPPED'});
+      heartbeat=Date.now();
       const now = Date.now();
       if (stage === lastStage && index !== total && now-lastUpdate < 300) return;
       lastStage = stage;
@@ -1949,6 +1980,7 @@
       }
       delete config.advice;
       config.last = Date.now();
+      config.tested=config.last;
       config.name = name;
       config.failed = false;
       const history=[name,...(config.history||[])];
@@ -1959,6 +1991,7 @@
       config.advice = backupAdvice(error);
       throw error;
     } finally {
+      clearInterval(watchdog);
       backupRunning = false;
       config.attempt = Date.now();
       stored();
@@ -1984,7 +2017,7 @@
     let destination = existing;
     const status = existing.last ? new Date(existing.last).toLocaleString() : 'No completed backup';
     const scope = library ? 'Private and shared notebooks across all spaces' : escape(notebookPath(id))+' and nested notebooks';
-    const close = modal(library ? 'Automatic backups' : 'Local backups','<p>'+scope+'. Copies are unencrypted. Choose a private local folder.</p>'+
+    const close = modal(library ? 'Automatic backups' : 'Local backups','<p>'+scope+'. Choose a private local folder.</p>'+
       (existing.warning?'<p role="alert">'+escape(existing.warning)+'</p>':'')+
       '<p>Last snapshot · '+escape(status)+(existing.failed?' · Latest attempt failed':'')+'</p>'+
       '<p role="alert" data-folder-error'+(existing.failed && existing.advice?'':' hidden')+'>'+escape(existing.advice||'')+'</p>'+
@@ -1993,6 +2026,10 @@
       '<label>While open and unlocked<select name="hours">'+[[0,'Off'],[1,'Hourly'],[24,'Daily'],[168,'Weekly']].map(([v,t])=>'<option value="'+v+'" '+(v===(existing.hours ?? (library ? 24 : 0))?'selected':'')+'>'+t+'</option>').join('')+'</select></label>'+
       '<label>Recent copies before archiving<select name="keep">'+[3,10,30,90].map(v=>'<option '+(v===(existing.keep||10)?'selected':'')+'>'+v+'</option>').join('')+'</select></label>'+
       '<label><input type="checkbox" name="attachments" '+(existing.attachments===false?'':'checked')+'> Include attachments (otherwise restored file links will be disconnected)</label>'+
+      '<label><input type="checkbox" name="encrypt" '+(existing.sealed?'checked':'')+'> Password protect new copies</label>'+
+      '<div data-password hidden><p>Save the password separately. Keychain protects the saved password on this Mac. Earlier copies keep their original protection.</p>'+
+      '<label>'+(existing.sealed?'New password (leave blank to keep)':'Password (12 or more characters)')+'<input name="secret" type="password" autocomplete="new-password" maxlength="512"></label>'+
+      '<label>Repeat password<input name="repeat" type="password" autocomplete="new-password" maxlength="512"></label></div>'+
       '<label><input type="checkbox" name="now" '+(library&&!existing.folder?'checked':'')+'> Back up now</label>'+
       '<details><summary>Recent copies</summary>'+ (existing.history||[]).map(name=>'<p>'+escape(name)+'</p>').join('')+
       '<p>Older copies move to Archived snapshots and stay on disk.</p></details>'+
@@ -2003,6 +2040,17 @@
         if (!destination.folder && (hours || values.get('now'))) throw Error('Choose a backup folder before saving.');
         if (backupRunning) throw Error('Wait for the current backup to finish.');
         const config={...destination,hours,keep,attachments};
+        if(values.has('encrypt')){
+          const secret=values.get('secret');
+          if(secret!==values.get('repeat'))throw Error('The passwords must match.');
+          if(secret.length<12&&(secret||!existing.sealed))throw Error('Use at least 12 characters.');
+          config.sealed=secret?await window.LotsExport.protectBackup(secret):existing.sealed;
+          if(!config.sealed)throw Error('Unlock Keychain and try again. Backup settings have not changed.');
+        }else{
+          if(existing.sealed&&!window.confirm('Save future copies without password protection?'))throw Error('Settings unchanged.');
+          delete config.sealed;
+        }
+        if(backupRunning||!form.isConnected)throw Error('Open backup settings again.');
         // Respect an unchecked “Back up now” on first setup.
         if (hours && !config.last && !values.has('now') && (!existing.hours || !config.scheduledAt))
           config.scheduledAt = Date.now();
@@ -2020,6 +2068,7 @@
     const picker = form.querySelector('[data-folder]');
     const save = form.querySelector('[type=submit]');
     function validate() {
+      form.querySelector('[data-password]').hidden=!form.elements.encrypt.checked;
       save.disabled = picker.disabled || (!destination.folder && (form.elements.hours.value !== '0' || form.elements.now.checked));
     }
     form.onchange = validate;
@@ -2631,6 +2680,7 @@
       (target.shared ? '<p>This change will also affect everyone sharing the notebook.</p>' : ''),
       'Move to Trash', async () => {
         try {
+          await window.LotsReliability?.checkpoint('notebook');
           await api.trashNotebook(id,async ids=>{
             if (paneNote && ids.includes(paneNote.id)) dismissPane();
             await Promise.all(ids.filter(key=>drafts.pending(key)).map(key=>drafts.flush(key)));
@@ -2740,7 +2790,7 @@
     }
     return close;
   }
-  function compareConflict(note) {
+  async function compareConflict(note) {
     if (!note?.conflict || note.protected || note.privacyLocked || note.trashed) return;
     const current = state.linkSources.find(n=>n.id===note.conflictOriginalId && !n.trashed && !n.protected && !n.privacyLocked &&
       window.LotsPrivacy.canAccessNote(n.id,n.notebookId));
@@ -2771,6 +2821,9 @@
       !row.trashed && !row.readOnly && !window.LotsPrivacy.isNoteProtected(row.id) && privateNotebook(book(row.notebookId)) &&
       row.notebookId===note.notebookId && row.markupLanguage===note.markupLanguage && !drafts.pending(row.id);
     const merge = allow && eligible(current);
+    const base = merge && await api.conflictBase(note.id,current.id);
+    if (!window.LotsPrivacy.canAccessNote(note.id,note.notebookId) || (current && !window.LotsPrivacy.canAccessNote(current.id,current.notebookId))) return;
+    const combined=merge && window.LotsConflict.mergeIndependent(base,current,note);
     const controls = diff.changes.length ?
       '<div class="ln-change-nav"><span role="status" data-compare-index></span>'+
         (diff.changes.length>1?'<button type="button" class="ln-button" data-next-change>Next change</button>':'')+'</div>' :
@@ -2780,7 +2833,7 @@
       side('Local copy',note,left,diff.local)+(ids.size?'<div class="ln-review-files"><strong>Attachments</strong><ul></ul></div>':'')+'</div><p>'+
       (allow?'Keep both creates a separate note in '+escape(notebookPath(note.notebookId))+'. Both originals stay intact.':
         'This notebook is shared, protected or read only. The originals will stay intact.')+'</p>'+
-      (merge?'<label><input type="checkbox" name="merge-copy"> Combine both versions in the new note, current version first</label>':''),
+      (merge?'<label><input type="checkbox" name="merge-copy"> '+(combined?'Merge independent edits into a new copy':'Combine both versions in the new note, current version first')+'</label>':''),
       allow?'Keep both':'Done',allow?async data=>{
         const fresh=window.LotsPrivacy.filterSnapshot(await api.snapshot());
         const row = fresh.notes.find(r=>r.id===note.id);
@@ -2793,8 +2846,8 @@
           if (!merge || !eligible(other) || other.id!==current.id || other.body!==current.body ||
               other.title!==current.title || other.updatedAt!==current.updatedAt || row.markupLanguage!==note.markupLanguage)
             throw Error('The other version changed. Review both versions again.');
-          text=other.body+(row.markupLanguage===1?'\n\n---\n\n## Local version\n\n':'<hr><h2>Local version</h2>')+row.body;
-          title=pretty(other.title)+' (merged)';
+          text=combined ? combined.body : other.body+(row.markupLanguage===1?'\n\n---\n\n## Local version\n\n':'<hr><h2>Local version</h2>')+row.body;
+          title=pretty(combined ? combined.title : other.title)+' (merged)';
         }
         const id=await api.createNote(row.notebookId,title,text,row.markupLanguage,'');
         await refresh(); findNote(id);
@@ -3023,16 +3076,34 @@
         if (location && !root.hidden) notify('Saved Markdown with files and folders in '+location+'.');
         return;
       }
+      case 'stop-backup':
+        stopBackup=true;showBackupStatus();return;
+      case 'clean-cache':
+        await window.LotsReliability.clean();
+        return notify('Cache check finished. Only eligible downloads with verified server copies can be removed.');
+      case 'library-health': {
+        notify('Checking the database and downloaded files…');
+        const h=await window.LotsReliability.health();
+        if(window.LotsPrivacy.status().appLocked)return;
+        return modal('Library health','<p>'+(h.healthy?'Database check passed':'Database needs attention. Preserve your profile before making changes.')+
+          '</p><p>'+h.orphan+' notes without notebooks · '+h.available+' MB free · '+h.points+' recovery points</p>'+
+          '<p>'+h.checked+' cached downloads checked · '+h.missing+' missing · '+h.changed+' changed</p>'+
+          '<p>Open missing attachments to download them again. Compare changed files with a backup before replacing them.</p>','Done');
+      }
+      case 'local-recovery':
       case 'verify-backup':
       case 'import-portable': {
-        const plan = await window.LotsExport.choosePortable();
+        const folder=action==='local-recovery'?await window.LotsReliability.directory():undefined;
+        const plan = await window.LotsExport.choosePortable(()=>new Promise(resolve=>modal('Unlock backup',
+          '<label>Password<input name="password" type="password" autocomplete="off" required></label>',
+          'Unlock',values=>resolve(values.get('password')),{onClose:()=>resolve(null)})),folder);
         if (!plan) return;
         const warning=(plan.missing?'<p>Incomplete snapshot · '+Number(plan.missing)+' missing file or link target(s).</p>':'')+
           (plan.withoutFiles?'<p>Attachments were intentionally excluded.</p>':'');
         if(action==='verify-backup'){
           notify('Checking backup files…');
-          await plan.verify();
-          return modal('Backup verification',warning+'<p>Checksums match for '+plan.count+' notes and '+plan.files+
+          try{await plan.verify();}finally{plan.dispose?.();}
+          return modal('Backup verification',warning+'<p>Test restore and checksums passed for '+plan.count+' notes and '+plan.files+
             ' files in '+plan.books+' notebooks. No changes were made.</p><p>'+plan.external+' external link destinations will be disconnected on restore.</p>','Done');
         }
         return modal('Import Markdown with files and folders',warning+'<p>Import '+Number(plan.count)+' notes and '+Number(plan.files)+
@@ -3047,7 +3118,7 @@
             await refresh();
             selectView('book',folderId);
             notify(selected?'Selection restored as a new copy.':'Imported '+plan.count+' notes and '+plan.files+' files.');
-          });
+          },{onClose:()=>plan.dispose?.()});
       }
       case 'export-md':
       case 'export-html':
@@ -3564,8 +3635,56 @@
         return;
       case 'keep-both': return compareConflict(n);
       case 'search-spaces': return searchSpaces();
+      case 'review-deletion': {
+        const request=window.LotsAccount.reviewDeletion();
+        const scope=request.direction==='incoming'?'on this Mac from the server':
+          request.direction==='trash'?'to the server Trash':'permanently on the server';
+        return modal('Review bulk deletion','<p>Sync will apply '+request.count+' note or notebook deletions '+scope+
+          '. These changes can affect other devices. If unexpected, cancel and verify your backups first.</p>'+
+          '<label><input type="checkbox" required> I expected these deletions</label>', 'Allow and sync',async()=>{
+            await flushDrafts();
+            request.approve();
+            await act('sync');
+          },{destructive:true});
+      }
+      case 'stop-sync':
+        window.LotsAccount.cancelSync();
+        notify('Stop requested. Waiting for the current operation to finish.');
+        return;
+      case 'sync-log': {
+        const events=window.LotsHealthSync().events.reverse();
+        return modal('Recent sync activity','<p>Only timing, status and item counts are stored on this Mac.</p>'+
+          events.map(e=>'<p>'+escape(new Date(e.time).toLocaleString())+' · '+escape(e.status)+
+          '<br>'+e.read+' checked · '+e.sent+' uploaded</p>').join(''),'Done');
+      }
+      case 'check-versions': {
+        const candidates=state.notes.filter(row=>!row.privacyLocked && !row.protected && !row.conflict && !row.trashed &&
+          !drafts.pending(row.id) && window.LotsPrivacy.canAccessNote(row.id,row.notebookId));
+        let stopped=false;
+        const close=modal('Check server copies','<p role="status" data-verify></p>','Stop',null,{onClose:()=>{stopped=true;}});
+        const status=$('[data-verify]');
+        const differences=[];
+        let unavailable=0, checked=0, consecutive=0;
+        for (const note of candidates) {
+          if (stopped || state.sync.running || consecutive>=3) break;
+          status.textContent='Checking '+(checked+unavailable+1)+' of '+candidates.length+' accessible notes…';
+          try {
+            const same=await api.compareRemote(note.id,true);
+            if (!same) differences.push(note);
+            checked++;
+            consecutive=0;
+          } catch { unavailable++; consecutive++; }
+        }
+        if (stopped) return;
+        close();
+        const names=differences.filter(row=>window.LotsPrivacy.canAccessNote(row.id,row.notebookId))
+          .slice(0,15).map(row=>'<li>'+escape(pretty(row.title))+'</li>').join('');
+        return modal('Server comparison','<p>'+checked+' checked · '+differences.length+' different · '+
+          (candidates.length-checked)+' unchecked</p><p>Compared titles, text, format and notebook placement. Pending edits may differ. No notes changed.</p>'+
+          (names?'<ul>'+names+'</ul><p>Open a note and choose Compare versions to inspect it.</p>':''),'Done');
+      }
       case 'sync-status': {
-        const actions = ['recover','conflicts','pending','sync','sync-settings'];
+        const actions = ['review-deletion','stop-sync','check-versions','sync-log','recover','conflicts','pending','sync','sync-settings'];
         const close = modal('Sync and recovery',
           '<div class="ln-sync-info" role="status"><strong></strong><p></p><small></small></div>'+
           '<div class="ln-compact-summary">'+actions.map(id =>
@@ -4103,7 +4222,7 @@
       onSaved(id, time, sent) {
         logActivity(id,'Saved locally',time);stored();
         if (paneNote?.id===id) {
-          paneNote.updatedAt=time;
+          Object.assign(paneNote,{title:sent.title,body:sent.body,markupLanguage:sent.markupLanguage,updatedAt:time});
           if (!drafts.pending(id)) paneIPC.send("lots:writing-pane",{message:"Saved on this Mac"});
         }
         const n = state.notes.find(n => n.id === id);
@@ -4154,7 +4273,7 @@
         if (!row || row.readOnly)
           return;
         if (row.id === state.selected) editedSelection = row.id;
-        drafts.edit({...changes,origin:{book:row.notebookId,shared:!!row.shareId,shareId:row.shareId || ''}}, row.updatedAt);
+        drafts.edit({...changes,origin:{book:row.notebookId,shared:!!row.shareId,shareId:row.shareId || ''}}, row.updatedAt,row);
         inspector?.refresh();
         clearTimeout(updateListTimer);
         updateListTimer = setTimeout(renderList, 180);
@@ -4335,6 +4454,9 @@
     if (accessibleDrafts().length)
       notify('Saved drafts are available under Settings → Recovery → Recover a draft.');
     window.addEventListener('focus', scheduleRefresh);
+    window.addEventListener('lots-sync-health', () => {
+      if ($('.ln-sync-info')) updateSyncPanel(syncSummary());
+    });
     let pollTimer;
     async function pollVisibleLibrary() {
       clearTimeout(pollTimer);

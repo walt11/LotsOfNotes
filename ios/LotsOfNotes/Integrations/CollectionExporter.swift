@@ -6,6 +6,10 @@ struct CollectionExportView: View {
   let title: String
   let collectionNotebookID: String?
   @EnvironmentObject private var sync: JoplinSync
+  @AppStorage("backup.lastRestoreCheck") private var lastRestoreCheck = 0.0
+  @State private var encrypted = false
+  @State private var password = ""
+  @State private var repeatPassword = ""
   @State private var portable: Bool
   @State private var combined = false
   @State private var includeNested = true
@@ -68,6 +72,12 @@ struct CollectionExportView: View {
           LabeledContent("Notes", value: String(count))
           Toggle("Markdown with files and folders", isOn: $portable).disabled(job != nil)
           if portable {
+            Toggle("Encrypt backup",isOn:$encrypted).disabled(job != nil)
+            if encrypted {
+              SecureField("Password (12+ characters)", text:$password).disabled(job != nil)
+              SecureField("Repeat password", text:$repeatPassword).disabled(job != nil)
+              Text("Filenames and folders remain visible. Lost passwords cannot be recovered. Limit 64 MiB per file.").font(.footnote)
+            }
             if collectionNotebookID != nil {
               Toggle("Include nested notebooks", isOn: $includeNested).disabled(job != nil)
             }
@@ -174,6 +184,8 @@ struct CollectionExportView: View {
   }
 
   private func stop() {
+    password = ""
+    repeatPassword = ""
     job?.cancel()
     // Keep the job until its own cleanup finishes, including when cancelling a ZIP in progress.
     pending = nil
@@ -186,6 +198,11 @@ struct CollectionExportView: View {
     let extra = tree
     let isPortable = portable
     guard job == nil, !privacy.appLocked, !snapshot.isEmpty else { return }
+    let pass = isPortable && encrypted ? password : ""
+    if isPortable && encrypted && (pass.count < 12 || !pass.utf8.elementsEqual(repeatPassword.utf8)) {
+      error = "Enter matching passwords of at least 12 characters."
+      return
+    }
     let combine = combined && !isPortable
     let chosen: NoteExportFormat = combine ? .markdown : format
     let archiveName = CollectionArchive.safeStem(title)
@@ -206,6 +223,7 @@ struct CollectionExportView: View {
         job = nil
       }
       do {
+        try LibraryStore.requireSpace(at:store.directory,bytes:snapshot.reduce(Int64(0)) { $0 + Int64($1.body.utf8.count) * 3 })
         try manager.createDirectory(
           at: files, withIntermediateDirectories: true,
           attributes: [.protectionKey: FileProtectionType.complete, .posixPermissions: 0o700])
@@ -274,11 +292,24 @@ struct CollectionExportView: View {
           return
         }
         let zip = root.appendingPathComponent(archiveName + ".zip")
+        let backup = package
+        let now = Date().timeIntervalSince1970
+        let restoreDue = now < lastRestoreCheck || now - lastRestoreCheck > 7 * 86400
         let compression = Task.detached(priority: .userInitiated) {
+          if let backup {
+            if !pass.isEmpty { try backup.encrypt(in:files,password:pass) }
+            let (checked,cipher) = try PortableNotes.readPackage(at:files,password:pass)
+            guard checked == backup else { throw PortableNotes.changed }
+            let test = try checked.prepare(from:files, verifyOnly:!restoreDue, cipher:cipher)
+            defer { test.remove() }
+            try Task.checkCancellation()
+            if restoreDue { try await PortableNotes.testRestore(test) }
+          }
           try CollectionArchive.compress(files, to: zip)
         }
         try await withTaskCancellationHandler(
           operation: { try await compression.value }, onCancel: { compression.cancel() })
+        if backup != nil && restoreDue { lastRestoreCheck = now }
         try manager.setAttributes(
           [.protectionKey: FileProtectionType.complete], ofItemAtPath: zip.path)
         try manager.removeItem(at: files)

@@ -389,7 +389,9 @@
         return result;
       } finally { busy=false; }
     },
-    choosePortable:()=>window.LotsPortable.choosePortable(core),
+    checkpoint:config=>window.LotsExport.backup('library',{...config,sealed:window.LotsRecoverySecret?.()}),
+    protectBackup:password=>core.backupSecret('wrap',password),
+    choosePortable:(askPassword,folder)=>window.LotsPortable.choosePortable(core,askPassword,folder),
     open:(note, format = 'html') => output(note, format),
     print:note => output(note, 'print')
   });

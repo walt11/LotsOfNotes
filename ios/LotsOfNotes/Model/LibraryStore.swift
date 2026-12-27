@@ -141,14 +141,26 @@ import Foundation
   }
   func transaction(
     local: Bool = true, project: Bool = true, changedBody: String? = nil, typing: Bool = false,
-    scope: LibraryDatabase.CommitScope = .full, _ update: (inout LibraryState) throws -> Void
+    scope: LibraryDatabase.CommitScope = .full, recoverySnapshot:Bool = false, _ update: (inout LibraryState) throws -> Void
   ) throws {
     var next = data
     inTransactionFiles = []
     defer { inTransactionFiles = nil }
     do {
       try update(&next)
-      if case .full = scope { Self.finishConfirmedMerges(in:&next) }
+      if case .full = scope {
+        Self.finishConfirmedMerges(in:&next)
+        if local, !data.items.isEmpty {
+          var count = 0
+          for (id,row) in next.items where data.items[id] != row {
+            count += 1
+            if count >= 20 { break }
+          }
+          if recoverySnapshot || count >= 20 || data.items.count - next.items.count >= 20 {
+            try makeRecoverySnapshot()
+          }
+        }
+      }
       try database.commit(from: data, to: next, scope: scope)
     } catch {
       // Nothing in the committed snapshot refers to these new blob versions.
@@ -202,7 +214,64 @@ import Foundation
   }
   /// Returns this device to an empty, unlinked library. Display choices and the
   /// IDs of shared items already imported are kept.
+  nonisolated static func requireSpace(at directory: URL, bytes: Int64 = 0, available: Int64? = nil) throws {
+    let free = available ?? (try? directory.resourceValues(forKeys:[.volumeAvailableCapacityKey])
+      .volumeAvailableCapacity).map(Int64.init)
+    // Unknown capacity (for example a file provider) still uses normal
+    // transactional error handling. Never wrap a size from a server.
+    guard bytes >= 0, bytes <= Int64.max - (32 << 20),
+      free.map({ $0 >= bytes + (32 << 20) }) ?? true else {
+      throw LibraryError.disk("Low storage. Free space on this device and retry. Your changes remain queued.")
+    }
+  }
+  private var recoveryURL:URL { directory.appendingPathComponent("recovery.sqlite3") }
+  var recoveryDate:Date? {
+    try? recoveryURL.resourceValues(forKeys:[.contentModificationDateKey]).contentModificationDate
+  }
+  func verifyDatabase() throws {
+    try database.checkIntegrity()
+    let reopened = try database.load()
+    guard reopened.items.allSatisfy({ $0.key == $0.value.id && JoplinWire.validID($0.key) }),
+      reopened.pending.allSatisfy({ $0.key == $0.value.token && JoplinWire.validID($0.value.item.id) })
+      else { throw LibraryError.damaged }
+  }
+  func makeRecoverySnapshot() throws {
+    let file = directory.appendingPathComponent("library.sqlite3")
+    try Self.requireSpace(at:directory,bytes:Int64(try file.resourceValues(forKeys:[.fileSizeKey]).fileSize ?? 0))
+    let temp = directory.appendingPathComponent("snapshot-" + Self.id())
+    defer { try? FileManager.default.removeItem(at:temp) }
+    try database.snapshot(to:temp)
+    if FileManager.default.fileExists(atPath:recoveryURL.path) {
+      _ = try FileManager.default.replaceItemAt(recoveryURL,withItemAt:temp)
+    } else {
+      try FileManager.default.moveItem(at:temp,to:recoveryURL)
+    }
+    objectWillChange.send()
+  }
+  // Recover into note history only. Never replace live credentials, cursors,
+  // locks, permissions or edits with older ones from a snapshot.
+  func recoverPrivateHistory() throws -> Int {
+    guard !applicationLocked, recoveryDate != nil else { throw LibraryError.unavailable }
+    let backup = try LibraryDatabase(url:recoveryURL).load()
+    guard backup.settings.cursors["mobile-account"] == data.settings.cursors["mobile-account"],
+      backup.settings.clientID == data.settings.clientID else { throw LibraryError.unavailable }
+    var recovered = 0
+    try transaction(local:false) { state in
+      for (id,row) in backup.items where row.type == 1 && row.libraryShare.isEmpty && !row.hiddenByEncryption {
+        guard let current = state.items[id], current.type == 1, current.libraryShare.isEmpty,
+          current.title != row.title || current.body != row.body,
+          canRead(noteID:id), !isProtected(noteID:id), !backup.settings.locks.contains(id),
+          let path = Self.ancestors(row.libraryParent,in:backup),
+          !path.contains(where:{ backup.settings.locks.contains($0.id) || !$0.libraryShare.isEmpty }),
+          state.history[id + "-" + String(row.libraryUpdated)] == nil else { continue }
+        Self.revision(row,in:&state,preserve:true)
+        recovered += 1
+      }
+    }
+    return recovered
+  }
   func eraseLibrary() throws {
+    if FileManager.default.fileExists(atPath:recoveryURL.path) { try FileManager.default.removeItem(at:recoveryURL) }
     try transaction(local: false) { state in
       var settings = LibrarySettings()
       settings.preferences.sort = state.settings.preferences.sort
@@ -223,6 +292,9 @@ import Foundation
     for file in try FileManager.default.contentsOfDirectory(
       at: resourceDirectory, includingPropertiesForKeys: nil)
     { try FileManager.default.removeItem(at: file) }
+    if FileManager.default.fileExists(atPath:digestDirectory.path) {
+      try FileManager.default.removeItem(at:digestDirectory)
+    }
     try database.compact()
   }
   /// Keep the sent token until acknowledged. An edit arriving during an upload
@@ -263,6 +335,8 @@ import Foundation
     }
     var change = LibrarySyncChange(
       token: Self.id(), item: item, deleted: deleted, baseUpdatedAt: baseline ?? 0, baseDigest: baseDigest)
+    if let priorChange { change.baseNote = priorChange.baseNote }
+    else if baseDigest != nil, let prior { change.baseNote = NoteMergeBase(prior) }
     if let priorChange { change.baseFolder = priorChange.baseFolder }
     else if baseDigest != nil { change.baseFolder = prior?.editableFolderFields }
     next.pending[change.token] = change

@@ -2,10 +2,150 @@ import Combine
 import CoreFoundation
 import CryptoKit
 import Foundation
+import Network
 
 @MainActor final class JoplinSync: ObservableObject {
   @Published private(set) var status = "Saved on this device"
   @Published private(set) var isSyncing = false
+  @Published private(set) var progress = ""
+  @Published private(set) var retryAt:Date?
+  @Published private(set) var deletionReview:DeletionReview?
+  private var approvedRemoval:DeletionReview?
+  private var retryAttempt = 0
+  private var retry:Task<Void,Never>?
+  private var reachability:NWPathMonitor?
+  private var lastProgress = ContinuousClock.now
+  private var stalled:UUID?
+  private var passStarted = Date()
+  private var readCount = 0
+  private var sentCount = 0
+
+  struct DeletionReview: Equatable, Identifiable {
+    let id:String
+    let count:Int
+    let possibleReset:Bool
+  }
+
+  // Authorize one exact set of remote and local versions, never "the next
+  // deletion". An edit or changed response forces a fresh review.
+  static func review(_ changes:[String:JoplinDeltaMutation], in library:LibraryStore, account:String,
+                     rescanning:Bool) -> DeletionReview? {
+    guard !changes.isEmpty else { return nil }
+    let rows = library.data.items.values.filter { [1,2,4].contains($0.type) && $0.libraryDeleted == 0 &&
+      library.hasAcknowledgedItem($0.id) && !$0.hiddenByEncryption }
+    let removedBooks = Set(changes.keys.filter { library.data.items[$0]?.type == 2 })
+    let affected = rows.filter { row in
+      if changes[row.id] != nil { return true }
+      guard !removedBooks.isEmpty, row.type != 4 else { return false }
+      return LibraryStore.ancestors(row.libraryParent,in:library.data)?.contains { removedBooks.contains($0.id) } == true
+    }
+    let notes = rows.filter { $0.type == 1 && $0.libraryShare.isEmpty }
+    let affectedNotes = affected.filter { $0.type == 1 && $0.libraryShare.isEmpty }.count
+    let reset = rescanning && !affected.isEmpty &&
+      (affected.count == rows.count || (!notes.isEmpty && affectedNotes == notes.count))
+    guard reset || affected.count >= 20 ||
+      (affected.count >= 5 && affected.count * 5 >= rows.count) ||
+      (affectedNotes >= 5 && affectedNotes * 5 >= notes.count) else { return nil }
+    var hash = SHA256()
+    hash.update(data:Data(account.utf8))
+    for row in affected.sorted(by:{ $0.id < $1.id }) {
+      hash.update(data:Data(row.syncDigest.utf8))
+    }
+    for key in changes.keys.sorted() {
+      hash.update(data:Data(key.utf8))
+      if case .upsert(let row) = changes[key] { hash.update(data:Data(row.syncDigest.utf8)) }
+    }
+    return DeletionReview(id:Data(hash.finalize()).base64EncodedString(),count:affected.count,possibleReset:reset)
+  }
+
+  func approveDeletions(_ review:DeletionReview) async throws {
+    guard review == deletionReview, !isSyncing, !connecting else { throw LibraryError.stale }
+    approvedRemoval = review
+    defer { approvedRemoval = nil }
+    try await sync()
+  }
+  func checkEntireLibrary() async throws {
+    guard !isSyncing, !connecting else { throw LibraryError.stale }
+    let session = try requireSession()
+    try store.setSyncCursor(nil,for:session.account)
+    try await sync()
+  }
+  private func report(_ label:String, remaining:Int? = nil, more:Bool = false) {
+    lastProgress = .now
+    var text = label
+    if let remaining {
+      text += " · \(remaining) remaining" + (more ? " on this page" : "")
+      let completed = readCount + sentCount
+      let elapsed = Date().timeIntervalSince(passStarted)
+      if remaining > 0, completed >= 5, elapsed > 2 {
+        let seconds = Int(ceil(elapsed * Double(remaining) / Double(completed)))
+        text += " · about " + (seconds >= 60 ? "\(max(1, (seconds+30)/60)) min" : "\(seconds)s")
+      }
+    }
+    progress = text
+  }
+
+  private func log(_ event:String, complete:Bool = false) {
+    guard let library = store as? LibraryStore else { return }
+    // Callers supply fixed labels, never server messages, IDs, URLs or titles.
+    let summary = "\(event) · \(readCount) checked · \(sentCount) sent · \(store.waitingCount) waiting"
+    try? library.transaction(local:false,project:false,scope:.settings) { state in
+      let entry = NoteActivity(time:LibraryStore.now(),action:summary)
+      state.settings.healthLog = [entry] + Array((state.settings.healthLog ?? []).prefix(29))
+      if complete { state.settings.lastCompleteSync = lastSuccessfulSync }
+    }
+  }
+  private func cancelRetry() {
+    retry?.cancel()
+    retry = nil
+    reachability?.cancel()
+    reachability = nil
+    retryAt = nil
+  }
+  private func scheduleRetry(_ error:Error) {
+    guard foreground, canSchedule, deletionReview == nil else { return }
+    let offline:Bool
+    var requestedDelay = 0
+    switch error {
+    case let network as URLError:
+      guard [.timedOut,.networkConnectionLost,.notConnectedToInternet,.cannotFindHost,
+        .cannotConnectToHost,.dnsLookupFailed].contains(network.code) else { return }
+      offline = network.code == .notConnectedToInternet
+    case JoplinFault.http(let code,let reason) where [408,429,500,502,503,504].contains(code):
+      if reason.hasPrefix("retry:") { requestedDelay = Int(reason.dropFirst(6)) ?? 0 }
+      else if code == 429 { requestedDelay = 60 }
+      offline = false
+    default: return
+    }
+    cancelRetry()
+    let delays = [5,15,45,120,300]
+    let seconds = delays[min(retryAttempt,delays.count-1)]
+    retryAttempt = min(delays.count-1,retryAttempt+1)
+    // A customized foreground polling interval remains an upper bound.
+    let delay = max(Duration.seconds(requestedDelay),min(pollInterval,.seconds(seconds)))
+    retryAt = Date(timeIntervalSinceNow:Double(delay.components.seconds) + Double(delay.components.attoseconds) / 1e18)
+    retry = Task { [weak self] in
+      do { try await Task.sleep(for:delay) } catch { return }
+      guard let self else { return }
+      self.retry = nil
+      self.cancelRetry()
+      guard self.foreground, self.canSchedule, !self.isSyncing else { return }
+      try? await self.sync()
+    }
+    if offline {
+      let monitor = NWPathMonitor()
+      reachability = monitor
+      monitor.pathUpdateHandler = { [weak self,weak monitor] path in
+        guard path.status == .satisfied else { return }
+        Task { @MainActor in
+          guard let self, let monitor, self.reachability === monitor, self.retryAttempt == 1,
+            self.foreground, self.canSchedule, !self.isSyncing else { return }
+          try? await self.sync()
+        }
+      }
+      monitor.start(queue:DispatchQueue.global(qos:.utility))
+    }
+  }
   @Published private(set) var lastSuccessfulSync: Date?
   @Published private(set) var lastError: String?
   @Published private(set) var waitingForWifi = false
@@ -86,6 +226,7 @@ import Foundation
       self.serverURL = saved.base.absoluteString
       self.email = saved.email
       self.isConnected = true
+      self.lastSuccessfulSync = (store as? LibraryStore)?.data.settings.lastCompleteSync
       self.status = "Ready to sync"
     } else if bound != nil {
       // Restoring a library and restoring Keychain are independent operations.
@@ -187,7 +328,7 @@ import Foundation
   }
   var needsHandoff: Bool { isSyncing || (canSchedule && store.hasRunnableUploads) }
   var needsAutomaticCheck: Bool {
-    guard canSchedule, !connecting, !isSyncing else { return false }
+    guard canSchedule, !connecting, !isSyncing, retry == nil, deletionReview == nil else { return false }
     guard !store.hasRunnableUploads, lastError == nil, let lastCompletedCheck else { return true }
     return lastCompletedCheck.duration(to: .now) >= min(pollInterval, .seconds(60))
   }
@@ -261,6 +402,9 @@ import Foundation
     lastError = nil
     lastCompletedCheck = nil
     lastSuccessfulSync = nil
+    deletionReview = nil
+    approvedRemoval = nil
+    retryAttempt = 0
     rejectedTokens = [:]
     pausedItems = [:]
     invitations = []
@@ -296,13 +440,14 @@ import Foundation
     stopScheduling()
   }
   private func stopScheduling() {
+    cancelRetry()
     timer?.cancel()
     timer = nil
     debounce?.cancel()
     debounce = nil
   }
   func scheduleSync() {
-    guard canSchedule, foreground else { return }
+    guard canSchedule, foreground, deletionReview == nil, retry == nil else { return }
     debounce?.cancel()
     let delay = editDelay
     debounce = Task { [weak self] in
@@ -320,18 +465,38 @@ import Foundation
   private func sync(owner: UUID) async throws {
     if let inFlight { return try await inFlight.value }
     let session = try requireSession()
+    cancelRetry()
+    passStarted = Date()
+    readCount = 0
+    sentCount = 0
+    stalled = nil
+    report("Checking server")
     passID = owner
     isSyncing = true
     status = "Syncing…"
     let task = Task { try await self.syncWithRenewal(session) }
     inFlight = task
+    let watcher = Task { [weak self] in
+      while !Task.isCancelled {
+        do { try await Task.sleep(for:.seconds(30)) } catch { return }
+        guard let self, self.passID == owner else { return }
+        if self.lastProgress.duration(to:.now) > .seconds(300) {
+          self.stalled = owner
+          self.cancelPass()
+          return
+        }
+      }
+    }
     defer {
+      watcher.cancel()
+      progress = ""
       passID = nil
       inFlight = nil
       isSyncing = false
     }
     do {
       try await task.value
+      retryAttempt = 0
       lastCompletedCheck = .now
       localWriteFailed = false
       lastError = nil
@@ -343,7 +508,18 @@ import Foundation
         lastSuccessfulSync = Date()
         status = "Synced " + Date.now.formatted(date: .omitted, time: .shortened)
       }
+      let complete = store.waitingCount == 0 && store.syncIssues == 0 && pausedItems.isEmpty
+      log(complete ? "Complete" : "Needs attention", complete:complete)
     } catch where task.isCancelled {
+      if stalled == owner {
+        let error = URLError(.timedOut)
+        status = "Sync stopped responding. Changes remain queued."
+        lastError = status
+        log("Stall detected")
+        scheduleRetry(error)
+        throw error
+      }
+      log("Interrupted")
       lastCompletedCheck = nil
       // The app stopped this pass itself. Queued edits are kept for the next one.
       status = "Saved on this device"
@@ -353,6 +529,8 @@ import Foundation
       lastError = status
       if case LibraryError.disk = error { localWriteFailed = true } else { localWriteFailed = false }
       if case JoplinFault.waitingForWifi = error { waitingForWifi = true }
+      scheduleRetry(error)
+      if !localWriteFailed { log(retryAt == nil ? "Paused" : "Retry scheduled") }
       throw error
     }
   }
@@ -462,6 +640,7 @@ import Foundation
   }
 
   private func runSync(_ session: JoplinCredentials) async throws {
+    if let library = store as? LibraryStore { try LibraryStore.requireSpace(at:library.directory) }
     rejectedTokens = [:]
     pausedItems = [:]
     waitingForWifi = false
@@ -512,13 +691,15 @@ import Foundation
     for change in queue where !held.contains(change.item.id) && !change.deleted && change.item.title.contains(where: { $0.isNewline }) {
       pause(change.item.id, "Rename items containing a line break and retry sync.")
     }
-    for change in queue {
+    for (index,change) in queue.enumerated() {
+      report("Sending changes",remaining:queue.count-index)
       try Task.checkCancellation()
       // Input can change while an earlier upload is awaiting a response.
       guard store.isCurrent(change) else { continue }
       if held.contains(change.item.id) || blocked[change.item.id] != nil { continue }
       do {
         try await push(change, session)
+        if !store.isCurrent(change) { sentCount += 1 }
         if change.item.type == 4 && store.isCurrent(change) {
           pause(change.item.id, "Attachment upload needs confirmation. Retry sync.")
         }
@@ -669,12 +850,19 @@ import Foundation
 
   private func pull(_ session: JoplinCredentials) async throws {
     var cursor = store.syncCursor(for: session.account)
+    let library = store as? LibraryStore
+    var held = [String:JoplinDeltaMutation]()
     var unreadable = unreadableItems(session)
     if cursor != nil {
       for id in unreadable.shuffled().prefix(50) {
         switch try await fetchChange(id, deleted: false, session) {
         case .unreadable: continue
-        case .change(.upsert(let item)): try store.applyRemote(item)
+        case .change(.upsert(let item)):
+          if item.libraryDeleted > 0, library?.data.items[item.id]?.libraryDeleted == 0 {
+            held[item.id] = .upsert(item)
+            continue
+          }
+          try store.applyRemote(item)
         // A deletion also arrives in the delta, which removes the local copy.
         case .change(.remove), .ignored: break
         }
@@ -685,8 +873,9 @@ import Foundation
     var seen = Set<String>()
     if let cursor { seen.insert(cursor) }
     var reset = false
-    var candidates = cursor == nil ? store.acknowledgedSyncItemIDs() : []
-    var reconciling = !candidates.isEmpty
+    let checkpoint = cursor == nil ? nil : library?.data.settings.rescanRemaining
+    var candidates = checkpoint ?? (cursor == nil ? store.acknowledgedSyncItemIDs() : [])
+    var reconciling = checkpoint != nil || !candidates.isEmpty
     repeat {
       let result: JoplinServer.Object
       do {
@@ -695,6 +884,7 @@ import Foundation
           query: cursor.map { [URLQueryItem(name: "cursor", value: $0)] } ?? [])
       } catch JoplinFault.http(_, "resyncRequired") where !reset && cursor != nil {
         reset = true
+        held.removeAll()
         cursor = nil
         seen.removeAll()
         candidates = store.acknowledgedSyncItemIDs()
@@ -742,6 +932,7 @@ import Foundation
       var mutations = [JoplinDeltaMutation]()
       let width = ProcessInfo.processInfo.isLowPowerModeEnabled ? 2 : 6
       for start in stride(from: 0, to: work.count, by: width) {
+        report("Checking changes", remaining:work.count-start,more:more)
         try Task.checkCancellation()
         let fetched = try await withThrowingTaskGroup(of: (Int, Fetched).self) {
           group in
@@ -755,6 +946,8 @@ import Foundation
         }
         for (index, result) in fetched {
           let id = work[index].0
+          readCount += 1
+          held.removeValue(forKey:id)
           unreadable.remove(id)
           switch result {
           case .change(let mutation): mutations.append(mutation)
@@ -768,7 +961,9 @@ import Foundation
       if reconciling && final {
         // Old cursors can outlive removal events. Confirm each unmatched
         // acknowledged item against the server before reconciling its deletion.
-        for id in candidates where JoplinWire.validID(id) {
+        for (index,id) in candidates.enumerated() where JoplinWire.validID(id) {
+          report("Comparing server copies", remaining:candidates.count-index)
+          readCount += 1
           unreadable.remove(id)
           switch try await fetchChange(id, deleted: false, session, absentFromScan: true) {
           case .change(let mutation): mutations.append(mutation)
@@ -780,10 +975,46 @@ import Foundation
       try Task.checkCancellation()
       // Record these before the cursor moves. A crash can only repeat a fetch.
       try saveUnreadable(unreadable, session)
-      // On interrupted rescan we replay from zero rather than losing the set
-      // of local records whose remote existence is still unconfirmed.
-      try store.applySyncPage(
-        mutations, cursor: reconciling && !final ? nil : next, account: session.account)
+      if let library {
+        // Retain destructive changes until the last page. Never checkpoint past
+        // a held deletion. A crash repeats that page rather than losing it.
+        var safe = [JoplinDeltaMutation]()
+        for change in mutations {
+          switch change {
+          case .remove(let id) where library.data.items[id] != nil:
+            held[id] = change
+          case .upsert(let item) where item.libraryDeleted > 0 && library.data.items[item.id]?.libraryDeleted == 0:
+            held[item.id] = change
+          default: safe.append(change)
+          }
+        }
+        if final {
+          if let review = Self.review(held,in:library,account:session.account,rescanning:reconciling) {
+            guard review == approvedRemoval else {
+              deletionReview = review
+              throw JoplinFault.message("Sync paused before removing \(review.count) items. Review the server changes in Sync and recovery.")
+            }
+            try library.makeRecoverySnapshot()
+          }
+          safe += held.keys.sorted().compactMap { held[$0] }
+        }
+        if final || held.isEmpty {
+          try library.applySyncPage(safe,cursor:next,account:session.account,
+            remaining:reconciling && !final ? candidates : nil)
+          if final {
+            deletionReview = nil
+            if !unreadable.isDisjoint(with:held.keys) {
+              unreadable.subtract(held.keys)
+              try saveUnreadable(unreadable,session)
+            }
+          }
+        } else if !safe.isEmpty {
+          try library.applySyncPage(safe,cursor:store.syncCursor(for:session.account),
+            account:session.account,remaining:library.data.settings.rescanRemaining)
+        }
+      } else {
+        try store.applySyncPage(mutations,cursor:reconciling && !final ? nil : next,account:session.account)
+      }
       if let next { cursor = next }
       if final { return }
     } while !Task.isCancelled
@@ -919,6 +1150,9 @@ import Foundation
   ) async throws {
     guard let file = store.syncResourceURL(id: item.id) else {
       throw JoplinFault.item("This attachment is missing on this device. Restore the file and retry.")
+    }
+    if let library = store as? LibraryStore, try await !library.verifyCachedBlob(id:item.id) {
+      throw JoplinFault.item("Attachment integrity check failed. Restore the original and retry.")
     }
     let encrypted = item.fields["encryption_blob_encrypted"] == "1"
     let share = item.fields["share_id"] ?? ""
@@ -1148,11 +1382,46 @@ import Foundation
     defer { checkingAccess = nil }
     try await task.value
   }
+  // Audit only files that have been cached before, preserving intentional
+  // offloads. Downloads still go through the usual share and staging guards.
+  func checkCachedAttachments(limit:Int? = nil) async throws -> (checked:Int, repaired:Int, failed:Int) {
+    guard let library = store as? LibraryStore else { throw LibraryError.unavailable }
+    var checked = 0, repaired = 0, failed = 0
+    let resources = library.data.items.values.filter { $0.type == 4 && $0.libraryDeleted == 0 }.shuffled()
+    for item in resources {
+      try Task.checkCancellation()
+      if let limit, checked >= limit { break }
+      guard let url = library.blobPath(item), FileManager.default.fileExists(atPath:url.path),
+        library.canFetchResource(id:item.id) else { continue }
+      checked += 1
+      do {
+        if try await !library.verifyCachedBlob(id:item.id) {
+          _ = try await fetchAttachment(id:item.id)
+          repaired += 1
+        }
+      } catch is CancellationError { throw CancellationError() }
+      catch { failed += 1 }
+    }
+    return (checked,repaired,failed)
+  }
+
   func fetchAttachment(id: String) async throws -> URL {
     guard JoplinWire.validID(id), store.canFetchResource(id: id) else {
       throw JoplinFault.message("This attachment is unavailable.")
     }
-    if let cached = store.syncResourceURL(id: id) { return cached }
+    if let cached = store.syncResourceURL(id: id) {
+      if let library = store as? LibraryStore {
+        let valid = try await library.verifyCachedBlob(id:id)
+        guard library.canFetchResource(id:id), library.syncResourceURL(id:id) == cached else {
+          throw LibraryError.unavailable
+        }
+        if valid { return cached }
+        guard !library.data.pending.values.contains(where:{ $0.item.id == id }),
+          library.data.settings.stagedFiles?[id] == nil else {
+          throw JoplinFault.item("An unsent attachment failed its integrity check. Keep the original and restore it before syncing.")
+        }
+      } else { return cached }
+    }
     if let pending = transfers[id] { return try await pending.value }
     let session = try requireSession()
     let task = Task<URL, Error> {
@@ -1167,6 +1436,11 @@ import Foundation
           || (self.writableShares[share] != nil && !self.encryptedShares.contains(share))
       else {
         throw JoplinFault.message("You no longer have access to this attachment.")
+      }
+      if let library = self.store as? LibraryStore {
+        let size = Int64(resource.fields["size"] ?? "0") ?? 0
+        guard size >= 0, size <= Int64.max / 4 else { throw LibraryError.invalidID }
+        try LibraryStore.requireSpace(at:library.directory,bytes:size * (resource.fields["encryption_blob_encrypted"] == "1" ? 4 : 2))
       }
       let file = try await self.client.download(".resource/" + id, session)
       defer { try? FileManager.default.removeItem(at: file) }
