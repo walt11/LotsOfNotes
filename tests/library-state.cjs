@@ -13,12 +13,12 @@ class Storage {
   setItem(key, value) { this.values.set(key, value); }
   removeItem(key) { this.values.delete(key); }
 }
-function harness(storage, saveNote, namespace = 'primary') {
+function harness(storage, saveNote, namespace = 'primary', draftDigest) {
   const window = { localStorage: storage, lotsDraftNamespace: namespace };
   const timers = new Set();
   vm.runInNewContext(source, { window, setTimeout(fn) { timers.add(fn); return fn; }, clearTimeout(fn) { timers.delete(fn); } });
   const errors = [];
-  const drafts = window.LotsDrafts.create({ saveNote }, { onError: (_id, err) => errors.push(err.code) });
+  const drafts = window.LotsDrafts.create({ saveNote, draftDigest }, { onError: (_id, err) => errors.push(err.code) });
   return { drafts, timers, errors };
 }
 function note(body, updatedAt, id = 'a') { return { id, title: 'Title', body, updatedAt }; }
@@ -150,4 +150,24 @@ test('a rich body draft on an original Markdown note resumes after relaunch and 
   assert.equal(sent.id, original.id); assert.equal(sent.base, 12);
   assert.equal(sent.changes.markupLanguage, 2); assert.equal(sent.changes.body, edit.body);
   assert.equal(disk.length, 0);
+});
+
+test('photo drafts tolerate timestamp updates only within the original notebook and share', async () => {
+  for (const change of [{}, {body:'different crop'}, {shareId:'other'}, {notebookId:'other'}]) {
+    const calls = [];
+    const { drafts, errors } = harness(new Storage(), async (_id, edit, time) => {
+      calls.push([edit.body,time]);
+      return 12;
+    }, 'primary', n => JSON.stringify([n.title,n.body,n.markupLanguage]));
+    const original = {...note('photo',10), markupLanguage:2, notebookId:'book', shareId:'share'};
+    drafts.edit({...original,body:'crop',origin:{book:'book',shared:true,shareId:'share'}},10,original);
+    drafts.reconcileOnRefresh([{...original, updatedAt:11, ...change}]);
+    if (Object.keys(change).length) {
+      assert.deepEqual(errors,['NOTE_CHANGED']);
+      assert.ok(drafts.pending('a'));
+    } else {
+      await drafts.flush('a');
+      assert.deepEqual(calls,[['crop',11]]);
+    }
+  }
 });

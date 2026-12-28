@@ -31,6 +31,10 @@ def patch_renderer(bundle: bytes) -> bytes:
          b'try{await wEe.default.updateAllShareIds')
     edit(b'try{this.resourceService()&&(Fs.info("Indexing resources...")',
          b'let m=null,g=null,y=!1,b=new Map,lotsRun=null;try{if(u===9)'+policy+b'.preflight($v.default,this);try{this.resourceService()&&(Fs.info("Indexing resources...")')
+    edit(b'await T.serializeAndUploadItem($,j,B)}catch(Z){',
+         b'await T.serializeAndUploadItem($,j,B)}catch(Z){if(lotsRun&&B.type_===BT.default.TYPE_NOTE)lotsRun.uncertainUpload(B);')
+    edit(b're.updated_time>B.sync_time?(Q=h(B),H="both remote and local have changes")',
+         b're.updated_time>B.sync_time&&!(lotsRun&&B.type_===BT.default.TYPE_NOTE&&await lotsRun.cropRefresh($,B,re))?(Q=h(B),H="both remote and local have changes")')
     edit(b'let P=await(0,JS.fetchSyncInfo)(this.api());Fs.info',
          b'let P=await(0,JS.fetchSyncInfo)(this.api());if(u===9){lotsRun=await '+policy+b'.begin($v.default,!!P.version,this);await lotsRun.trash()}Fs.info')
     edit(b'(P,...M)=>this.apiCall(P,...M),this.api(),P=>this.dispatch(P));let D=new Set',

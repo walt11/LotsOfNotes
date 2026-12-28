@@ -209,6 +209,13 @@
           delete record.blocked;
           persist(record);
           schedule(id);
+        } else if (note.updatedAt > record.expectedUpdatedAt && record.expectedDigest &&
+            record.expectedDigest === api.draftDigest(note) && record.origin?.book === note.notebookId &&
+            (record.origin?.shared === false ? '' : record.origin?.shareId) === (note.shareId || '') &&
+            record.markupLanguage === note.markupLanguage && !record.blocked) {
+          record.expectedUpdatedAt = note.updatedAt;
+          persist(record);
+          schedule(id);
         } else if (note.updatedAt !== record.expectedUpdatedAt || (record.expectedDigest &&
               (record.expectedDigest!==api.draftDigest(note) || (record.origin?.book && record.origin.book!==note.notebookId)))) {
           if (record.blocked?.code !== 'NOTE_CHANGED' || !reported.has(id)) {

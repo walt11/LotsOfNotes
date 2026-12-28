@@ -657,6 +657,58 @@ async function verifyMarkdownUndo(api, core) {
 
 // Exercise the actual server-only branch with an isolated filesystem driver.
 // No Joplin Server credentials or external connections are needed.
+async function verifyPhotoCrops(core,target,remotePath,parent_id) {
+    const photos=['a','b','c'].map(c=>c.repeat(32));
+    const markup=n=>photos.map((key,i)=>'<img src=":/'+key+'"'+
+        (i<n?' data-lon-framing="1,10000,0,1000000,1000000"':'')+'>').join('');
+    const {id}=await core.Note.save({parent_id,title:'Camera',body:markup(0),markup_language:2});
+    const file=path.join(remotePath,id+'.md');
+    const sync=()=>target.start({throwOnError:true});
+    await sync();
+    const remote=()=>core.Note.unserialize(fs.readFileSync(file,'utf8'));
+    for(let n=1;n<=3;n++){
+        const before=await core.Note.load(id);
+        const server=await remote();
+        server.updated_time+=1;
+        server.extracted_resource_ids=photos.join(',');
+        fs.writeFileSync(file,await core.Note.serialize(server));
+        const api=window.notesAPI;
+        await core.Note.save({id,updated_time:before.updated_time+1},{autoTimestamp:false});
+        await api.saveNote(id,{body:markup(n),markupLanguage:2,expectedDigest:api.draftDigest(before),
+            expectedBook:parent_id,expectedShare:''},before.updated_time);
+        await sync();
+        await sync();
+        const copies=await core.Note.db().selectAll('SELECT id FROM notes WHERE is_conflict=1 AND conflict_original_id=?',[id]);
+        assert.equal(copies.length,0,'A server metadata refresh created a conflict');
+        assert.equal((await core.Note.load(id)).body,markup(n));
+        assert.equal((await remote()).body,markup(n));
+    }
+    const driver=target.api(), put=driver.put;
+    await core.Note.save({id,body:markup(2)});
+    driver.put=async function(key,...args){
+        const result=await put.call(this,key,...args);
+        if(key===id+'.md'){
+            await core.Note.save({id,body:markup(1)});
+            throw Error('Lost crop receipt');
+        }
+        return result;
+    };
+    try { await assert.rejects(sync(),/Lost crop receipt/); } finally { driver.put=put; }
+    await sync();
+    await sync();
+    assert.equal((await remote()).body,markup(1));
+    const other=await remote();
+    other.updated_time++;
+    other.body=markup(3);
+    fs.writeFileSync(file,await core.Note.serialize(other));
+    await core.Note.save({id,body:markup(0)});
+    await sync();
+    await sync();
+    const kept=await core.Note.db().selectAll('SELECT body FROM notes WHERE is_conflict=1 AND conflict_original_id=?',[id]);
+    assert.deepEqual(kept.map(row=>row.body),[markup(0)]);
+    assert.equal((await remote()).body,markup(3));
+}
+
 async function verifySyncGuards(core) {
     const dir = fs.mkdtempSync(path.join(loaderDir,'guard-profile-'));
     const remotePath = fs.mkdtempSync(path.join(loaderDir,'guard-remote-'));
@@ -675,6 +727,7 @@ async function verifySyncGuards(core) {
         await target.start({throwOnError:true});
         await target.start({throwOnError:true});
         assert.ok(fs.existsSync(path.join(remotePath,ids[0]+'.md')));
+        await verifyPhotoCrops(core,target,remotePath,folder.id);
         await core.Note.batchDelete(ids.slice(0,3),{toTrash:true});
         await assert.rejects(target.start({throwOnError:true}),/Bulk deletion/);
         assert.equal(guard.pending().count,3);

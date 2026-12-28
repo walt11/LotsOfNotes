@@ -430,9 +430,12 @@
                 error.code = 'NOTE_CHANGED';
                 throw error;
             }
+            const refreshed = expectedUpdatedAt < note.updated_time && changes.expectedDigest &&
+                changes.expectedBook === note.parent_id && changes.expectedShare === (note.share_id || '') &&
+                !destination && changes.markupLanguage === note.markup_language;
             if ((changes.expectedDigest && changes.expectedDigest!==draftDigest(note)) ||
                 (changes.expectedBook && changes.expectedBook!==note.parent_id) ||
-                (expectedUpdatedAt !== undefined && expectedUpdatedAt !== note.updated_time)) {
+                (expectedUpdatedAt !== undefined && expectedUpdatedAt !== note.updated_time && !refreshed)) {
                 const error = new Error('A newer version of this note was saved. Keep your draft or reload the newer version.');
                 error.code = 'NOTE_CHANGED';
                 throw error;

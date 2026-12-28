@@ -1100,6 +1100,7 @@ function reconcileNote(local, { incoming, baseline, digest }, editing) {
     for (const key of new Set([...Object.keys(local.f), ...Object.keys(base.f)])) {
         if (
             clocks.has(key) ||
+            key === 'extracted_resource_ids' ||
             key === 'markup_language' ||
             sameField(key, local.f[key], base.f[key]) ||
             sameField(key, local.f[key], incoming.f[key])
@@ -1142,7 +1143,10 @@ function matchesSent(sent, remote) {
         if (+(sent.f[key] || 0) !== +(remote.f[key] || 0)) return false;
     }
     return Object.entries(sent.f).every(
-        ([key, value]) => (sent.type === 1 && clocks.has(key)) || sameField(key, value, remote.f[key]),
+        // The server can rebuild the attachment index for the identical body.
+        ([key, value]) =>
+            (sent.type === 1 && (clocks.has(key) || key === 'extracted_resource_ids')) ||
+            sameField(key, value, remote.f[key]),
     );
 }
 function deletion(id) {
@@ -1546,20 +1550,26 @@ async function synchronize(lib, call, progress, status) {
                 }
                 const latest = lib.get(id);
                 // Keep newer typing queued and retain server-added metadata on the next write.
-                if (latest)
-                    await lib.save({
-                        ...latest,
-                        f: latest === row ? confirmed.incoming.f : { ...confirmed.incoming.f, ...latest.f },
-                        ancestor:
-                            latest !== row && [1, 2, 5].includes(row.type) && !catalog(row)
-                                ? revision(confirmed.incoming)
-                                : undefined,
-                        attempted: undefined,
-                        base: confirmed.baseline,
-                        baseDigest: confirmed.digest,
-                        dirty: latest !== row,
-                        trashOnly: latest !== row && !!latest.trashOnly,
-                    });
+                if (!latest) continue;
+                const fields = { ...confirmed.incoming.f };
+                if (latest !== row) {
+                    const pending = { ...latest.f };
+                    if (latest.type === 1) delete pending.extracted_resource_ids;
+                    Object.assign(fields, pending);
+                }
+                await lib.save({
+                    ...latest,
+                    f: fields,
+                    ancestor:
+                        latest !== row && [1, 2, 5].includes(row.type) && !catalog(row)
+                            ? revision(confirmed.incoming)
+                            : undefined,
+                    attempted: undefined,
+                    base: confirmed.baseline,
+                    baseDigest: confirmed.digest,
+                    dirty: latest !== row,
+                    trashOnly: latest !== row && !!latest.trashOnly,
+                });
             } catch (e) {
                 issues.push({ id, message: e.message, time: Date.now() });
             }

@@ -1517,3 +1517,72 @@ test('retries respect server limits and offline recovery suppresses automatic wo
     prefs.removalReview = {count:9};
     assert.equal(normal.checkDue(4000),false);
 });
+
+test('three photo crops survive attachment index refreshes and a lost upload receipt', async () => {
+    const photos = ['a','b','c'].map(c=>c.repeat(32));
+    const markup = n => photos.map((key,i) =>
+        '<img src=":/' + key + '"' + (i<n ? ' data-lon-framing="1,10000,0,1000000,1000000"' : '') + '>').join('');
+    const {db,peer,id} = await syncedNote(markup(0));
+    db.editing = () => true;
+    const refresh = async index => {
+        const remote = decode(peer.items.get(id),id);
+        await peer.call('write',{id,body:encode(edit(remote,{},{
+            extracted_resource_ids:photos.slice(index).concat(photos.slice(0,index)).join(','),
+        }))});
+    };
+    await db.change(id,'Title',markup(1),2);
+    await refresh(0);
+    await run(db,peer.call);
+    assert.equal(decode(peer.items.get(id),id).body,markup(1));
+    await db.change(id,'Title',markup(2),2);
+    await assert.rejects(run(db,async(op,data)=>{
+        const result = await peer.call(op,data);
+        if(op==='write' && data.id===id){
+            await db.change(id,'Title',markup(3),2);
+            await refresh(1);
+            throw Error('Lost photo receipt');
+        }
+        return result;
+    }), /Lost photo receipt/);
+    await run(db,peer.call);
+    assert.deepEqual(db.syncQueue(),{waiting:0,paused:0,conflicts:0});
+    assert.equal(decode(peer.items.get(id),id).body,markup(3));
+    assert.equal(db.get(id).f.extracted_resource_ids,[photos[1],photos[2],photos[0]].join(','));
+});
+
+test('different crops on two devices still preserve both photos', async () => {
+    const image = angle => '<img src=":/' + 'a'.repeat(32) +
+        '" data-lon-framing="' + angle + ',10000,0,1000000,1000000">';
+    const { db, peer, id, original } = await syncedNote(image(0));
+    await db.change(id, 'Title', image(1), 2);
+    await peer.call('write', { id, body: encode(edit(original, { body: image(2) })) });
+    await run(db,peer.call);
+    await run(db,peer.call);
+    assert.equal(db.syncQueue().conflicts,1);
+    assert.equal(db.get(id).body,image(2));
+    assert.equal(db.all(1).find(r=>r.conflict===id).body,image(1));
+});
+
+test('a crop made during a successful upload retains the refreshed attachment index', async () => {
+    const key = 'a'.repeat(32);
+    const photo = angle => '<img src=":/' + key +
+        '" data-lon-framing="' + angle + ',10000,0,1000000,1000000">';
+    const { db, peer, id, original } = await syncedNote(photo(0));
+    await peer.call('write',{id,body:encode(edit(original,{},{extracted_resource_ids:''}))});
+    await run(db,peer.call);
+    await db.change(id,'Title',photo(1),2);
+    let changed = false;
+    await run(db,async(op,data)=>{
+        const response = await peer.call(op,data);
+        if(op==='write' && data.id===id && !changed){
+            changed = true;
+            const remote = decode(peer.items.get(id),id);
+            await peer.call('write',{id,body:encode(edit(remote,{},{extracted_resource_ids:key}))});
+            await db.change(id,'Title',photo(2),2);
+        }
+        return response;
+    });
+    await run(db,peer.call);
+    assert.equal(decode(peer.items.get(id),id).body,photo(2));
+    assert.equal(db.get(id).f.extracted_resource_ids,key);
+});

@@ -60,6 +60,8 @@ function pin(settings, initialized, previouslySynced) {
 function makeGuard() {
     let pending, active;
     const approvals = new Map();
+    // Only retain fingerprints of uncertain uploads for retries in this process.
+    const uncertain = new Map();
     return {
         pending: () => pending && {...pending},
         approve(token) {
@@ -97,6 +99,27 @@ function makeGuard() {
             pending = null;
             return {
                 outgoing: rows => check('outgoing',rows,total+rows.length),
+                uncertainUpload(note) {
+                    if (note.markup_language !== 2 || note.encryption_applied) return;
+                    if (uncertain.size >= 128) uncertain.delete(uncertain.keys().next().value);
+                    uncertain.set(note.id,hash([identity,note.sync_time,note.title,note.body]));
+                },
+                async cropRefresh(model,local,remote) {
+                    // Only rebase framing changes over a known copy of our own content.
+                    if (local.markup_language !== 2 || local.encryption_applied || local.deleted_time ||
+                        local.is_conflict || local.updated_time <= remote.updated_time ||
+                        !local.body || !remote.body || local.title !== remote.title) return false;
+                    const strip = body => body.replace(/ data-lon-framing="[0-3](?:,\d{1,7}){4}"/g,'');
+                    if (local.body === remote.body || strip(local.body) !== strip(remote.body)) return false;
+                    const base = await model.syncBaseContent(9,local.id);
+                    if (!(base?.base_body === remote.body && base.base_title === remote.title) &&
+                        uncertain.get(local.id) !== hash([identity,local.sync_time,remote.title,remote.body])) return false;
+                    // Compare canonical wire fields, including notebook, sharing and protection.
+                    const wire = await model.unserialize(await model.serialize(local));
+                    return Object.keys({...wire,...remote}).every(key =>
+                        ['updated_time','user_updated_time','extracted_resource_ids','body'].includes(key) ||
+                        wire[key] === remote[key]);
+                },
                 async trash() {
                     const rows = await db.selectAll(`SELECT n.id,n.deleted_time FROM
                         (SELECT id,deleted_time,updated_time FROM notes WHERE is_conflict=0 AND deleted_time>0
