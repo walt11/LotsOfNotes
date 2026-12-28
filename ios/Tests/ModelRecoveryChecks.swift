@@ -26,6 +26,7 @@ struct ModelRecoveryChecks {
         try await purge(profile("purge"), image)
         try copySharedImage(profile("shared-image"), image)
         try lockedChild(profile("joplin-lock"))
+        try photoEdits(profile("photo-edits"), image)
         try sameTime(profile("same-time"))
         try sameField(profile("overlapping-folder-edits"))
         try legacyQueue(profile("legacy-queue"))
@@ -308,6 +309,67 @@ struct ModelRecoveryChecks {
             precondition(error.localizedDescription.contains("Unlock in Joplin"))
             precondition(!error.localizedDescription.contains("Hidden child"))
         }
+    }
+
+    static func photoEdits(_ store: LibraryStore, _ image: URL) throws {
+        let book = try store.createNotebook(title:"Camera")
+        var note = try store.createNote(notebookID:book.id,title:"Pictures")
+        var ids = [String]()
+        for _ in 0..<3 {
+            let photo = try store.attachFile(image,to:note.id)
+            ids.append(photo.id)
+            note = try store.saveNote(id:note.id,title:note.title,
+                body:note.body + #"<img src=":/\#(photo.id)">"#, expectedUpdatedAt:note.updatedAt,typing:true)
+        }
+        try acknowledgeAll(store)
+        for (index,id) in ids.enumerated() {
+            var echo = store.data.items[note.id]!
+            let cropped = note.body.replacingOccurrences(of:#"src=":/\#(id)""#,
+                with:#"src=":/\#(id)" data-lon-framing="1,10000,0,1000000,1000000""#)
+            note = try store.saveNote(id:note.id,title:note.title,body:cropped,expectedUpdatedAt:note.updatedAt,typing:true)
+            // Another client refreshed the file index or clock without editing the photo markup.
+            echo.fields["updated_time"] = String(note.updatedAt + 1)
+            if index == 0 { echo.fields["extracted_resource_ids"] = ids.joined(separator:",") }
+            try store.applySyncPage([.upsert(echo)],cursor:"crop-\(index)",account:"photos")
+            guard let latest = store.note(id:note.id), latest.body == cropped, store.syncIssues == 0,
+                  store.currentUpload(note.id)?.baseDigest == echo.syncDigest else {
+                throw LibraryError.disk("Photo crop became a conflict on an unchanged server body.")
+            }
+            note = latest
+            try acknowledgeAll(store)
+        }
+        let reopened = try LibraryStore(directory:store.directory)
+        precondition(reopened.note(id:note.id)?.body == note.body && reopened.syncIssues == 0)
+        precondition(note.body.components(separatedBy:"data-lon-framing").count == 4)
+        let original = try Data(contentsOf:image)
+        for id in ids {
+            let bytes = try Data(contentsOf:reopened.localResourceURL(id:id,noteID:note.id)!)
+            precondition(bytes == original)
+        }
+        // While the crop sheet is open an independent database connection
+        // writes progress. The first editor commit must reload and retry.
+        let second = try LibraryStore(directory:store.directory)
+        try second.setSyncCursor("other",for:"photos")
+        let revised = try reopened.saveEditorNote(from:note,title:note.title,body:note.body+"<p>A</p>",format:2,typing:true)
+        let sent = reopened.pendingSyncItems().first { $0.item.id == note.id }!
+        try reopened.markUploadAttempt(sent)
+        let final = try reopened.saveEditorNote(from:revised,title:note.title,body:revised.body+"<p>B</p>",format:2,typing:true)
+        var receipt = sent.item
+        receipt.fields["updated_time"] = String(final.updatedAt + 1)
+        try reopened.applyRemote(receipt)
+        try reopened.acknowledgeSync(token:sent.token)
+        precondition(reopened.currentUpload(note.id)?.item.body == final.body && reopened.syncIssues == 0)
+        let changed = try reopened.saveEditorNote(from:final,title:note.title,body:final.body+"<p>C</p>",format:2)
+        var competitor = reopened.data.items[note.id]!
+        competitor.body = "Different crop from another device"
+        try reopened.applyConcurrentRemote(competitor)
+        precondition(reopened.syncIssues == 1 && reopened.notes.contains { $0.isConflict && $0.body == changed.body })
+        do {
+            _ = try reopened.saveEditorNote(from:changed,title:note.title,body:"stale editor",format:2)
+            preconditionFailure("Stale editor replaced a competing edit at the same timestamp")
+        } catch LibraryError.stale {}
+        precondition(reopened.note(id:note.id)?.body == competitor.body)
+        print("PASS: three photos, sequential crops, original bytes, restart, stale SQLite writer, delayed receipt and genuine conflict")
     }
 
     static func sameTime(_ store: LibraryStore) throws {

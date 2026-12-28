@@ -216,7 +216,7 @@ final class MobileWriter: NSObject, ObservableObject, WKNavigationDelegate, WKSc
 
     private(set) var session = "" {
         didSet {
-            if oldValue != session { closeSound(); discardRecording() }
+            if oldValue != session { recoveryID = nil; closeSound(); discardRecording() }
             if let request = photoRequest, session != request.generation { finishPhoto(request,framing:nil) }
         }
     }
@@ -228,6 +228,8 @@ final class MobileWriter: NSObject, ObservableObject, WKNavigationDelegate, WKSc
         var newest: Int
         var copyID: String?
     }
+    // Keep one recovery copy for consecutive failures in this editor session.
+    private var recoveryID: String?
     private var retired: Retired?
     private var newestWrite = 0
     private var insertSession: String?
@@ -259,7 +261,7 @@ final class MobileWriter: NSObject, ObservableObject, WKNavigationDelegate, WKSc
         do {
             let note = request.note
             guard session == request.generation, permitted, let store,
-                  store.note(id:note.id) == note, loaded == note, note.editorReadOnlyInfo == nil,
+                  note.sameEditorContent(as:store.note(id:note.id)), note.sameEditorContent(as:loaded), note.editorReadOnlyInfo == nil,
                   privacy?.allows(noteID:note.id,notebookID:note.notebookID) == true,
                   store.localResourceURL(id:request.resourceID,noteID:note.id) == request.url
             else { throw LibraryError.stale }
@@ -379,7 +381,7 @@ final class MobileWriter: NSObject, ObservableObject, WKNavigationDelegate, WKSc
             loaded = note
             return
         }
-        retired = loaded.map { Retired(generation: session, note: $0, newest: newestWrite) }
+        retired = loaded.map { Retired(generation: session, note: $0, newest: newestWrite, copyID: recoveryID) }
         loaded = note
         session = UUID().uuidString
         newestWrite = 0
@@ -511,7 +513,8 @@ final class MobileWriter: NSObject, ObservableObject, WKNavigationDelegate, WKSc
                       let text = payload["body"] as? String, let format = payload["markupLanguage"] as? Int,
                       [1,2].contains(format), payload["id"] as? String == id else { throw LibraryError.unavailable }
                 if title != loaded.title || text != loaded.body || format != loaded.markupLanguage {
-                    let value = try store.saveNote(id:id,title:title,body:text,expectedUpdatedAt:loaded.updatedAt,markupLanguage:format,typing:true)
+                    let value = try store.saveEditorNote(from:loaded,title:title,body:text,format:format,typing:true)
+                    recoveryID = nil
                     self.loaded = value
                     current = value
                 }
@@ -523,7 +526,7 @@ final class MobileWriter: NSObject, ObservableObject, WKNavigationDelegate, WKSc
                 if let title = payload["title"] as? String, let text = payload["body"] as? String,
                     let format = payload["markupLanguage"] as? Int, !fresh.readOnly, fresh.deletedAt == 0 {
                     do {
-                        try store.preserveFailedEdit(id:id,title:title,text:text,format:format)
+                        recoveryID = try store.preserveFailedEdit(id:id,title:title,text:text,format:format,updating:recoveryID)
                         warning = "Saved a local recovery copy. See Settings → Sync and recovery."
                     } catch { warning = "Could not save a recovery copy. Keep the editor open and copy your changes." }
                 }
@@ -581,7 +584,7 @@ final class MobileWriter: NSObject, ObservableObject, WKNavigationDelegate, WKSc
             return
         }
         if name == "editPhoto" {
-            guard sheet == nil, photoRequest == nil, let initial = PhotoFraming(wire:payload["framing"] as? String ?? ""), fresh == loaded, fresh.editorReadOnlyInfo == nil,
+            guard sheet == nil, photoRequest == nil, let initial = PhotoFraming(wire:payload["framing"] as? String ?? ""), fresh.sameEditorContent(as:loaded), fresh.editorReadOnlyInfo == nil,
                   let resourceID = payload["id"] as? String,
                   let resource = store.resource(id:resourceID,noteID:id),
                   AttachmentThumbnail.kind(resource.mime,title:resource.title) == "image",
@@ -625,8 +628,7 @@ final class MobileWriter: NSObject, ObservableObject, WKNavigationDelegate, WKSc
         defer { retired = late }
         func matches(_ note: LibraryNote) -> Bool { title == note.title && text == note.body && format == note.markupLanguage }
         if late.copyID == nil && (matches(late.note) || matches(fresh)) { return nil }
-        if late.copyID == nil, let saved = try? store.saveNote(id:fresh.id,title:title,body:text,
-                                                               expectedUpdatedAt:late.note.updatedAt,markupLanguage:format) {
+        if late.copyID == nil, let saved = try? store.saveEditorNote(from:late.note,title:title,body:text,format:format) {
             late.note = saved
             return nil
         }

@@ -12,6 +12,16 @@ struct LibraryNote: Identifiable, Equatable {
   var userEditedAt: Int64?
   var editedAt: Int64 { userEditedAt ?? updatedAt }
 
+  // A sync receipt can advance the clock between opening the crop sheet
+  // and saving it. Never carry a snapshot across a move or access change.
+  func sameEditorContent(as other: LibraryNote?) -> Bool {
+    guard let other else { return false }
+    return id == other.id && notebookID == other.notebookID && shareID == other.shareID
+      && readOnly == other.readOnly && locked == other.locked && deletedAt == other.deletedAt
+      && isConflict == other.isConflict && markupLanguage == other.markupLanguage
+      && title.utf8.elementsEqual(other.title.utf8) && body.utf8.elementsEqual(other.body.utf8)
+  }
+
   func matchesWidgetScope(_ scope:String, protectedBook:(String)->Bool) -> Bool {
     switch scope {
     case "all": return true

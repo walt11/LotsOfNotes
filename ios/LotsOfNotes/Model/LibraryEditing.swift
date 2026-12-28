@@ -251,6 +251,23 @@ extension LibraryStore {
       state.history.removeValue(forKey: prior.id)
     }
   }
+  func saveEditorNote(from displayed: LibraryNote, title:String, body:String, format:Int,
+                      typing:Bool = false) throws -> LibraryNote {
+    func commit() throws -> LibraryNote {
+      guard let current = note(id:displayed.id), current.sameEditorContent(as:displayed)
+      else { throw LibraryError.stale }
+      return try saveNote(id:current.id,title:title,body:body,expectedUpdatedAt:current.updatedAt,
+                          markupLanguage:format,typing:typing)
+    }
+    let version = data.databaseVersion
+    do { return try commit() }
+    catch LibraryError.stale where version != data.databaseVersion {
+      // Another SQLite writer advanced the library. transaction reloaded
+      // it, so recheck the displayed content and permissions exactly once.
+      return try commit()
+    }
+  }
+
   @discardableResult func saveNote(
     id: String, title: String, body: String, expectedUpdatedAt: Int64, markupLanguage: Int? = nil,
     preserveCurrent: Bool = false, clearSourceDraft: Bool = false, typing: Bool = false

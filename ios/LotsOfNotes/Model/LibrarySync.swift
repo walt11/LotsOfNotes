@@ -65,7 +65,7 @@ extension LibraryStore: JoplinSyncStore {
     else { throw LibraryError.stale }
     var copyID: String?
     try transaction(local:false) { state in
-      try apply(server, to:&state, concurrent:true)
+      try apply(server, to:&state, concurrent:true, preserveCopy:true)
       guard syncCopy else { return }
       // Promote only the draft created by this transaction. Never touch an
       // earlier conflict, or change the notebook or its sharing boundary.
@@ -228,7 +228,24 @@ extension LibraryStore: JoplinSyncStore {
     }
     return nil
   }
-  private func apply(_ item: JoplinSyncItem, to state: inout LibraryState, concurrent: Bool = false) throws {
+  private static func combineNote(_ change: LibrarySyncChange, server: JoplinSyncItem,
+                                  pending: [LibrarySyncChange]) -> JoplinSyncItem? {
+    // A PUT may have landed before its receipt was lost. Only use a sent
+    // revision as the base when its actual content matches the server.
+    for sent in pending where sent.attemptedUpload == true && !sent.deleted &&
+        sent.item.libraryUpdated <= server.libraryUpdated {
+      if let advanced = NoteMergeBase(sent.item)?.advancing(local:change.item, over:server) {
+        return advanced
+      }
+    }
+    guard let base = change.baseNote, change.baseDigest != nil, change.baseUpdatedAt > 0 else { return nil }
+    if let advanced = base.advancing(local:change.item, over:server) { return advanced }
+    guard pending.count == 1, change.attemptedUpload != true else { return nil }
+    return base.merge(local:change.item, server:server)
+  }
+
+  private func apply(_ item: JoplinSyncItem, to state: inout LibraryState, concurrent: Bool = false,
+                     preserveCopy: Bool = false) throws {
     guard JoplinWire.validID(item.id), [1, 2, 4, 5, 6].contains(item.type) else {
       throw LibraryError.invalidID
     }
@@ -247,22 +264,29 @@ extension LibraryStore: JoplinSyncStore {
       if item.libraryUpdated < change.baseUpdatedAt ||
           (item.libraryUpdated == change.baseUpdatedAt && !concurrent
             && item.syncDigest == change.baseDigest) { return }
-      if item.type == 1, changes.count == 1, !change.deleted,
-        change.attemptedUpload != true, change.retriesPaused != true,
-        change.baseDigest != nil, change.baseUpdatedAt > 0, state.items[item.id] == change.item,
+      if !preserveCopy, item.type == 1, !change.deleted, change.retriesPaused != true,
+        state.items[item.id] == change.item,
         state.settings.sourceDrafts?[item.id] == nil, !isProtected(noteID:item.id),
         !change.item.hiddenByEncryption, !item.hiddenByEncryption,
         max(item.libraryUpdated,change.item.libraryUpdated) < Int64.max,
-        var merged = change.baseNote?.merge(local:change.item, server:item) {
-        Self.revision(change.item,in:&state,preserve:true)
-        state.pending.removeValue(forKey:change.token)
+        var merged = Self.combineNote(change,server:item,pending:changes) {
+        let contentChanged = merged.title != change.item.title || merged.body != change.item.body
+        if contentChanged { Self.revision(change.item,in:&state,preserve:true) }
+        // A queued snapshot can contain older, superseded edits. A fresh
+        // token prevents a delayed completion from clearing the newer crop.
+        for old in changes { state.pending.removeValue(forKey:old.token) }
         state.items[item.id] = item
         state.baseline[item.id] = item.libraryUpdated
+        if merged == item {
+          state.settings.changedFields?.removeValue(forKey:item.id)
+          state.record(item.id,"Upload confirmed")
+          return
+        }
         let time = max(Self.now(),item.libraryUpdated + 1,change.item.libraryUpdated + 1)
         merged.fields["updated_time"] = String(time)
         merged.fields["user_updated_time"] = String(time)
         enqueue(merged,in:&state,touch:false)
-        state.record(item.id,"Combined independent title and text edits")
+        state.record(item.id,contentChanged ? "Combined independent title and text edits" : "Kept local edits after a metadata refresh")
         return
       }
       if item.type == 2, !change.deleted,

@@ -67,6 +67,20 @@ struct NoteMergeBase: Codable, Sendable, Equatable {
     comparable.fields.removeValue(forKey:"user_updated_time")
     metadata = Data(comparable.syncDigest.utf8)
   }
+  // A refreshed attachment index belongs to the server's copy of the
+  // same body. Ignore it only when the base title, body and every other
+  // non-clock field match. Keep strict digests for conditional writes.
+  func advancing(local:JoplinSyncItem, over server:JoplinSyncItem) -> JoplinSyncItem? {
+    guard let lhs = NoteMergeBase(local), lhs.metadata == metadata else { return nil }
+    var comparable = server
+    comparable.fields["extracted_resource_ids"] = local.fields["extracted_resource_ids"]
+    guard NoteMergeBase(comparable) == self else { return nil }
+    var result = server
+    result.title = local.title
+    result.body = local.body
+    return result
+  }
+
   func merge(local:JoplinSyncItem, server:JoplinSyncItem) -> JoplinSyncItem? {
     guard let lhs = NoteMergeBase(local), let rhs = NoteMergeBase(server),
       metadata == lhs.metadata, metadata == rhs.metadata else { return nil }

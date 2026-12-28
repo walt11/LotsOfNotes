@@ -1263,6 +1263,46 @@
 
       do {
         let (store, sync, _) = try library()
+        defer {
+          ProtocolFixture.deltaPages = []
+          try? FileManager.default.removeItem(at: store.directory)
+        }
+        try await sync.sync()
+        let photo = store.directory.appendingPathComponent("camera.png")
+        let bytes = Data(base64Encoded:"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")!
+        try bytes.write(to:photo)
+        var displayed = store.note(id:noteID)!
+        var ids = [String]()
+        for _ in 0..<3 {
+          let file = try store.attachFile(photo,to:noteID)
+          ids.append(file.id)
+          displayed = try store.saveEditorNote(from:displayed,title:displayed.title,
+            body:displayed.body + #"<img src=":/\#(file.id)">"#,format:2,typing:true)
+        }
+        try await sync.sync()
+        let path = noteID + ".md"
+        for (index,id) in ids.enumerated() {
+          var remote = try JoplinWire.parse(ProtocolFixture.content[path]!,expectedID:noteID)
+          remote.fields["extracted_resource_ids"] = ids.joined(separator:",")
+          remote.fields["updated_time"] = String(remote.libraryUpdated + 1)
+          ProtocolFixture.content[path] = try JoplinWire.encode(remote)
+          ProtocolFixture.deltaPages = [["cursor":"photo-\(index)", "has_more":false,
+            "items":[["item_name":path, "type":2]]]]
+          let crop = displayed.body.replacingOccurrences(of:#"src=":/\#(id)""#,
+            with:#"src=":/\#(id)" data-lon-framing="1,10000,0,1000000,1000000""#)
+          displayed = try store.saveEditorNote(from:displayed,title:displayed.title,body:crop,format:2,typing:true)
+          try await sync.sync()
+          let received = try JoplinWire.parse(ProtocolFixture.content[path]!,expectedID:noteID)
+          try require(received.body == crop && store.syncIssues == 0 && store.waitingCount == 0,
+            "photo edit conflicted or did not reach the server")
+        }
+        try require(ids.allSatisfy { ProtocolFixture.content[".resource/" + $0] == bytes },
+                    "a crop changed the uploaded photo bytes")
+        print("PASS: three photo uploads, three server metadata refreshes and three crops without conflicts")
+      }
+
+      do {
+        let (store, sync, _) = try library()
         defer { try? FileManager.default.removeItem(at: store.directory) }
         try await sync.sync()
         _ = try store.saveNote(id:noteID,title:"Test",body:"new",expectedUpdatedAt:1000)
