@@ -16,7 +16,7 @@ final class ShareViewController: UIViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .systemGroupedBackground
-        view.accessibilityLabel = "Save to Lots of Notes"
+        view.accessibilityLabel = "Save to LotsOfNotes"
         titleField.placeholder = "Note title"; titleField.accessibilityLabel = "Note title"; titleField.borderStyle = .roundedRect
         titleField.font = .preferredFont(forTextStyle:.headline)
         titleField.adjustsFontForContentSizeCategory = true
@@ -37,7 +37,7 @@ final class ShareViewController: UIViewController {
         warning.isHidden = true
         summary.isHidden = true
         status.text = "Reading shared items…"
-        heading.text = "Lots of Notes"; heading.font = .preferredFont(forTextStyle:.headline)
+        heading.text = "LotsOfNotes"; heading.font = .preferredFont(forTextStyle:.headline)
         heading.accessibilityTraits = .header
         heading.adjustsFontForContentSizeCategory = true
         heading.setContentCompressionResistancePriority(.defaultLow, for:.horizontal)

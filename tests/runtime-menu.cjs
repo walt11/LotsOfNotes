@@ -14,7 +14,7 @@ test('the private profile keeps its branded menu across startup, sync updates, a
   try {
     fs.writeFileSync(path.join(root, '.lotsofnotes-test-home'), '');
     const app = Object.assign(new EventEmitter(), {
-      setName() {}, setPath() {}, setAppLogsPath() {}, isReady: () => true,
+      name: 'Lots of Notes', setName(value) { this.name = value; }, setPath() {}, setAppLogsPath() {}, isReady: () => true,
     });
     const ipcMain = new EventEmitter();
     const handlers = {};
@@ -84,8 +84,10 @@ test('the private profile keeps its branded menu across startup, sync updates, a
     const updatedNative = {};
     Menu.setApplicationMenu(oldNative);
     assert.equal(installed.length, 1);
-    assert.equal(installed[0][0].label, 'Lots of Notes');
+    assert.equal(installed[0][0].label, 'LotsOfNotes');
+    assert.equal(app.name, 'Lots of Notes');
     app.emit('ready');
+    assert.equal(app.name, 'LotsOfNotes');
     const pending = path.join(root,'restart-2.pending');
     fs.writeFileSync(pending,'');
     ipcMain.emit('lotsofnotes:shell-visible', subframe, true);

@@ -19,8 +19,8 @@ html = """<!doctype html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="referrer" content="no-referrer">
-<meta name="description" content="Learn how Lots of Notes for iOS, iPadOS and Mac handles your library, optional sync, sharing and backups.">
-<title>Privacy Policy · Lots of Notes</title>
+<meta name="description" content="Learn how LotsOfNotes for iOS, iPadOS and Mac handles your library, optional sync, sharing and backups.">
+<title>Privacy Policy · LotsOfNotes</title>
 <style>
 :root{color-scheme:light dark;--paper:#fbfaf7;--ink:#192e39;--sub:#50616b;--accent:#086653;--line:#d8dfda}
 @media(prefers-color-scheme:dark){:root{--paper:#121e23;--ink:#e3efed;--sub:#b0c3c9;--accent:#83e0c4;--line:#36484d}}
@@ -50,7 +50,7 @@ footer{border-top:1px solid var(--line);justify-content:space-between}
 <header>
 <svg aria-hidden="true" width="30" height="34" viewBox="0 0 30 34" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
 <rect x="5" y="2" width="23" height="30" rx="4"/><path d="M2 9h6M2 17h6M2 25h6M13 10h9M13 16h7"/></svg>
-Lots of Notes <a href="https://github.com/walt11/LotsOfNotes">Project on GitHub</a>
+LotsOfNotes <a href="https://github.com/walt11/LotsOfNotes">Project on GitHub</a>
 </header>
 """ + f'<h1>{escape(title)}</h1><time>{escape(date)}</time>\n' + """
 <main>
@@ -62,7 +62,7 @@ Lots of Notes <a href="https://github.com/walt11/LotsOfNotes">Project on GitHub<
 <a href="https://github.com/walt11/LotsOfNotes/issues">Contact through GitHub</a>
 </article>
 </main>
-<footer>Lots of Notes for iPhone, iPad and Mac <a href="#top">Back to top ↑</a></footer>
+<footer>LotsOfNotes for iPhone, iPad and Mac <a href="#top">Back to top ↑</a></footer>
 </body>
 </html>
 """

@@ -296,7 +296,7 @@ struct LibraryView: View {
                 Text("You can restore this note from Trash.")
             }
         }
-        .alert("Lots of Notes", isPresented: Binding(get: { problem != nil }, set: { if !$0 { problem = nil } })) {
+        .alert("LotsOfNotes", isPresented: Binding(get: { problem != nil }, set: { if !$0 { problem = nil } })) {
             if !pendingFiles.isEmpty { Button("Retry import") { finishImport() } }
             Button("Dismiss", role: .cancel) {
                 discardCapture()

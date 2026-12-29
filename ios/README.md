@@ -1,6 +1,6 @@
-# Lots of Notes for iPhone and iPad
+# LotsOfNotes for iPhone and iPad
 
-Lots of Notes saves notes on the device and can synchronize them with a Joplin Server. Tap a writable note to start editing. A visual edit to an imported Markdown note saves rich text under its existing Joplin ID. Recently opened attachments stay available offline.
+LotsOfNotes saves notes on the device and can synchronize them with a Joplin Server. Tap a writable note to start editing. A visual edit to an imported Markdown note saves rich text under its existing Joplin ID. Recently opened attachments stay available offline.
 
 Choose **Settings → Appearance → Theme** to change the workspace on this device. **Journal** pairs ruled pages with serif type. **Studio** uses rounded cards and a separate writing sheet. **Terminal** uses a compact monospaced list. **Editorial** gives headlines more space and centers the note title. **Blueprint** uses a drafting grid and outlined controls. Choose **Classic** to restore the original interface. Each design supports light, dark and system brightness. Choose the system writing font to follow the theme’s typography. Changing themes leaves your notes and exported formatting intact.
 
@@ -52,7 +52,7 @@ This source kit includes the app and both extensions. Build with your team to in
 
 Pull down from the top of the Library, a note list, or the notebook grid to run a Joplin sync. With no server connected, this opens Settings. The refresh spinner waits for the current sync to finish. A short message confirms the result or shows pending changes and conflicts.
 
-Long-press a note or notebook and tap **Copy App Link**. You can also use **Note actions** in the editor or **List options → Notebook actions** inside a notebook. Paste the link into another note or an app that accepts custom URLs. Tapping it opens Lots of Notes in the correct space. The link keeps working after a rename and contains only the item type and ID. The receiving device must already have access to the item. Sync that device first if the item is new. Locked content still requires authentication.
+Long-press a note or notebook and tap **Copy App Link**. You can also use **Note actions** in the editor or **List options → Notebook actions** inside a notebook. Paste the link into another note or an app that accepts custom URLs. Tapping it opens LotsOfNotes in the correct space. The link keeps working after a rename and contains only the item type and ID. The receiving device must already have access to the item. Sync that device first if the item is new. Locked content still requires authentication.
 
 ## Lists and checklists
 

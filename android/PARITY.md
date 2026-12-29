@@ -1,6 +1,6 @@
 # Android and iOS comparison
 
-The reference is the checked-in Lots of Notes iOS client, its README, UI tests, and the iPhone screenshots in UI-Screenshots. Android 1.1 build 2 uses Android SDK 35 with a local development signature. This file separates observable test results from implementation coverage.
+The reference is the checked-in LotsOfNotes iOS client, its README, UI tests, and the iPhone screenshots in UI-Screenshots. Android 1.1 build 2 uses Android SDK 35 with a local development signature. This file separates observable test results from implementation coverage.
 
 ## Checks
 

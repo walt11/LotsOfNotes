@@ -713,7 +713,7 @@
             if (!leaves.length) throw changed();
             for (const id of leaves) { pending.delete(id); order.push(id); }
         }
-        const options = {toTrash:false, deleteChildren:false, sourceDescription:'Empty Lots of Notes Trash'};
+        const options = {toTrash:false, deleteChildren:false, sourceDescription:'Empty LotsOfNotes Trash'};
         const joins = (await NoteTag.all()).filter(row => noteIds.has(row.note_id));
         if (joins.some(row => row.encryption_applied || readOnly(NoteTag,row,true)))
             throw Error('A tag link is protected. Check your sharing permissions first.');

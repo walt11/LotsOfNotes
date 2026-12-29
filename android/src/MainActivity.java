@@ -564,7 +564,7 @@ public final class MainActivity extends Activity {
                         .setBackgroundColor(data.optBoolean("dark") ? Color.BLACK : Color.WHITE);
                     break;
                 case "copy":
-                    ClipData clip = ClipData.newPlainText("Lots of Notes", data.getString("text"));
+                    ClipData clip = ClipData.newPlainText("LotsOfNotes", data.getString("text"));
                     PersistableBundle flagsCopy = new PersistableBundle();
                     flagsCopy.putBoolean("android.content.extra.IS_SENSITIVE", true);
                     clip.getDescription().setExtras(flagsCopy);
@@ -589,7 +589,7 @@ public final class MainActivity extends Activity {
                     break;
                 case "print":
                     getSystemService(android.print.PrintManager.class).print(
-                        "Lots of Notes",
+                        "LotsOfNotes",
                         view.createPrintDocumentAdapter("Note"),
                         null
                     );
@@ -617,7 +617,7 @@ public final class MainActivity extends Activity {
                     } else if (action.equals("unlock")) {
                         code = UNLOCK;
                         intent = getSystemService(KeyguardManager.class).createConfirmDeviceCredentialIntent(
-                            "Lots of Notes",
+                            "LotsOfNotes",
                             "Unlock with your device credentials"
                         );
                         if (intent == null) throw new Server.Problem("Set up a device screen lock first.");

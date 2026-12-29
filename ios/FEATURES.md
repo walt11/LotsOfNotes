@@ -1,8 +1,8 @@
 # iPhone and iPad feature checklist
 
-Lots of Notes uses a local library and Joplin Server for synchronization. This checklist compares the iPhone and iPad implementation with UpNote’s published mobile workflows. An implemented row describes code in the app or an embedded extension. Hardware verification is listed separately.
+LotsOfNotes uses a local library and Joplin Server for synchronization. This checklist compares the iPhone and iPad implementation with UpNote’s published mobile workflows. An implemented row describes code in the app or an embedded extension. Hardware verification is listed separately.
 
-| Workflow | Available in Lots of Notes | Remaining differences or verification |
+| Workflow | Available in LotsOfNotes | Remaining differences or verification |
 | --- | --- | --- |
 | Share from another app | Use the iOS share sheet to send selected text, web links, images, or files. Safari can also clip a selection or the readable text and structure of the current page. Add a title or commentary, then save. The main app imports the capture into a writable, private Inbox when opened and unlocked. Multiple attachments keep their filenames and original bytes. | Safari article capture includes headings, paragraphs, list items and quotations. Original page layout, remote images, and choosing the destination inside the extension are pending. Verify Safari, Files and Photos on a signed device. [UpNote share extension](https://help.getupnote.com/import-and-export/web-clipper/share-extension-on-ios) |
 | Home Screen capture | The small Quick Capture widget opens a new note. The medium widget also offers checklist, scan, drawing, camera and photo-library actions. The app icon offers note, checklist, scan and drawing actions after the first launch. | Widget-specific notebook or tag capture destinations are pending. Verify cold launch, warm launch and unlocking from a widget. [UpNote widgets](https://help.getupnote.com/resources/widgets-for-mobile-apps) |
@@ -14,7 +14,7 @@ Lots of Notes uses a local library and Joplin Server for synchronization. This c
 
 ## Writing and organizing
 
-UpNote’s published iOS listing describes visual formatting, offline work, note links, multiple ways to organize notes, appearance settings and locks. Lots of Notes provides the following workflows in its own mobile interface. [UpNote for iPhone and iPad](https://apps.apple.com/us/app/upnote-notes-diary-journal/id1389634515)
+UpNote’s published iOS listing describes visual formatting, offline work, note links, multiple ways to organize notes, appearance settings and locks. LotsOfNotes provides the following workflows in its own mobile interface. [UpNote for iPhone and iPad](https://apps.apple.com/us/app/upnote-notes-diary-journal/id1389634515)
 
 | Area | Available in the iOS implementation | Differences and further checks |
 | --- | --- | --- |

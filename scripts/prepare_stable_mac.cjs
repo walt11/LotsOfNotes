@@ -28,7 +28,7 @@ async function seal() {
     assets:[{name:item.name,state:'uploaded',size:item.size,browser_download_url:item.url}]}],
     {version:'0.0.0',build:0});
   if (!selected) throw Error('Invalid stable version');
-  const notes = process.argv[2] ? fs.readFileSync(process.argv[2],'utf8') : 'A new stable release of Lots of Notes is available.';
+  const notes = process.argv[2] ? fs.readFileSync(process.argv[2],'utf8') : 'A new stable release of LotsOfNotes is available.';
   const feed = require('./sparkle_feed.cjs')({item,bundle:info.CFBundleIdentifier,
     minimum:info.LSMinimumSystemVersion,notes},fs.readFileSync(zip),key);
   fs.writeFileSync(path.join(dir,'appcast.xml'),feed);

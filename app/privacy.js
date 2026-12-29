@@ -73,7 +73,7 @@
     if (!screen) {
       screen = document.createElement('section'); screen.id = maskId;
       screen.setAttribute('role','dialog'); screen.setAttribute('aria-modal','true');
-      screen.setAttribute('aria-label','Lots of Notes privacy');
+      screen.setAttribute('aria-label','LotsOfNotes privacy');
       document.body.append(screen);
     }
     if (screen.dataset.mode === (state.appLocked ? 'locked' : 'pending')) return;
@@ -83,7 +83,7 @@
     const card = document.createElement('div');
     const symbol = document.createElement('span'); symbol.className = 'lots-privacy-keyhole'; symbol.setAttribute('aria-hidden','true');
     const title = document.createElement('h1');
-    title.textContent = state.unavailable ? 'Privacy service unavailable' : 'Lots of Notes is locked';
+    title.textContent = state.unavailable ? 'Privacy service unavailable' : 'LotsOfNotes is locked';
     const help = document.createElement('p');
     help.textContent = state.unavailable ? 'Reopen the app to reconnect to the local privacy service.'
       : state.recovery ? 'Authenticate to reset unreadable local lock settings on this Mac.'

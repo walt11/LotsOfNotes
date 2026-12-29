@@ -130,7 +130,7 @@ public class NotesWidget extends AppWidgetProvider {
         int size = config.optInt("size", 15);
         JSONObject note = find(c, selected);
         v.setOnClickPendingIntent(R.id.widget, open(c, note == null ? "" : selected));
-        String heading = "Lots of Notes";
+        String heading = "LotsOfNotes";
         if (selected.equals("recent") && notes(c).length() > 0) {
             heading = "Recent notes";
             JSONArray all = notes(c);

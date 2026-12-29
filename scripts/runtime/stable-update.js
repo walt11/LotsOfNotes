@@ -99,7 +99,7 @@ function stage(updater, item, file) {
       if (req.method !== 'GET') return res.writeHead(405).end();
       if (req.url === route) {
         res.writeHead(200, {'Content-Type':'application/json'});
-        return res.end(JSON.stringify({url:base + route + '.zip', name:item.version, notes:'Lots of Notes'}));
+        return res.end(JSON.stringify({url:base + route + '.zip', name:item.version, notes:'LotsOfNotes'}));
       }
       if (req.url !== route + '.zip') return res.writeHead(404).end();
       res.writeHead(200, {'Content-Type':'application/zip','Content-Length':item.size});

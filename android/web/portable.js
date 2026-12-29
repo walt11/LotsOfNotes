@@ -271,7 +271,7 @@ async function restoreRows(pkg, target) {
     if (target.prefs.space !== 'personal') entries['place.' + root.id] = { v: target.prefs.space, t: stamp };
     if (Object.keys(entries).length > 2)
         rows.push(
-            make(2, 'Lots of Notes Organization · Import', {
+            make(2, 'LotsOfNotes Organization · Import', {
                 user_data: JSON.stringify({ [namespace]: entries }),
             }),
         );

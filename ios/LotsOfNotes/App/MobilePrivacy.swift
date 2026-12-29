@@ -42,7 +42,7 @@ final class MobilePrivacy: ObservableObject {
         var failure: NSError?
         guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &failure) else { return nil }
         return try await context.evaluatePolicy(.deviceOwnerAuthentication,
-                                                localizedReason: "Unlock your private notes in Lots of Notes.")
+                                                localizedReason: "Unlock your private notes in LotsOfNotes.")
     }
 
     @discardableResult

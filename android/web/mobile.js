@@ -113,7 +113,7 @@ function modal(title, ...kids) {
 }
 function problem(message) {
     if (locked) return toast('Unlock with device credentials to continue.');
-    modal('Lots of Notes', text(message || 'Please try again.'));
+    modal('LotsOfNotes', text(message || 'Please try again.'));
 }
 function menu(title, entries) {
     modal(
@@ -923,7 +923,7 @@ async function destination() {
     if (current.scope === 'templates') {
         let folder = lib.all(2).find(templates);
         if (!folder) {
-            folder = make(2, 'Lots of Notes Templates', {
+            folder = make(2, 'LotsOfNotes Templates', {
                 parent_id: '',
                 user_data: JSON.stringify({
                     'net.lotsofnotes.mac-desktop': { templateCatalog: { v: 1, t: Date.now() } },
@@ -2907,7 +2907,7 @@ function lockScreen() {
     nav.hidden = writer.hidden = true;
     library.hidden = false;
     library.replaceChildren(
-        el('div', 'empty', icon('lock'), el('h2', '', 'Lots of Notes'), button('Unlock', unlock)),
+        el('div', 'empty', icon('lock'), el('h2', '', 'LotsOfNotes'), button('Unlock', unlock)),
     );
 }
 function leave() {

@@ -96,7 +96,7 @@ function startup(root,version,{app,dialog,shell}){
     const buttons=['Quit','Show local backups','Try normal launch'];
     if(older)buttons.push('Find previous release');
     const answer=dialog.showMessageBoxSync({type:'warning',buttons,defaultId:0,cancelId:0,
-      message:corrupt?'The library failed its integrity check.':'Lots of Notes did not finish starting.',
+      message:corrupt?'The library failed its integrity check.':'LotsOfNotes did not finish starting.',
       detail:'Recovery mode paused startup and sync. Preserve the profile before restoring or changing versions. No data has been replaced.'});
     if(answer!==2){
       app.whenReady().then(async()=>{

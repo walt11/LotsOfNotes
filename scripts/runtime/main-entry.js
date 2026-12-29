@@ -22,8 +22,11 @@ const root = storageRoot();
 const profile = path.join(root, 'profile');
 const userData = path.join(root, 'electron');
 for (const p of [profile, userData, path.join(root, 'Backups')]) fs.mkdirSync(p, { recursive: true, mode: 0o700 });
-// Electron reads productName from the signed bundle. Keep the test app's
-// Safe Storage service separate from the user's app.
+// Electron has selected the existing Keychain service by ready. Use the
+// public name before constructing native menus or opening windows.
+app.once('ready', () => {
+  if (app.name === 'Lots of Notes') app.setName('LotsOfNotes');
+});
 app.setPath('userData', userData);
 app.setPath('sessionData', userData);
 app.setPath('crashDumps', path.join(userData, 'Crashpad'));
@@ -84,7 +87,7 @@ const updateMenu = () => [
 function getWorkspaceMenu() {
   if (workspaceMenu) return workspaceMenu;
   workspaceMenu = Menu.buildFromTemplate([
-    { label: 'Lots of Notes', submenu: [
+    { label: 'LotsOfNotes', submenu: [
       { role: 'about' }, ...updateMenu(), { type: 'separator' },
       command('Settings…', 'settings', 'Command+,'),
       { type: 'separator' }, { role: 'services' }, { type: 'separator' },
@@ -153,7 +156,7 @@ function getWriterMenu(owner, child) {
     else if (shellWindows.has(owner)) owner.send('lots:writer-command',action);
   }});
   const menu = Menu.buildFromTemplate([
-    {label:'Lots of Notes',submenu:[{role:'about'},...updateMenu(), {role:'services'}, {role:'hide'}, {role:'quit'}]},
+    {label:'LotsOfNotes',submenu:[{role:'about'},...updateMenu(), {role:'services'}, {role:'hide'}, {role:'quit'}]},
     {label:'File',submenu:[send('Save Note','save','Command+S'), send('Sync Now','sync'), {role:'close'}]},
     {label:'Edit',submenu:[...historyItems(send),{type:'separator'},{role:'cut'},{role:'copy'},
       {role:'paste'},{role:'selectAll'},{type:'separator'},send('Find in Note…','find','Command+F'),

@@ -364,7 +364,7 @@ function captureInbox() {
 function showCapture(item) {
     const { value, files } = item;
     modal(
-        'Save to Lots of Notes',
+        'Save to LotsOfNotes',
         text(value.slice(0, 300)),
         text(files.map((f) => f.title).join('\n')),
         text('Private capture destination · ' + spaceTitle()),

@@ -93,7 +93,7 @@ public final class AudioService extends Service {
         PendingIntent pause=PendingIntent.getService(this,1,new Intent(this,AudioService.class).setAction("pause"),PendingIntent.FLAG_IMMUTABLE);
         PendingIntent open=PendingIntent.getActivity(this,0,new Intent(this,MainActivity.class),PendingIntent.FLAG_IMMUTABLE);
         startForeground(24,new Notification.Builder(this,"audio").setSmallIcon(android.R.drawable.ic_media_play)
-            .setContentTitle("Lots of Notes").setContentText("Playing audio").setContentIntent(open)
+            .setContentTitle("LotsOfNotes").setContentText("Playing audio").setContentIntent(open)
             .addAction(new Notification.Action.Builder(null,"Pause",pause).build()).build());
         if (player==null || !player.isPlaying()) stopSelf();
         return START_NOT_STICKY;

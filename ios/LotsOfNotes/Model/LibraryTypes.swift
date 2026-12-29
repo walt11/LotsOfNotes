@@ -136,7 +136,7 @@ enum LibraryError: LocalizedError {
     case .noLocalFile: return "Download the attachment before copying it between notebook shares."
     case .destination: return "Choose an available destination notebook."
     case .damaged: return "The local library could not be read."
-    case .newerVersion: return "Update Lots of Notes to open this library."
+    case .newerVersion: return "Update LotsOfNotes to open this library."
     case .disk(let details): return "The local library could not be saved. " + details
     }
   }

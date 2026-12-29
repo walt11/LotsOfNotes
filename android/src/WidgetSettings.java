@@ -58,7 +58,7 @@ public class WidgetSettings extends Activity {
             return insets;
         });
         TextView header = new TextView(this);
-        header.setText("Lots of Notes");
+        header.setText("LotsOfNotes");
         header.setTextSize(28);
         box.addView(header);
         JSONArray items = NotesWidget.notes(this);

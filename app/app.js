@@ -1,4 +1,4 @@
-// Main window for Lots of Notes. Native Joplin workflows remain available from
+// Main window for LotsOfNotes. Native Joplin workflows remain available from
 // the sidebar while the library and editor use the same local model objects.
 (() => {
   'use strict';
@@ -220,7 +220,7 @@
   let visitingHistory = false;
   const root = document.createElement('main');
   root.id = 'lots-app';
-  root.setAttribute('aria-label', 'Lots of Notes');
+  root.setAttribute('aria-label', 'LotsOfNotes');
   root.innerHTML = '<header class="ln-titlebar" aria-label="Workspace toolbar">' +
       button('sidebar', 'sidebar', 'Hide sidebar') +
       '<div class="ln-history" aria-label="Note navigation">' + button('history-back', 'back', 'Go back') +
@@ -293,7 +293,7 @@
     }
   });
   window.addEventListener("lots-privacy-change",dismissPane);
-  document.title = 'Lots of Notes';
+  document.title = 'LotsOfNotes';
   function offerFilingUndo(previous, location, space, trashed) {
     const home = previous.notebookId;
     const row = state.notes.find(item=>item.id===previous.id);
@@ -343,7 +343,7 @@
     if (action) { event.preventDefault(); event.stopImmediatePropagation(); action.click(); }
   },true);
   function report(error) {
-    console.warn('[Lots of Notes]', error?.message || 'Action failed');
+    console.warn('[LotsOfNotes]', error?.message || 'Action failed');
     notify(error?.message || 'The action could not be completed.');
   }
   function rawNote() {
@@ -2598,7 +2598,7 @@
     try {
       const snapshot = await api.snapshot();
       if (blurred || !document.hasFocus() || privacy.status().revision!==approved.revision || privacy.status().appLocked)
-        throw Error('Return to Lots of Notes and authenticate again.');
+        throw Error('Return to LotsOfNotes and authenticate again.');
       const folders = new Map([...snapshot.notebooks,...snapshot.trashedNotebooks].map(b=>[b.id,b]));
       const notes = new Map(snapshot.notes.map(n=>[n.id,n]));
       const rows = [];

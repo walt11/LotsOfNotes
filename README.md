@@ -1,10 +1,10 @@
-# Lots of Notes
+# LotsOfNotes
 
 [Privacy Policy](https://walt11.github.io/LotsOfNotes/privacy/) · [Downloads](https://github.com/walt11/LotsOfNotes/releases)
 
 Read the policy offline in **Settings → Privacy → Privacy Policy** on iPhone, iPad, or Mac. The apps share `app/privacy-policy.txt`. Run `python3 scripts/privacy_page.py` after editing it to update the public page.
 
-Lots of Notes is an offline rich-text notebook for Apple Silicon Macs. Its desktop client uses the Joplin 3.7.24 note models and sync engine and can connect to your own Joplin Server. The app has its own profile and sync settings.
+LotsOfNotes is an offline rich-text notebook for Apple Silicon Macs. Its desktop client uses the Joplin 3.7.24 note models and sync engine and can connect to your own Joplin Server. The app has its own profile and sync settings.
 
 For the native iPhone and iPad application, open `ios/LotsOfNotes.xcodeproj`. The mobile setup guide includes device signing, attachment downloads and sync instructions. [iPhone and iPad guide](ios/README.md)
 
@@ -48,11 +48,11 @@ Open `dist/LotsOfNotes.app` in Finder. To build from source, extract the entire 
 
 ### Stable Mac updates
 
-**Upgrading from Mac build 52 or 53** — These versions can stop after verifying an update because they cannot remove a temporary copy of the app. For this upgrade, save your work and quit Lots of Notes. Extract the notarized ZIP for build 54 or later, then drag LotsOfNotes.app into Applications and choose Replace. Keep your existing library and settings. Open the app from Applications and check the version in Settings → Software Updates. Future updates can use the built-in updater.
+**Upgrading from Mac build 52 or 53** — These versions can stop after verifying an update because they cannot remove a temporary copy of the app. For this upgrade, save your work and quit LotsOfNotes. Extract the notarized ZIP for build 54 or later, then drag LotsOfNotes.app into Applications and choose Replace. Keep your existing library and settings. Open the app from Applications and check the version in Settings → Software Updates. Future updates can use the built-in updater.
 
-Install the notarized app in Applications. From Mac build 63 onward, **Lots of Notes → Check for Updates…** opens Sparkle’s standard Mac update window with release notes, download progress and installation choices. **Settings → Software Updates** shows the result inline when you are current.
+Install the notarized app in Applications. From Mac build 63 onward, **LotsOfNotes → Check for Updates…** opens Sparkle’s standard Mac update window with release notes, download progress and installation choices. **Settings → Software Updates** shows the result inline when you are current.
 
-Choose **Lots of Notes → Software Updates** to change **Check Daily** and **Download Automatically**. Existing choices migrate the first time Sparkle starts. New installations check daily and ask before downloading. Sparkle can install automatically downloaded updates on quit. Finish backups and restores, allow sync to finish, close detached writers and save outstanding drafts before restarting. Development builds and disposable app profiles do not check the public feed.
+Choose **LotsOfNotes → Software Updates** to change **Check Daily** and **Download Automatically**. Existing choices migrate the first time Sparkle starts. New installations check daily and ask before downloading. Sparkle can install automatically downloaded updates on quit. Finish backups and restores, allow sync to finish, close detached writers and save outstanding drafts before restarting. Development builds and disposable app profiles do not check the public feed.
 
 Only stable Apple Silicon releases with a newer version and build are eligible. Sparkle verifies the signed feed, app identity and signed ZIP before extraction. The stock Joplin updater stays off. Earlier releases use the original signed GitHub release marker to install the first Sparkle build.
 
@@ -114,14 +114,14 @@ In the editor, paste a web address or email address, or type it and press Space 
 
 Use **⋯** in the editor or notebook heading, or right-click the corresponding row. In a menu, Right Arrow opens a group. Left Arrow or Escape returns to the previous level.
 
-- **Copy App Link** copies a direct link to the note or notebook. Opening it requires access to that item in Lots of Notes.
+- **Copy App Link** copies a direct link to the note or notebook. Opening it requires access to that item in LotsOfNotes.
 - **Note actions → Organize** offers moving, additional notebooks, tags, protection, templates and eligible merge or Markdown source actions. **Export and print** includes publishing.
 - **Notebook actions → Organize** includes rename, cover, notebook space, move and **Set as capture default** for eligible private notebooks. **Access and storage** contains offline files and local locks. **Share notebook** invites people to the notebook.
 - Choose **Notebook cover** to pick a folder, notebook or landscape, or upload an image. Folders and notebooks share [16 matching colors](assets/CoverColors.png) alongside their original designs. The preview keeps transparent areas. When the app detects a white background around the subject, turn off **Remove white background** to keep it. Click **Save** to apply the preview.
 
 To reorder notes, open a notebook and clear the search field. Choose **Note actions → Organize → Move up in notebook** or **Move down in notebook**. Pinned notes stay together at the top. The sort menu lets you switch to date or title, then return to **Use manual order**. Sorting a notebook overrides the library default. Tag sorts apply separately in each space.
 
-Drag a note onto a notebook to move it. Option-drag or choose **Organize → Add to notebooks** for additional memberships with compatible sharing permissions. Edits update one note everywhere. Stock Joplin shows the primary notebook and may display Lots of Notes metadata notebooks. Share through the primary notebook.
+Drag a note onto a notebook to move it. Option-drag or choose **Organize → Add to notebooks** for additional memberships with compatible sharing permissions. Edits update one note everywhere. Stock Joplin shows the primary notebook and may display LotsOfNotes metadata notebooks. Share through the primary notebook.
 
 **Note actions → Open in New Window** opens a single private, writable note for editing. The app lock must be off, and the note and its parent notebooks must be unprotected. Keep notes with attachments, embedded images or formulas in the main window. The second window supports Undo, Redo, Find and Replace and follows the writing preferences. Use **Return to main window** to resume editing there. Attachment, formula and internal link insertion, notebook controls and note information require the main editor.
 
@@ -236,9 +236,9 @@ To publish one note publicly, choose **Note actions → Export and print → Pub
 
 ## Web clipper and local storage
 
-**File → Install Web Clipper** gives you a bookmark to add to your browser. Click the bookmark while viewing a page to send a selection, article text, or the page link to Lots of Notes. Review the text and destination notebook before saving. The clipper works locally through macOS and needs an openable installation of Lots of Notes on the same Mac. Retry a failed clip from **Library actions** beside the space name during the same unlocked session.
+**File → Install Web Clipper** gives you a bookmark to add to your browser. Click the bookmark while viewing a page to send a selection, article text, or the page link to LotsOfNotes. Review the text and destination notebook before saving. The clipper works locally through macOS and needs an openable installation of LotsOfNotes on the same Mac. Retry a failed clip from **Library actions** beside the space name during the same unlocked session.
 
-Working data is under `~/Library/Application Support/LotsOfNotes/profile`. App preferences and the draft journal use the sibling `electron` directory. Spaces, memberships, templates, history, note text and attachment references synchronize through Joplin. Lots of Notes also syncs saved searches, Quick Access stars and pins via its private organization data. Attachments added on this Mac upload with the note. Notebook covers, custom thumbnails, manual note order, and sorting choices sync between Mac build 23 and iOS build 27 or later. Pane sizes, preview visibility, and window layout stay local.
+Working data is under `~/Library/Application Support/LotsOfNotes/profile`. App preferences and the draft journal use the sibling `electron` directory. Spaces, memberships, templates, history, note text and attachment references synchronize through Joplin. LotsOfNotes also syncs saved searches, Quick Access stars and pins via its private organization data. Attachments added on this Mac upload with the note. Notebook covers, custom thumbnails, manual note order, and sorting choices sync between Mac build 23 and iOS build 27 or later. Pane sizes, preview visibility, and window layout stay local.
 
 ## Current boundaries
 

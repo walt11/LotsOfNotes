@@ -126,7 +126,7 @@
         </details></div>
         <div data-section="import" hidden><h3>Import</h3><p>Select the original UpNote export to review notebook placement and missing files before importing.</p>
         <button class="ln-button" type="button" data-open="import-upnote">Import from UpNote…</button>
-        <h4>Markdown</h4><p>Choose individual notes or restore a folder exported by Lots of Notes.</p>
+        <h4>Markdown</h4><p>Choose individual notes or restore a folder exported by LotsOfNotes.</p>
         <button class="ln-button" type="button" data-open="import-md">Markdown files…</button>
         <button class="ln-button" type="button" data-open="import-portable">Markdown with files and folders…</button></div>
         <div data-section="backups" hidden>
@@ -135,7 +135,7 @@
           <p data-backup-status role="status" style="white-space:pre-line;overflow-wrap:anywhere">Off</p>
           <button class="ln-button emphasis" type="button" data-open="library-backups">Set up backups…</button>
           <button class="ln-button" type="button" data-open="backup-now" hidden>Back up now</button>
-          <p>Enable password protection in backup settings. Choose a private local folder outside cloud storage. Keep Lots of Notes open and unlocked. Missed backups run when you return.</p>
+          <p>Enable password protection in backup settings. Choose a private local folder outside cloud storage. Keep LotsOfNotes open and unlocked. Missed backups run when you return.</p>
           <button class="ln-button" data-open="stop-backup" type="button" hidden>Stop after current file</button>
           <h3>Library health</h3>
           <button class="ln-button" data-open="library-health" type="button">Check library and attachments…</button>
@@ -275,7 +275,7 @@
         try {
           const info = await updates(action,value);
           if (id !== request || !overlay.isConnected || category !== 'updates') return;
-          overlay.querySelector('[data-version]').textContent = 'Lots of Notes ' + info.version + ' (build ' + info.build + ')';
+          overlay.querySelector('[data-version]').textContent = 'LotsOfNotes ' + info.version + ' (build ' + info.build + ')';
           status.textContent = info.message;
           overlay.querySelector('[data-last-check]').textContent = info.checked ?
             'Last checked ' + new Date(info.checked).toLocaleString() : 'No checks yet';

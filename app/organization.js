@@ -215,7 +215,7 @@
             const marker = {catalog: {v: 1, t: now}, client: {v: owner, t: now}, ...changes};
             await core.Folder.save(
                 {
-                  title: 'Lots of Notes Organization · ' + client.slice(0, 8) + (partition ? ' · ' + partition.slice(-12) : ''),
+                  title: 'LotsOfNotes Organization · ' + client.slice(0, 8) + (partition ? ' · ' + partition.slice(-12) : ''),
                   parent_id: '',
                   user_data: JSON.stringify({[namespace]: marker})
                 },
@@ -536,7 +536,7 @@
     const ui = dialog('Notebooks', false);
     if (!ui) return Promise.resolve(false);
     ui.hint.textContent =
-        'The primary notebook controls sharing. Additional notebooks show this same note in Lots of Notes.';
+        'The primary notebook controls sharing. Additional notebooks show this same note in LotsOfNotes.';
     const selected = new Set(listing.notebookIds(note));
     const search = el('input', 'org-search');
     search.type = 'search';

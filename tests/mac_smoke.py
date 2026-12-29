@@ -195,6 +195,8 @@ def assert_workspace(driver):
             (upstream.hidden || !upstream.getClientRects().length ||
              getComputedStyle(upstream).visibility === 'hidden');
     })()""", "The stock workspace is visible or the custom shell is missing")
+    assert driver.js("document.title") == "LotsOfNotes"
+    assert driver.js("document.querySelector('#lots-app').getAttribute('aria-label')") == "LotsOfNotes"
 
 
 def persisted_note(profile, title):
@@ -639,7 +641,7 @@ def main():
     with (args.bundle / "Contents/Info.plist").open("rb") as stream:
         info = plistlib.load(stream)
     if info["CFBundleIdentifier"] != "net.lotsofnotes.mac-desktop":
-        raise SystemExit("The smoke test requires the Lots of Notes development bundle")
+        raise SystemExit("The smoke test requires the LotsOfNotes development bundle")
     exe = (args.bundle / "Contents/MacOS" / info["CFBundleExecutable"]).resolve()
     verify_manual_sync(exe)
     with tempfile.TemporaryDirectory(prefix="lotsofnotes-smoke-") as directory:

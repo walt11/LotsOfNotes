@@ -13,7 +13,7 @@ app.setActivationPolicy(.accessory)
 let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 356, height: 104),
                     styleMask: [.titled, .nonactivatingPanel, .fullSizeContentView],
                     backing: .buffered, defer: false)
-panel.title = "Lots of Notes update"
+panel.title = "LotsOfNotes update"
 panel.titleVisibility = .hidden
 panel.titlebarAppearsTransparent = true
 panel.isMovableByWindowBackground = true
@@ -25,7 +25,7 @@ spinner.style = .spinning
 spinner.controlSize = .regular
 spinner.sizeToFit()
 spinner.startAnimation(nil)
-let title = NSTextField(labelWithString: "Updating Lots of Notes to " + version)
+let title = NSTextField(labelWithString: "Updating LotsOfNotes to " + version)
 title.font = .systemFont(ofSize: 14, weight: .semibold)
 let status = NSTextField(wrappingLabelWithString: "The app will reopen automatically.")
 status.textColor = .secondaryLabelColor
@@ -56,14 +56,14 @@ let timer = Timer.scheduledTimer(withTimeInterval: 0.3, repeats: true) { _ in
     }
     if elapsed >= 90 {
         spinner.stopAnimation(nil)
-        title.stringValue = "Waiting for Lots of Notes"
+        title.stringValue = "Waiting for LotsOfNotes"
         status.stringValue = "If it hasn’t reopened, open it from Applications and check for updates."
     } else if !reopening && NSWorkspace.shared.runningApplications.contains(where: {
         $0.processIdentifier != oldPID && $0.processIdentifier != getpid() &&
         $0.bundleURL?.resolvingSymlinksInPath().path == bundle && $0.activationPolicy == .regular
     }) {
         reopening = true
-        title.stringValue = "Reopening Lots of Notes…"
+        title.stringValue = "Reopening LotsOfNotes…"
         status.stringValue = "Waiting for your workspace."
     }
 }

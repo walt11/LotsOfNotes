@@ -65,8 +65,8 @@
       const taken = new Set(folders.filter(f => !f.parent_id).map(f => f.title.toLocaleLowerCase()));
       let name = 'Templates';
       if (taken.has(name.toLocaleLowerCase())) {
-        name = 'Lots of Notes Templates';
-        for (let i = 2; taken.has(name.toLocaleLowerCase()); i++) name = 'Lots of Notes Templates ' + i;
+        name = 'LotsOfNotes Templates';
+        for (let i = 2; taken.has(name.toLocaleLowerCase()); i++) name = 'LotsOfNotes Templates ' + i;
       }
       const userData = { [application]: { [catalogKey]: { v: 1, t: Date.now() } } };
       const folder = await models.Folder.save({ title: name, parent_id: '', user_data: JSON.stringify(userData) },

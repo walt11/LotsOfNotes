@@ -31,7 +31,7 @@ function install({app, ipcMain, trustedWorkspace, root, writingPanes, shellWindo
     'Automatic updates require a distribution build installed in Applications.';
   const status = () => ({...prefs,enabled,version:current.version,build:current.build,
     busy:busy || quitting || restartPending,ready,
-    message:restartPending ? 'Installing the update… Lots of Notes will reopen automatically.' :
+    message:restartPending ? 'Installing the update… LotsOfNotes will reopen automatically.' :
       quitting ? 'Preparing to restart…' : message,available:available?.version});
   function workspace() {
     return BrowserWindow.getAllWindows().filter(w => shellWindows.has(w.webContents));
@@ -83,7 +83,7 @@ function install({app, ipcMain, trustedWorkspace, root, writingPanes, shellWindo
     // A second check can finish while this dialog is still open.
     const release = available, restart = ready;
     const {response} = await dialog.showMessageBox({type:'info',
-      message:'Lots of Notes ' + available.version + ' (build ' + available.build + ')',
+      message:'LotsOfNotes ' + available.version + ' (build ' + available.build + ')',
       detail:ready ? 'The update is ready. It will install when you quit.' : 'A stable update is available.',
       buttons:[ready ? 'Restart and Update' : 'Download Update','Later'],cancelId:1,defaultId:1});
     if (response !== 0 || busy || release !== available || restart !== ready) return;
@@ -117,7 +117,7 @@ function install({app, ipcMain, trustedWorkspace, root, writingPanes, shellWindo
           message = 'Checking application signature…';
           await stable.verifyBundle(available,zip,current);
           message = 'Preparing update for installation…';
-          failure = 'macOS could not prepare the verified update. Check that Lots of Notes is in Applications and that you can update it.';
+          failure = 'macOS could not prepare the verified update. Check that LotsOfNotes is in Applications and that you can update it.';
           await stable.stage(autoUpdater,available,zip);
           ready = true;
           message = available.version + ' will install when you quit.';

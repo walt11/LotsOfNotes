@@ -370,7 +370,7 @@ class Library {
             (r) => catalog(r) && parseJSON(r.f.user_data)[namespace].client?.v === client,
         );
         const row =
-            existing || make(2, 'Lots of Notes Organization · ' + client.slice(0, 8), { parent_id: '' });
+            existing || make(2, 'LotsOfNotes Organization · ' + client.slice(0, 8), { parent_id: '' });
         const now = Math.max(Date.now(), (this.times[key] || 0) + 1);
         const metadata = parseJSON(row.f.user_data);
         const entries = metadata[namespace] || {

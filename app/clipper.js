@@ -180,7 +180,7 @@
     if (!ui)
       return;
     ui.cancel.textContent = 'Done';
-    const link = node('a', 'Clip to Lots of Notes');
+    const link = node('a', 'Clip to LotsOfNotes');
     link.href = bookmarkURL();
     link.draggable = true;
     link.style.cssText =
@@ -190,7 +190,7 @@
       e.dataTransfer.setData('text/uri-list', link.getAttribute('href'));
       e.dataTransfer.setData('text/plain', link.getAttribute('href'));
       e.dataTransfer.setData(
-          'text/html', '<a href="' + htmlEscape(link.getAttribute('href')) + '">Clip to Lots of Notes</a>');
+          'text/html', '<a href="' + htmlEscape(link.getAttribute('href')) + '">Clip to LotsOfNotes</a>');
       e.dataTransfer.effectAllowed = 'copyLink';
     });
     const copy = node('button', 'Copy bookmark URL');
@@ -200,7 +200,7 @@
     copy.onclick = () => {
       clipboard.writeText(bookmarkURL());
       status.textContent =
-          'Create a browser bookmark named “Clip to Lots of Notes” and paste the copied URL as its address.';
+          'Create a browser bookmark named “Clip to LotsOfNotes” and paste the copied URL as its address.';
     };
     ui.dialog.append(
         node('p', 'Drag this bookmark to your browser’s bookmarks bar.'), link,

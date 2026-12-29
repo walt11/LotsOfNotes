@@ -23,7 +23,7 @@ function rendererFixture({choose, access = () => true, source = {}} = {}) {
   return {api:window.LotsExport, note, calls};
 }
 
-test('the print service accepts only the active top-level Lots of Notes frame', async () => {
+test('the print service accepts only the active top-level LotsOfNotes frame', async () => {
   let handle;
   const frame = {}, calls = [];
   const sender = {mainFrame:frame, printToPDF:opts => {calls.push(opts); return Buffer.from('%PDF-test');},

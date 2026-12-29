@@ -1,4 +1,4 @@
-// Safari runs this once when the user shares a page with Lots of Notes.
+// Safari runs this once when the user shares a page with LotsOfNotes.
 var ExtensionPreprocessingJS = {
   run: function (request) {
     const blocks = [], parts = [];

@@ -62,7 +62,7 @@ function run(){
     return predicate()
  }
  assert(await settleTag(()=>tagForm.querySelector('[type=submit]').textContent==='Retry remaining' && !tagForm.querySelector('[type=submit]').disabled),'batch shows retry')
- const expectedMessage=results.indexOf('[Lots of Notes] Temporary interruption')
+ const expectedMessage=results.indexOf('[LotsOfNotes] Temporary interruption')
  assert(expectedMessage>=0,'batch reports the simulated failure')
  results.splice(expectedMessage,1)
  assert(tagForm.querySelector('[data-tag-result]').textContent.includes('Completed 1 · Failed 1'),'partial batch receipt')

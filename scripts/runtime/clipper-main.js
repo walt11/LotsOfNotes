@@ -98,7 +98,7 @@ function install({app, ipcMain, BrowserWindow, shellWindows, indexFile}) {
   });
   ipcMain.handle(take, event => {
     if (!accepted(event))
-      throw new Error('Open the Lots of Notes workspace to receive a clip.');
+      throw new Error('Open the LotsOfNotes workspace to receive a clip.');
     expire();
     return queue.shift()?.clip || null;
   });

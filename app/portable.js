@@ -7,7 +7,7 @@
   const ask=message=>window.confirm(message);
   const lookupID=()=>globalThis.crypto.randomUUID().replaceAll('-','');
   function unlocked() {
-    if(!window.LotsPrivacy || window.LotsPrivacy.status().appLocked)fail('Unlock Lots of Notes to continue.');
+    if(!window.LotsPrivacy || window.LotsPrivacy.status().appLocked)fail('Unlock LotsOfNotes to continue.');
   }
   const byteLength=text=>new TextEncoder().encode(text).length;
   function digest(core,str){return core.crypto.createHash('sha256').update(str).digest('hex')}

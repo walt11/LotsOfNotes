@@ -53,9 +53,9 @@ function controller(file, authenticate, changed) {
       if (policy && !policy.manualLocked) persist({...policy, manualLocked: true});
       appLocked = true; opened.notes.clear(); opened.folders.clear(); emit(); return status();
     }
-    if (!foreground()) throw new Error('Bring Lots of Notes to the front first.');
+    if (!foreground()) throw new Error('Bring LotsOfNotes to the front first.');
     if (!policy && action !== 'recover') throw new Error('Authenticate to recover the local lock settings.');
-    if (appLocked && !['unlockApp','recover'].includes(action)) throw new Error('Unlock Lots of Notes first.');
+    if (appLocked && !['unlockApp','recover'].includes(action)) throw new Error('Unlock LotsOfNotes first.');
     const group = action.endsWith('Note') ? 'notes' : 'folders';
     const isItem = /^(protect|unprotect|lockNotebook|unlockNotebook|lockNote|unlockNote)/.test(action);
     if (isItem && (typeof id !== 'string' || !uuid.test(id))) throw new Error('Choose an existing note or notebook.');
@@ -73,7 +73,7 @@ function controller(file, authenticate, changed) {
       // Authentication can briefly take window focus. If it has not returned,
       // the success must never reveal content behind another app.
       for (let i = 0; i < 8 && !foreground(); i++) await new Promise(r => setTimeout(r, 75));
-      if (start !== epoch || !foreground()) throw new Error('Return to Lots of Notes and authenticate again.');
+      if (start !== epoch || !foreground()) throw new Error('Return to LotsOfNotes and authenticate again.');
       if (action === 'recover') { persist(blank()); appLocked = false; }
       else if (action === 'unlockApp') {
         if (policy.manualLocked) persist({...policy, manualLocked: false});

@@ -4,7 +4,7 @@ function install({ipcMain, shellWindows}) {
   ipcMain.handle('lotsofnotes:note-output', async (event, kind) => {
     const {sender, senderFrame} = event;
     if (!senderFrame || senderFrame !== sender.mainFrame || !shellWindows.has(sender))
-      throw new Error('Open the note in Lots of Notes first.');
+      throw new Error('Open the note in LotsOfNotes first.');
     if (kind === 'pdf')
       return sender.printToPDF({printBackground:true, preferCSSPageSize:true});
     if (kind !== 'print') throw new Error('Unknown print format.');

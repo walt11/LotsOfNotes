@@ -19,7 +19,10 @@ def check_app(app, identifier, version, build, desktop=False):
     location = app / 'Contents' if desktop else app
     info = plistlib.loads((location / 'Info.plist').read_bytes())
     expected = {'CFBundleIdentifier': identifier, 'CFBundleShortVersionString': version,
-                'CFBundleVersion': build}
+                'CFBundleVersion': build,
+                'CFBundleDisplayName': 'LotsOfNotes Widgets' if identifier.endswith('.widget') else 'LotsOfNotes'}
+    if desktop:
+        expected.update(CFBundleName='LotsOfNotes', CFBundleExecutable='LotsOfNotes')
     for key, value in expected.items():
         if info.get(key) != value:
             raise ValueError(f'{app.name} has an unexpected {key}. Expected {value}.')

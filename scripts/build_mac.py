@@ -17,11 +17,11 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 MAC_NAME = "LotsOfNotes"
-PRODUCT_NAME = "Lots of Notes"
+PRODUCT_NAME = "LotsOfNotes"
 BUNDLE_ID = "net.lotsofnotes.mac-desktop"
 VERSION = "3.7.24"
-APP_VERSION = "1.1.14"
-APP_BUILD = "65"
+APP_VERSION = "1.1.15"
+APP_BUILD = "66"
 EXPECTED_HEADER = "d85f871a957954e20d13b017ed8e845097d1a6396a404b72a7afd8bfeb674343"
 BLOCK_SIZE = 4 * 1024 * 1024
 
@@ -43,9 +43,9 @@ def js_replace(text, before, after):
 def patch_main(data):
     text = data.decode()
     changes = [
-        ('Jye.app.setName(dwi.name);', f'Jye.app.setName({json.dumps(PRODUCT_NAME)});'),
+        ('Jye.app.setName(dwi.name);', ''),
         ('minWidth:100,minHeight:100,backgroundColor:by.nativeTheme',
-         'minWidth:720,minHeight:440,title:"Lots of Notes",titleBarStyle:"hiddenInset",'
+         'minWidth:720,minHeight:440,title:"LotsOfNotes",titleBarStyle:"hiddenInset",'
          'trafficLightPosition:{x:16,y:12},backgroundColor:by.nativeTheme'),
         ('net.cozic.joplin${OXe==="dev"?"dev":""}-desktop', BUNDLE_ID),
         ('LXe=OXe==="dev"?"joplindev":"joplin"', 'LXe="lotsofnotes"'),
@@ -149,7 +149,7 @@ html[data-lots-window] body > :not(#lots-app) { display:none !important }
         if name == 'menu-keys.js' or (folder / name).exists():
             tags.append(f'<script src="lots/{html.escape(name)}"></script>')
     markup = markup.replace('</body>', '\n'.join(tags) + '\n</body>')
-    markup = markup.replace('<title>Joplin</title>', '<title>Lots of Notes</title>')
+    markup = markup.replace('<title>Joplin</title>', '<title>LotsOfNotes</title>')
     archive.put('index.html', markup.encode())
 
 
@@ -157,7 +157,10 @@ def add_changes(archive, runtime_only, developer_id=False):
     archive.put('lots/mac-version.json', json.dumps(dict(
         version=APP_VERSION, build=int(APP_BUILD), distribution=developer_id, sparkle=True)).encode())
     package = json.loads(archive.read('package.json'))
-    package.update(name='lotsofnotes', productName=PRODUCT_NAME, main='lots/main-entry.js')
+    # Electron derives the Safe Storage Keychain service from the startup name.
+    # Keep the QA profile separate and restore the public name at ready.
+    startup_name = 'Lots of Notes' if BUNDLE_ID == 'net.lotsofnotes.mac-desktop' else PRODUCT_NAME
+    package.update(name='lotsofnotes', productName=startup_name, main='lots/main-entry.js')
     archive.put('package.json', json.dumps(package, indent=2).encode())
     archive.put('main.bundle.js', patch_main(archive.read('main.bundle.js')))
     code = archive.read('main-html.bundle.js')
@@ -179,7 +182,7 @@ def add_changes(archive, runtime_only, developer_id=False):
             spec.loader.exec_module(hook)
             code = hook.patch_renderer(code)
     text = code.decode()
-    text = js_replace(text, '.windowById(n)?.setTitle(t)', '.windowById(n)?.setTitle("Lots of Notes")')
+    text = js_replace(text, '.windowById(n)?.setTitle(t)', '.windowById(n)?.setTitle("LotsOfNotes")')
     # This invocation is already guarded by upstream's welcome.wasBuilt flag.
     # Existing notes and folders never need to be renamed or removed.
     text = js_replace(text, 'let r=await e.createWelcomeItems(t,this.detectPlatform_());',
@@ -314,7 +317,7 @@ def customize_bundle(app, temporary, archive_hash, identity, developer_id=False)
     binary.parent.mkdir(parents=True)
     (progress / 'Contents/Info.plist').write_bytes(plistlib.dumps(dict(
         CFBundleIdentifier=BUNDLE_ID + '.update-progress', CFBundleExecutable=binary.name,
-        CFBundleName='Lots of Notes Update', CFBundlePackageType='APPL', LSUIElement=True,
+        CFBundleName='LotsOfNotes Update', CFBundlePackageType='APPL', LSUIElement=True,
         CFBundleShortVersionString=APP_VERSION, CFBundleVersion=APP_BUILD)))
     run('/usr/bin/xcrun', 'swiftc', '-O', '-target', 'arm64-apple-macos12.0',
         '-module-cache-path', temporary / 'swift-module-cache',

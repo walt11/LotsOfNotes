@@ -13,7 +13,7 @@ module.exports = function signedFeed({item,bundle,minimum,notes},archive,key) {
   const xml = Buffer.from(`<?xml version="1.0" encoding="utf-8"?>
 <rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0">
   <channel>
-    <title>Lots of Notes</title>
+    <title>LotsOfNotes</title>
     <sparkle:bundleIdentifier>${escape(bundle)}</sparkle:bundleIdentifier>
     <item>
       <title>${item.version}</title>

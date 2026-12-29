@@ -53,7 +53,7 @@ function install({app,ipcMain,trustedWorkspace,writingPanes,shellWindows,current
         if (!notified) {
           notified = true;
           void dialog.showMessageBox({type:'info',message:'Update waiting for your notes',
-            detail:'Close detached notes and finish saving, syncing or backing up. Lots of Notes will then restart automatically.'});
+            detail:'Close detached notes and finish saving, syncing or backing up. LotsOfNotes will then restart automatically.'});
         }
         timer = setTimeout(() => prepare(true),3000);
         timer.unref();
@@ -86,7 +86,7 @@ function install({app,ipcMain,trustedWorkspace,writingPanes,shellWindows,current
       refreshMenu();
     } catch {
       native = null;
-      message = 'Unable to start Software Updates. Reopen Lots of Notes from Applications.';
+      message = 'Unable to start Software Updates. Reopen LotsOfNotes from Applications.';
       return;
     }
     app.on('before-quit',event => {

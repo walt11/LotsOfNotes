@@ -402,7 +402,7 @@ private struct NotesWorkspace: View {
         Group {
             if privacy.appLocked {
                 ContentUnavailableView {
-                    Label("Lots of Notes is locked", systemImage: "lock.fill")
+                    Label("LotsOfNotes is locked", systemImage: "lock.fill")
                 } description: {
                     if !privacy.message.isEmpty { Text(privacy.message) }
                 } actions: {

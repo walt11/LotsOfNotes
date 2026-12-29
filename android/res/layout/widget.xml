@@ -2,6 +2,6 @@
     android:layout_width="match_parent" android:layout_height="match_parent"
     android:orientation="vertical" android:padding="13dp" android:background="@drawable/widget_background">
     <TextView android:id="@+id/heading" android:layout_width="match_parent" android:layout_height="wrap_content"
-        android:maxLines="1" android:ellipsize="end" android:textColor="#1462ae" android:textStyle="bold" android:text="Lots of Notes"/>
+        android:maxLines="1" android:ellipsize="end" android:textColor="#1462ae" android:textStyle="bold" android:text="LotsOfNotes"/>
     <LinearLayout android:id="@+id/lines" android:layout_width="match_parent" android:layout_height="match_parent" android:orientation="vertical"/>
 </LinearLayout>

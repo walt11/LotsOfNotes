@@ -106,7 +106,7 @@ extension LibraryStore {
       state.items.values.first(where: {
         LibraryOrganization.isCatalog($0)
           && LibraryOrganization.entries($0)["client"]?["v"] as? String == client
-      }) ?? Self.newRow(2, title: "Lots of Notes Organization · " + client.prefix(8) + (key.hasPrefix("cover.") ? " · " + key.suffix(12) : ""))
+      }) ?? Self.newRow(2, title: "LotsOfNotes Organization · " + client.prefix(8) + (key.hasPrefix("cover.") ? " · " + key.suffix(12) : ""))
     let previous = org.times[key, default: 0]
     guard previous < Int64.max else { throw LibraryError.damaged }
     let now: Int64 = migrating ? 1 : max(Self.now(), previous + 1)
