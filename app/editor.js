@@ -324,6 +324,9 @@
       const out = TAGS.has(name) ? owner.createElement(name) : newFragment();
       if (out.nodeType === Node.ELEMENT_NODE) {
         copyStyles(node, out);
+        // Preserve only the literal hyphen marker, never arbitrary list CSS.
+        if (name === 'ul' && node.style?.listStyleType === '"- "')
+          out.style.listStyleType = '"- "';
         if (name==='hr' && node.hasAttribute('data-page-break')) out.setAttribute('data-page-break','true');
         if (['ltr', 'rtl', 'auto'].includes(node.getAttribute('dir')))
           out.dir = node.getAttribute('dir');
@@ -585,6 +588,7 @@
     const undoButton = addTool('undo','Undo','primary');
     const redoButton = addTool('redo','Redo','primary');
     divider();
+    if (!compact) addTool('font','Font and size','secondary','Aa')?.setAttribute('aria-haspopup','dialog');
     addTool('bold','Bold (⌘B)','secondary','B');
     addTool('italic','Italic (⌘I)','secondary','I');
     addTool('underline','Underline (⌘U)','secondary','U');
@@ -823,7 +827,10 @@
       undoButton.disabled = guarded || !loaded || isComposing || !past.length;
       redoButton.disabled = guarded || !loaded || isComposing || !future.length;
     }
+    // Keep a collapsed choice out of saved HTML until text actually arrives.
+    let nextFont = null;
     function resetHistory() {
+      nextFont = null;
       past.length = future.length = 0;
       current = note && !guarded ? historyState() : null;
       sequence = before = null;
@@ -1813,6 +1820,118 @@
       window.addEventListener('lots-privacy-change',closeDialog,{once:true});
       placeDialog(panel,'link',link);
     }
+    function atFontCaret() {
+      const s = getSelection();
+      return nextFont && s.isCollapsed && s.anchorNode === nextFont.node &&
+        s.anchorOffset === nextFont.offset && visual.contains(s.anchorNode);
+    }
+    visual.addEventListener('beforeinput', event => {
+      if (!nextFont) return;
+      const pending = atFontCaret() && nextFont;
+      nextFont = null;
+      if (!pending || !editable || event.defaultPrevented || !event.cancelable ||
+          event.inputType !== 'insertText' || !event.data || event.isComposing || isComposing) return;
+      const span = plain('span','',event.data);
+      Object.assign(span.style,pending.styles);
+      event.preventDefault();
+      markBody();
+      const selection = getSelection(), range = selection.getRangeAt(0);
+      range.insertNode(span);
+      selection.collapse(span.firstChild,span.firstChild.length);
+      remember();
+      updateBody();
+      reflect();
+    });
+    function applyFont(styles) {
+      restoreSelection();
+      const selection = getSelection();
+      if (!selection.rangeCount || !visual.contains(selection.getRangeAt(0).commonAncestorContainer)) return;
+      const range = selection.getRangeAt(0);
+      const excluded = 'pre,code,[contenteditable=false],[data-lon-formula],[data-lon-attachment-ui]';
+      if (range.collapsed) {
+        const node = range.startContainer;
+        if ((node.parentElement?.closest(excluded)) || node.closest?.(excluded)) return;
+        nextFont = {node,offset:range.startOffset,styles:{...(atFontCaret() && nextFont.styles),...styles}};
+        return;
+      }
+      // Format text runs separately so a selection can cross links, list
+      // items and paragraphs without flattening them or touching attachments.
+      const runs = [];
+      const root = range.commonAncestorContainer;
+      const walker = document.createTreeWalker(root,NodeFilter.SHOW_TEXT);
+      for (let node = root.nodeType === Node.TEXT_NODE ? root : walker.nextNode(); node; node = walker.nextNode()) {
+        if (!range.intersectsNode(node) || node.parentElement.closest(excluded)) continue;
+        const from = node === range.startContainer ? range.startOffset : 0;
+        const to = node === range.endContainer ? range.endOffset : node.length;
+        if (to > from) runs.push({node,from,to});
+      }
+      if (!runs.length) return;
+      markBody();
+      for (const run of runs) {
+        if (run.to < run.node.length) run.node.splitText(run.to);
+        if (run.from) run.node = run.node.splitText(run.from);
+        let span = run.node.parentElement;
+        if (span.localName !== 'span' || span.childNodes.length !== 1) {
+          span = plain('span');
+          run.node.replaceWith(span);
+          span.append(run.node);
+        }
+        Object.assign(span.style,styles);
+      }
+      const last = runs.at(-1).node;
+      selection.setBaseAndExtent(runs[0].node,0,last,last.length);
+      remember();
+      updateBody();
+      reflect();
+    }
+    function fontDialog() {
+      remember();
+      closeDialog();
+      const panel = plain('form','lon-link-dialog lon-font-dialog');
+      panel.setAttribute('role','dialog');
+      panel.setAttribute('aria-label','Font and size');
+      dialog = panel;
+      window.addEventListener('lots-privacy-change',closeDialog,{once:true});
+      const family = plain('select'), size = plain('input');
+      const faceLabel = plain('label','','Font'), sizeLabel = plain('label','','Size (px)');
+      const sample = plain('div','lon-font-sample','Aa  The quick brown fox');
+      const anchor = savedRange?.startContainer;
+      const current = getComputedStyle(anchor?.nodeType === Node.ELEMENT_NODE ? anchor : anchor?.parentElement || visual);
+      family.append(new Option('Keep current',''));
+      for (const name of ['System','Arial','Avenir','Georgia','Helvetica Neue','Menlo','Palatino','Times New Roman','Verdana']) {
+        const option = new Option(name,name === 'System' ? '-apple-system' : name);
+        option.style.fontFamily = option.value;
+        family.append(option);
+      }
+      Object.assign(size,{type:'number',min:'8',max:'96',step:'1',placeholder:String(Math.round(parseFloat(current.fontSize)))});
+      faceLabel.append(family);
+      sizeLabel.append(size);
+      const cancel = plain('button','','Cancel'), apply = plain('button','lon-add','Apply');
+      cancel.type = 'button';
+      cancel.onclick = () => {closeDialog();restoreSelection();};
+      apply.type = 'submit';
+      const choices = () => ({
+        ...(family.value && {fontFamily:family.value}),
+        ...(size.value && {fontSize:size.value+'px'})
+      });
+      panel.oninput = () => {
+        sample.style.fontFamily = family.value || current.fontFamily;
+        sample.style.fontSize = size.value && size.validity.valid ? size.value+'px' : current.fontSize;
+        apply.disabled = !(family.value || size.value) || !size.validity.valid;
+      };
+      panel.onsubmit = event => {
+        event.preventDefault();
+        if (dialog !== panel || !editable || apply.disabled || !panel.checkValidity()) return;
+        const styles = choices();
+        closeDialog();
+        applyFont(styles);
+      };
+      panel.append(faceLabel,sizeLabel,sample,cancel,apply);
+      editBar.prepend(panel);
+      panel.oninput();
+      placeDialog(panel,'font');
+      family.focus({preventScroll:true});
+    }
     function linkDialog(video=false,target=null) {
       remember();
       closeDialog();
@@ -2160,6 +2279,7 @@
         showFormatMenu(action);
         return;
       }
+      if (action === 'font' && !compact) return fontDialog();
       if (action==='local-link' && callbacks.localLink) {
         const source=note.id;
         callbacks.localLink().then(result=>{
@@ -2334,6 +2454,7 @@
       reflect();
     }
     function selectionChanged() {
+      if (nextFont && !atFontCaret()) nextFont = null;
       if (!note || !editable || !visual.contains(document.activeElement)) return;
       if (!changingChecklist && !isComposing) normalizeTaskCaret();
       remember();
@@ -2835,8 +2956,59 @@
       insertCodeBreak(pre, exit);
       return true;
     }
+    function desktopTypingKey(event) {
+      if (compact || !editable || guarded || event.defaultPrevented || event.target !== visual ||
+          isComposing || event.isComposing || event.keyCode === 229 || event.metaKey ||
+          event.ctrlKey || event.altKey || event.shiftKey ||
+          (event.key !== 'Tab' && event.key !== 'Enter')) return false;
+      const selection = getSelection();
+      if (!selection?.rangeCount) return false;
+      const range = selection.getRangeAt(0);
+      const node = range.startContainer;
+      const el = node.nodeType === Node.TEXT_NODE ? node.parentElement : node;
+      if (!visual.contains(range.commonAncestorContainer) || el.closest('table,[contenteditable=false]')) return false;
+      if (event.key === 'Tab') {
+        event.preventDefault();
+        nextFont = null;
+        // Chromium inserts a real tab with preserved whitespace and sends input.
+        markBody();
+        document.execCommand('insertText', false, '\t');
+        remember();
+        updateBody();
+        return true;
+      }
+      if (!range.collapsed || node.nodeType !== Node.TEXT_NODE || range.startOffset !== node.length ||
+          !/^-[ \u00a0]*$/.test(node.data) || el.closest('li,pre,code,summary,a,h1,h2,h3,h4,h5,h6')) return false;
+      // Only replace a standalone marker. Never remove neighboring content.
+      let marker = node;
+      while (marker.parentElement !== visual && marker.parentElement.matches('span,b,i,strong,em,u,s,font')) {
+        if (marker.parentElement.childNodes.length !== 1) return false;
+        marker = marker.parentElement;
+      }
+      const block = marker.parentElement;
+      if (block !== visual && !block.matches('p,div,blockquote,details')) return false;
+      const boundary = n => !n || n.matches?.('br,p,div,ul,ol,blockquote,pre,details,table,h1,h2,h3,h4,h5,h6');
+      if (!boundary(marker.previousSibling) || !boundary(marker.nextSibling)) return false;
+      if (block !== visual && block.matches('p,div')) {
+        if (marker.previousSibling || (marker.nextSibling &&
+            (!marker.nextSibling.matches?.('br') || marker.nextSibling.nextSibling))) return false;
+        marker = block;
+      }
+      event.preventDefault();
+      markBody();
+      const list = plain('ul'), item = plain('li');
+      list.style.listStyleType = '"- "';
+      item.append(plain('br'));
+      list.append(item);
+      marker.replaceWith(list);
+      focusLineStart(item);
+      updateBody();
+      reflect();
+      return true;
+    }
     visual.addEventListener('keydown', e => {
       if (e.target.closest('[data-lon-attachment-ui]')) return;
+      if (desktopTypingKey(e)) return;
       if (editable && !isComposing && !e.isComposing && !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey &&
           (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) normalizeTaskCaret(e.key);
       if (e.key === 'Enter' && sectionReturn(e)) return;

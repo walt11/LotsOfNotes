@@ -243,6 +243,7 @@ def exercise(app, profile):
         driver.click('.ln-first-note button')
         driver.set_text(title_selector, note_title)
         driver.set_text(body_selector, body)
+        exercise_typing_keys(driver)
         exercise_zoom(driver)
         driver.wait(note_visible, "The new note did not appear in the note list")
         driver.wait(single_default, "Creating the first note unexpectedly created another default notebook")
@@ -383,6 +384,134 @@ def check_compose_button(driver):
         }
         return 'Verified New Note alignment in six styles and fixed colors in all 48 appearance combinations.';
     })()"""))
+
+
+def exercise_typing_keys(driver):
+    def key(name, code):
+        for kind in ('keyDown', 'keyUp'):
+            driver.command('Input.dispatchKeyEvent', dict(type=kind, key=name, code=name,
+                windowsVirtualKeyCode=code, nativeVirtualKeyCode=code,
+                text='\r' if kind=='keyDown' and name=='Enter' else ''), session=driver.session)
+
+    def type_text(text):
+        driver.command('Input.insertText', {'text':text}, session=driver.session)
+
+    js = driver.js
+    js("""(() => {
+        const host = document.createElement('section');
+        Object.assign(host.style,{position:'fixed',inset:'10px',zIndex:80});
+        document.querySelector('#lots-app').append(host);
+        const writer=LotsEditor.mount(host,{onChange(){}});
+        const area=host.querySelector('.lon-rich');
+        window.keyTest={host,writer,area,open(body,readOnly=false){
+            writer.open({id:'f'.repeat(32),notebookId:'a'.repeat(32),title:'Keys',body,markup_language:2},{readOnly});
+            area.focus();
+            const r=document.createRange();
+            r.selectNodeContents(area.querySelector('td,p,pre') || area);
+            r.collapse(false);
+            const selection=getSelection();
+            selection.removeAllRanges();
+            selection.addRange(r);
+        }};
+    })()""")
+    try:
+        js("keyTest.open('')")
+        type_text('Sample')
+        for _ in range(2):
+            key('Enter',13)
+            type_text('Sample')
+        for family in ['', 'Georgia', 'monospace']:
+            assert js("""(() => {
+                const {area}=keyTest;
+                area.style.setProperty('--writing-font',%s);
+                const first=getComputedStyle(area);
+                return area.textContent==='SampleSampleSample' && area.children.length>=2 &&
+                    [...area.children].every(el=>['fontFamily','fontSize','fontWeight','lineHeight']
+                        .every(key=>getComputedStyle(el)[key]===first[key]));
+            })()""" % json.dumps(family)), js('keyTest.area.innerHTML')
+        js("keyTest.area.style.removeProperty('--writing-font'); keyTest.open('<p>Left</p>')")
+        key('Tab',9)
+        type_text('Right')
+        assert js('keyTest.area.textContent') == 'Left\tRight', js('keyTest.area.innerHTML')
+        js('keyTest.open(keyTest.writer.snapshot().body)')
+        assert js('keyTest.area.textContent') == 'Left\tRight'
+        assert js('document.activeElement===keyTest.area')
+        js("keyTest.open('')")
+        type_text('-')
+        key('Enter',13)
+        type_text('Start')
+        assert js("keyTest.area.querySelector('li')?.textContent==='Start'"), js('keyTest.area.innerHTML')
+        js("keyTest.open('<p>Before</p>')")
+        key('Enter',13)
+        type_text('-')
+        key('Enter',13)
+        assert js("!!keyTest.area.querySelector('ul > li')"), js('keyTest.area.innerHTML')
+        js('keyTest.writer.undo()')
+        assert js("!keyTest.area.querySelector('ul') && keyTest.area.textContent.endsWith('-')")
+        js('keyTest.writer.redo()')
+        type_text('First')
+        key('Enter',13)
+        type_text('Second')
+        key('Enter',13)
+        key('Enter',13)
+        type_text('After')
+        js('keyTest.open(keyTest.writer.snapshot().body)')
+        assert js("Array.from(keyTest.area.querySelectorAll('li'),li=>li.textContent)") == ['First','Second'], js('keyTest.area.innerHTML')
+        assert js("getComputedStyle(keyTest.area.querySelector('li')).listStyleType") == '"- "'
+        assert js("keyTest.area.textContent==='BeforeFirstSecondAfter'")
+        js("keyTest.open('<table><tbody><tr><td>One</td><td>Two</td></tr></tbody></table>')")
+        key('Tab',9)
+        assert js("keyTest.area.querySelectorAll('td')[1].contains(getSelection().anchorNode)")
+        js("keyTest.open('<p>Not a list-</p>')")
+        key('Enter',13)
+        assert js("!keyTest.area.querySelector('li')")
+        js("keyTest.open('<pre>-</pre>')")
+        key('Enter',13)
+        assert js("!keyTest.area.querySelector('li')")
+        print('Mac Tab insertion, table navigation, hyphen list continuation, exit, undo and reopen passed')
+        clipped = js("""(() => {
+          const bar=keyTest.host.querySelector('.lon-tools'), bad=[];
+          for (let w=190; w<=920; w+=5) {
+            keyTest.host.style.width=w+'px';
+            if (bar.scrollWidth>bar.clientWidth+1) bad.push([w,bar.clientWidth,bar.scrollWidth]);
+          }
+          return bad;
+        })()""")
+        assert not clipped, clipped[:10]
+        def font(family, size):
+            js("""(() => {
+              const host=keyTest.host;
+              const tool=host.querySelector('.lon-tools [data-writer-action="font"]');
+              if (!tool.offsetWidth) host.querySelector('[data-writer-action="more"]').click();
+              (tool.offsetWidth ? tool : host.querySelector('.lon-format-menu [data-writer-action="font"]')).click();
+              const panel=host.querySelector('.lon-font-dialog');
+              panel.querySelector('select').value=%s;
+              panel.querySelector('input').value=%s;
+              panel.dispatchEvent(new Event('input'));
+              panel.requestSubmit();
+            })()""" % (json.dumps(family),json.dumps(size)))
+        js("""keyTest.open('<p>Start <strong>bold</strong></p><p>End</p>');
+            getSelection().setBaseAndExtent(keyTest.area.firstChild.firstChild,2,keyTest.area.lastChild.firstChild,2);
+            document.dispatchEvent(new Event('selectionchange'))""")
+        font('Georgia','22')
+        assert js("keyTest.area.querySelectorAll('span').length===3 && !!keyTest.area.querySelector('strong')"), js('keyTest.area.innerHTML')
+        js('keyTest.writer.undo()')
+        assert js("!keyTest.area.querySelector('span')")
+        js("keyTest.writer.redo(); keyTest.open(keyTest.writer.snapshot().body)")
+        assert js("""[...keyTest.area.querySelectorAll('span')].every(el=>el.style.fontFamily==='Georgia' &&
+            el.style.fontSize==='22px') && keyTest.area.textContent==='Start boldEnd'"""), js('keyTest.area.innerHTML')
+        js("keyTest.open('<p>Original</p>'); keyTest.host.style.width='360px'")
+        font('Menlo','18')
+        assert js("keyTest.writer.snapshot().body==='<p>Original</p>'")
+        type_text('New')
+        type_text(' text')
+        assert js("""keyTest.area.textContent==='OriginalNew text' &&
+            keyTest.area.querySelector('span')?.textContent==='New text'"""), js('keyTest.area.innerHTML')
+        js('keyTest.open(keyTest.writer.snapshot().body)')
+        assert js("keyTest.area.querySelector('span')?.style.fontSize==='18px'")
+        print('Mac font selection, narrow menu, undo, redo, next typing and persistence passed')
+    finally:
+        js('keyTest.writer.clear(); keyTest.host.remove(); delete window.keyTest')
 
 
 def exercise_zoom(driver):

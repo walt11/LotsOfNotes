@@ -83,6 +83,9 @@ Use **Edit → Undo** (⌘Z) and **Edit → Redo** (⇧⌘Z) or the curved arrow
 | Search the library | **⌘G** |
 | Find or replace in this note | **⌘F** or **⌘R** |
 | Show or hide formatting | **Aa** or **⇧⌘A** |
+| Change font or size | On the formatting bar, choose **Aa** beside Bold or **More → Font and size**. Select text first or place the caret where you want to start typing. Choose a font, a size from 8 to 96 px, or both, then click **Apply**. |
+| Insert a tab | Press **Tab** in the note body or Markdown source. In a table, Tab moves to the next cell. |
+| Start a hyphen list | Type a single `-` on a new line and press **Return**. Return adds another item. Press Return on an empty item to finish the list. |
 | Apply styles, colors, lists and tables | Bottom formatting bar. **More** holds tools that do not fit. |
 | Insert a note link or collapsible section | Formatting bar → **More** |
 | Insert a TeX formula | **⇧⌘M** or **More → TeX formula** |

@@ -2924,6 +2924,13 @@
           (event.inputType === 'historyRedo' && redo.disabled)) event.preventDefault();
     });
     source.addEventListener('keydown', event => {
+      if (event.key === 'Tab' && !event.shiftKey && !event.isComposing &&
+          !event.ctrlKey && !event.altKey && !event.metaKey && !source.readOnly) {
+        event.preventDefault();
+        event.stopPropagation();
+        document.execCommand('insertText', false, '\t');
+        return;
+      }
       if (event.isComposing || event.altKey || !(event.ctrlKey || event.metaKey)) return;
       const key = event.key.toLowerCase();
       if (key !== 'z' && !(event.ctrlKey && !event.shiftKey && key === 'y')) return;
