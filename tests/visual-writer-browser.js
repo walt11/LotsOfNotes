@@ -74,6 +74,22 @@ async function runVisualWriterRegression() {
         if (!compactToolbar || width>=752) assert(tools.scrollWidth<=tools.clientWidth+1,'toolbar clipped at '+width);
       }
       host.style.width='390px';
+      open('<p>Choose text</p>');
+      rich.focus();
+      getSelection().setBaseAndExtent(rich.firstChild.firstChild,0,rich.firstChild.firstChild,6);
+      document.dispatchEvent(new Event('selectionchange'));
+      if (compactToolbar) tools.scrollLeft=control('font').offsetLeft-80;
+      control('font').click();
+      const panel=q('.lon-font-dialog');
+      panel.querySelector('select').value='Georgia';
+      panel.querySelector('input').value='22';
+      panel.dispatchEvent(new Event('input'));
+      panel.requestSubmit();
+      open(editor.snapshot().body);
+      const selectedFont=q('.lon-rich span');
+      assert(selectedFont?.textContent==='Choose' && selectedFont.style.fontFamily==='Georgia' &&
+        selectedFont.style.fontSize==='22px' && rich.textContent==='Choose text','Font selection and reopen');
+      host.style.width='390px';
       host.style.setProperty('--writing-size','30px');
       open('<table><tbody><tr>'+'<td>Item</td>'.repeat(7)+'</tr></tbody></table><p>https://example.org/'+'X'.repeat(150)+'</p><pre>Code</pre>');
       await tick();

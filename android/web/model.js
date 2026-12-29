@@ -1589,5 +1589,12 @@ async function synchronize(lib, call, progress, status) {
         error: '',
     });
 }
+function personalInbox(row) {
+    return row.type === 2 && row.title === 'Inbox' && !row.f.parent_id &&
+        !row.f.share_id && !+row.f.is_shared;
+}
+function inboxFirst(a,b) {
+    return Number(personalInbox(b)) - Number(personalInbox(a));
+}
 if (typeof module !== 'undefined')
-    module.exports = { mergePreview, Library, make, edit, decode, encode, synchronize, hash };
+    module.exports = { personalInbox, inboxFirst, mergePreview, Library, make, edit, decode, encode, synchronize, hash };

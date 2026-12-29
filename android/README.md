@@ -2,6 +2,12 @@
 
 This is a development build for Android 10 and later with a current Android System WebView. It has a separate application ID, `net.lotsofnotes.android`. Build 16 uses version name 1.1. No Play Console release or production signing identity is configured.
 
+Your personal top-level **Inbox** stays first in the notebook list. Hiding it in the sidebar organizer still works. Other notebooks keep their saved order.
+
+To format part of a note, select text and tap **Aa** on the formatting bar. Swipe the bar sideways if needed. Choose a font, a size from 8 to 96 px, or both, then tap **Apply**. With no selection, the choice applies when you start typing. **Settings → Writing** controls the default reading and writing style on this device.
+
+In a collapsible section, press Backspace at the start of the body to move to the end of its title. Press Return in the title to enter the body again.
+
 ## Automatic sync
 
 With background sync enabled, Android schedules periodic checks when a network is available and the battery is above its low threshold. Quick app switches skip a repeat check within one minute of success. New edits, failed checks and manual refresh can still sync immediately. Widget edits can queue locally while offline.

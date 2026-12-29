@@ -367,6 +367,14 @@ import Foundation
         try store.manageTag(id:tagID,expectedTitle:"renamed",replacement:nil,expectedIDs:[expanded.id])
         precondition(Set(store.tagSnapshot(noteID:expanded.id).values) == ["intact"])
         print("PASS: scope persistence, accent matching, excerpts, selection stability, protected and deleted items, conflict blockers")
+        let inbox = try store.createNotebook(title:"Inbox")
+        let nestedInbox = try store.createNotebook(title:"Inbox",parentID:root.id)
+        try store.setOrganization("tree.personal",root.id+","+inbox.id)
+        try store.setOrganization("tree."+root.id,last.id+","+nestedInbox.id)
+        let arranged = LibraryCatalog(store:store,space:"personal")
+        precondition(arranged.books.first?.id == inbox.id)
+        precondition(arranged.rows(expanded:[]).first?.book.id == inbox.id)
+        precondition(arranged.subnotebooks(in:.notebook(root.id)).first?.id == last.id)
         print("Note and notebook links, access checks, catalog search, pins, notebook ordering, tags, tasks, spaces, tree, templates, trash and lock checks passed.")
     }
 }

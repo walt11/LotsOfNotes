@@ -149,7 +149,7 @@
     function caretLine() {
         const selection = getSelection();
         const node = selection?.focusNode, offset = selection?.focusOffset;
-        if (!node || !article.contains(node)) return;
+        if (!selection?.isCollapsed || !node || !article.contains(node)) return;
         const element = node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement;
         if (!element.isContentEditable) return;
 
@@ -189,7 +189,7 @@
         else if (line.top < top + gap) page.scrollTop -= Math.ceil(top + gap - line.top);
     }
     function queueReveal() {
-        if (!revealFrame && noteID && document.activeElement === article)
+        if (!revealFrame && noteID && document.activeElement === article && getSelection()?.isCollapsed)
             revealFrame = requestAnimationFrame(revealCaret);
     }
     function fitKeyboard() {
@@ -206,7 +206,14 @@
     viewport?.addEventListener('scroll', fitKeyboard);
     article.addEventListener('focus', fitKeyboard);
     article.addEventListener('input', queueReveal);
-    document.addEventListener('selectionchange', queueReveal);
+    // Native handles and long-press selection own scrolling. A transient
+    // collapsed range during a drag is not a request to reveal the caret.
+    document.addEventListener('selectionchange', () => {
+        if (!getSelection()?.isCollapsed) cancelReveal();
+    });
+    article.addEventListener('keyup', event => {
+        if (/^(Arrow|Home|End|Page)/.test(event.key) && !event.shiftKey) queueReveal();
+    });
     // Let WebKit start scrolling on toolbar buttons. Intercept only a
     // completed tap so it keeps the text selection and keyboard in place.
     let toolTouch;
@@ -289,7 +296,7 @@
             editor.open(note,{readOnly:note.readOnly,readOnlyLabel:note.readOnlyLabel,readOnlyReason:note.readOnlyReason});
             lastSaved=lastObserved=editor.snapshot();saveFailure=null;
             if(trackPosition && note.position && !note.anchor) requestAnimationFrame(()=>{
-                if(generation===note.generation && noteID===note.id) restorePosition(note.position);
+                if(generation===note.generation && noteID===note.id && getSelection()?.isCollapsed) restorePosition(note.position);
             });
             if(note.anchor) requestAnimationFrame(()=>{
                 if (generation===note.generation) window.LotsEditor.revealHeading(article.querySelector('[data-lon-anchor="'+CSS.escape(note.anchor)+'"]'));

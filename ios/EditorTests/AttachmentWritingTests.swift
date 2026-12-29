@@ -348,6 +348,18 @@ final class AttachmentWritingTests: XCTestCase {
                 if (selection.focusNode !== node || selection.focusOffset !== offset) throw Error('Caret moved on resize');
                 metrics.push(Math.round(bottom() - box().bottom));
             }
+            // Drag either handle beyond the viewport while a keyboard resize
+            // callback is pending. The native selector must own the scroll.
+            for (const [start,end] of [[2,40],[40,2],[5,36]]) {
+                selection.setBaseAndExtent(rich.children[start].firstChild,1,rich.children[end].firstChild,3);
+                pane.scrollTop = 220;
+                const top = pane.scrollTop;
+                phoneWriter.keyboardDidSettle();
+                document.dispatchEvent(new Event('selectionchange'));
+                await settle();
+                if (Math.abs(top-pane.scrollTop)>1 || selection.focusNode!==rich.children[end].firstChild ||
+                    selection.anchorNode!==rich.children[start].firstChild) throw Error('Selection handle moved the note');
+            }
             selection.setBaseAndExtent(rich.children[32].firstChild, 3, rich.children[33].firstChild, 4);
             const selected = selection.toString();
             await settle();
@@ -367,6 +379,42 @@ final class AttachmentWritingTests: XCTestCase {
         XCTAssertEqual(gaps.count, 3)
         XCTAssertTrue(gaps.allSatisfy { $0 >= 8 })
         XCTAssertEqual(page.bridge?.changes.count, 0)
+    }
+
+    func testSectionReentryAndSelectedFont() async throws {
+        let page = try await openEditor()
+        defer { page.close() }
+        let html = "<details open><summary>Trip</summary><div><br></div></details><p>Outside</p>"
+        try await page.open(noteID: String(repeating: "c",count:32),html:html)
+        let output = try await page.web.callAsyncJavaScript("""
+            const rich = document.querySelector('.lon-rich'), sel = getSelection();
+            const input = type => rich.dispatchEvent(new InputEvent('beforeinput',
+                {inputType:type,bubbles:true,cancelable:true}));
+            const heading = rich.querySelector('summary'), content = heading.nextElementSibling;
+            rich.focus();
+            sel.collapse(content,0);
+            if (input('deleteContentBackward') || !heading.contains(sel.anchorNode))
+                throw Error('Backspace at body start should enter the title');
+            if (input('insertParagraph') || !content.contains(sel.anchorNode))
+                throw Error('Return should enter the section body');
+            document.execCommand('insertText',false,'Packing');
+            sel.setBaseAndExtent(content.firstChild,0,content.firstChild,4);
+            document.dispatchEvent(new Event('selectionchange'));
+            const button = document.querySelector('.lon-tools [data-writer-action="font"]');
+            button.scrollIntoView({block:'nearest',inline:'center'});
+            await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+            button.click();
+            const dialog = document.querySelector('.lon-font-dialog');
+            dialog.querySelector('select').value='Georgia';
+            dialog.querySelector('input').value='22';
+            dialog.dispatchEvent(new Event('input'));
+            dialog.requestSubmit();
+            const span = content.querySelector('span');
+            if (span?.textContent!=='Pack' || span.style.fontSize!=='22px' || span.style.fontFamily!=='Georgia')
+                throw Error('Font formatted the wrong text');
+            return [heading.textContent,content.textContent,rich.lastElementChild.textContent];
+            """,arguments:[:],in:nil,contentWorld:.page)
+        XCTAssertEqual(output as? [String],["Trip","Packing","Outside"])
     }
 
     func testPaperclipRendersInPhoneToolbar() async throws {

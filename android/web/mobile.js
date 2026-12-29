@@ -227,7 +227,7 @@ const books = () =>
     lib
         .all(2)
         .filter((b) => lib.visible(b) && lib.space(b) === prefs.space && !lib.trash(b))
-        .sort((a, b) => a.title.localeCompare(b.title));
+        .sort((a, b) => inboxFirst(a,b) || a.title.localeCompare(b.title));
 const starred = (r) => lib.org['star.' + r.id] === '1';
 // A star can also be part of a synced title. Hide that prefix in Quick
 // Access labels without renaming the note or changing its searchable text.
@@ -565,7 +565,7 @@ function shown(r) {
 function ordered(rows, key) {
     const order = lib.times[key] ? (lib.org[key] || '').split(',') : prefs.sidebar || [];
     const ranks = new Map(order.map((id, i) => [id, i]));
-    return [...rows].sort((a, b) => (ranks.get(a.id) ?? Infinity) - (ranks.get(b.id) ?? Infinity));
+    return [...rows].sort((a, b) => inboxFirst(a,b) || (ranks.get(a.id) ?? Infinity) - (ranks.get(b.id) ?? Infinity));
 }
 function organize(query = '') {
     const input = field('Find a notebook or tag', query, 'search'),
@@ -595,8 +595,8 @@ function organize(query = '') {
                             await setOrg('muted.' + r.id, shown(r) ? '1' : null);
                             draw();
                         }),
-                        i > 0 && button('Move earlier', () => shift(-1), '', '↑'),
-                        i < full.length - 1 && button('Move later', () => shift(1), '', '↓'),
+                        i > 0 && !personalInbox(r) && !personalInbox(full[i-1]) && button('Move earlier', () => shift(-1), '', '↑'),
+                        i < full.length - 1 && !personalInbox(r) && button('Move later', () => shift(1), '', '↓'),
                     ),
                 );
             });

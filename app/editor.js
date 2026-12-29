@@ -588,7 +588,7 @@
     const undoButton = addTool('undo','Undo','primary');
     const redoButton = addTool('redo','Redo','primary');
     divider();
-    if (!compact) addTool('font','Font and size','secondary','Aa')?.setAttribute('aria-haspopup','dialog');
+    addTool('font','Font and size','secondary','Aa')?.setAttribute('aria-haspopup','dialog');
     addTool('bold','Bold (⌘B)','secondary','B');
     addTool('italic','Italic (⌘I)','secondary','I');
     addTool('underline','Underline (⌘U)','secondary','U');
@@ -1272,6 +1272,8 @@
       }
     },true);
     visual.addEventListener('beforeinput', event => {
+      if (event.inputType === 'deleteContentBackward' && sectionBackspace(event)) return;
+      if (event.inputType === 'insertLineBreak' && !event.shiftKey && compact && sectionReturn(event)) return;
       if (isTaskDeletion(event) && deleteChecklistRow(event)) return;
       if (editable && !changingChecklist && !isComposing && !event.isComposing &&
           event.inputType.startsWith('insert')) normalizeTaskCaret();
@@ -1930,7 +1932,7 @@
       editBar.prepend(panel);
       panel.oninput();
       placeDialog(panel,'font');
-      family.focus({preventScroll:true});
+      if (!compact) family.focus({preventScroll:true});
     }
     function linkDialog(video=false,target=null) {
       remember();
@@ -2082,6 +2084,31 @@
       placeDialog(panel, 'formula', target);
       source.focus({preventScroll:true});
     }
+    function sectionBackspace(event) {
+      if (!editable || !event.cancelable || event.defaultPrevented || isComposing || event.isComposing ||
+          event.keyCode === 229 || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return false;
+      const selection = getSelection();
+      if (!selection?.isCollapsed || !selection.rangeCount) return false;
+      const heading = currentSection()?.querySelector(':scope > summary');
+      const content = heading?.nextElementSibling;
+      if (!content?.matches('div') || !content.contains(selection.anchorNode)) return false;
+      // Do not let WebKit merge the first body block into the summary. Only
+      // move the caret at the true start, never across a blank line or file.
+      const range = selection.getRangeAt(0);
+      if (range.startOffset !== 0) return false;
+      for (let node = range.startContainer; node !== content; node = node.parentNode) {
+        if (node.previousSibling || node.matches?.('li,td,th,pre,[contenteditable=false]')) return false;
+      }
+      event.preventDefault();
+      const end = document.createRange();
+      end.selectNodeContents(heading);
+      if (heading.lastChild?.nodeName === 'BR') end.setEndBefore(heading.lastChild);
+      end.collapse(false);
+      selection.removeAllRanges();
+      selection.addRange(end);
+      remember();
+      return true;
+    }
     function sectionReturn(event) {
       if (!editable || isComposing || event.isComposing || event.defaultPrevented ||
           event.shiftKey || event.altKey || event.ctrlKey || event.metaKey) return false;
@@ -2089,14 +2116,21 @@
       if (!selection?.isCollapsed) return false;
       const section = currentSection();
       const heading = section?.querySelector(':scope > summary');
-      const content = heading?.nextElementSibling;
-      if (!content?.matches('div') || !heading.contains(selection.anchorNode)) return false;
+      if (!heading?.contains(selection.anchorNode) || !event.cancelable) return false;
       event.preventDefault();
-      if (!section.open) {
-        section.open = true;
-        updateBody();
+      // Recover sections previously saved with the editable body deleted.
+      let content = heading.nextElementSibling;
+      if (!content?.matches('div,p')) {
+        markBody();
+        content = plain('div');
+        content.append(plain('br'));
+        heading.after(content);
+      } else if (!content.hasChildNodes()) {
+        content.append(plain('br'));
       }
+      section.open = true;
       focusLineStart(content);
+      updateBody();
       return true;
     }
     function insertSection() {
@@ -2279,7 +2313,7 @@
         showFormatMenu(action);
         return;
       }
-      if (action === 'font' && !compact) return fontDialog();
+      if (action === 'font') return fontDialog();
       if (action==='local-link' && callbacks.localLink) {
         const source=note.id;
         callbacks.localLink().then(result=>{
@@ -3008,6 +3042,7 @@
     }
     visual.addEventListener('keydown', e => {
       if (e.target.closest('[data-lon-attachment-ui]')) return;
+      if (e.key === 'Backspace' && sectionBackspace(e)) return;
       if (desktopTypingKey(e)) return;
       if (editable && !isComposing && !e.isComposing && !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey &&
           (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) normalizeTaskCaret(e.key);

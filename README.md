@@ -74,6 +74,8 @@ Choose **Settings → Appearance → Theme** to change the workspace on this dev
 
 **Settings → Appearance → Notebook tree** changes the notebook rows independently of the workspace theme. **Minimalist** hides counts and uses fine branch lines. **Premium Library** enlarges your notebook covers. **Structured Explorer** highlights the selected branch and shows its path below the tree. **Native Apple** uses blue folders and a solid selection. **Color-coded** gives a top-level notebook and its descendants the same tint. Colors can repeat across branches. **Classic** keeps the original layout and is the default. This choice stays on the device. Icon styles leave your saved covers available on the notebook shelf.
 
+Your personal top-level **Inbox** stays first in the notebook list and gallery. Other notebooks keep their saved order.
+
 Notebook branches start folded. Click a disclosure arrow to show one level. Closing a branch folds all its descendants. Your Mac remembers open branches when you switch spaces or reopen the app. Creating a nested notebook opens the path to it. You can show or hide subnotebooks above the note list independently.
 
 Use **Edit → Undo** (⌘Z) and **Edit → Redo** (⇧⌘Z) or the curved arrows on the formatting bar. Title and body share up to 100 steps for the open note, fewer for large notes. This includes checkboxes, formatting, attachments, tables and replacements. Reversals autosave. A new edit clears Redo. Reopening the note, loading another revision or locking the editor clears this history. The Markdown source sheet has separate Undo and Redo controls.

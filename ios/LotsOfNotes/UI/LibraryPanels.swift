@@ -1037,8 +1037,10 @@ struct SidebarManager: View {
                         save("muted."+item.id,catalog.shown(item.id) ? "1" : nil)
                     }
                 }.buttonStyle(.borderless)
+                    .moveDisabled(catalog.byID[item.id]?.isPersonalInbox == true)
             }.onMove { indexes,offset in
-                guard search.isEmpty else { return }
+                let fixed = rows.prefix { catalog.byID[$0.id]?.isPersonalInbox == true }.count
+                guard search.isEmpty, offset >= fixed, indexes.allSatisfy({ $0 >= fixed }) else { return }
                 var ids = rows.map(\.id)
                 ids.move(fromOffsets:indexes,toOffset:offset)
                 let visible = Set(ids)

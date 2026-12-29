@@ -37,6 +37,25 @@ async function runSectionMarkdownRegression() {
     assert(rich.querySelector('summary').textContent==='Trip' && rich.querySelector('summary+div').textContent==='Plan','Saved section did not reopen');
     rich.focus(); sel.collapse(rich.querySelector('summary').firstChild,4); key('Enter');
     assert(rich.querySelector('summary+div').contains(sel.anchorNode),'Hardware Return missed section body');
+    sel.collapse(rich.querySelector('summary+div').firstChild,0);
+    key('Backspace');
+    assert(rich.querySelector('summary').contains(sel.anchorNode),'Backspace missed the section title');
+    key('Enter');
+    assert(rich.querySelector('summary+div').contains(sel.anchorNode) && editor.snapshot().body===saved,
+        'Backspace and Return changed the original section');
+    open('<details open><summary>Trip</summary><div><br></div></details>');
+    rich.focus(); sel.collapse(rich.querySelector('summary+div'),0);
+    const back=new InputEvent('beforeinput',{inputType:'deleteContentBackward',bubbles:true,cancelable:true});
+    rich.dispatchEvent(back);
+    assert(back.defaultPrevented && rich.querySelector('summary').contains(sel.anchorNode),'Empty body was merged into summary');
+    rich.dispatchEvent(new InputEvent('beforeinput',{inputType:'insertParagraph',bubbles:true,cancelable:true}));
+    document.execCommand('insertText',false,'Back again');
+    assert(rich.querySelector('summary+div').textContent==='Back again','Could not type after re-entering body');
+    open('<details open><summary>Trip</summary></details><p>Outside</p>');
+    rich.focus(); sel.collapse(rich.querySelector('summary').firstChild,4); key('Enter');
+    document.execCommand('insertText',false,'Recovered');
+    assert(rich.querySelector('summary+div')?.textContent==='Recovered' && rich.lastChild.textContent==='Outside',
+        'Return failed to rebuild the deleted body');
     const count=changes.length;
     open(saved,true); rich.querySelector('summary').click();
     assert(changes.length===count && editor.snapshot().body===saved,'Reading a section saved the note');

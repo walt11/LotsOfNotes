@@ -515,6 +515,27 @@ async function runWorkspaceRegression(phase) {
     await click('[data-space-id="personal"]');
     await wait(()=>$(childFold)?.getAttribute('aria-expanded')==='false','Space change lost mixed expansion');
     assert(!$(leafSelector),'Space change reopened a nested branch');
+    const inbox = await api.createNotebook('Inbox');
+    const alpha = await api.createNotebook('Aardvark');
+    const nestedInbox = await api.createNotebook('Inbox',dest);
+    await api.organization.preference('tree.personal',[dest,alpha,inbox].join(','));
+    await api.organization.preference('tree.'+dest,[child,nestedInbox].join(','));
+    window.dispatchEvent(new Event('focus'));
+    const treeIds=()=>all('.ln-bookrow [data-book-id]').map(node=>node.dataset.bookId);
+    await wait(()=>treeIds().includes(alpha) && treeIds()[0]===inbox,'Personal Inbox should beat saved ranks');
+    assert(treeIds().indexOf(dest)<treeIds().indexOf(alpha),'Other manual ranks changed');
+    assert(treeIds().includes(nestedInbox) && treeIds().indexOf(child)<treeIds().indexOf(nestedInbox),
+        'Nested Inbox incorrectly promoted');
+    await action('library-menu');
+    await action('sidebar-organizer');
+    const inboxRow=all('.ln-arrange > div').find(line=>line.firstChild.textContent==='Inbox');
+    assert(inboxRow && !inboxRow.draggable && inboxRow.children[2].disabled,'Inbox should stay fixed');
+    assert(inboxRow.nextElementSibling.firstChild.textContent==='Weekends' &&
+        inboxRow.nextElementSibling.children[1].disabled,'Another notebook can move above Inbox');
+    await click('.ln-dialog button[type=submit]');
+    await action('shelf');
+    await wait(()=>$('.ln-book-card')?.dataset.bookId===inbox,'Personal Inbox missing at top of gallery');
+    record('Verified fixed Inbox, manual sibling ranks, nested namesake, organizer and gallery.');
     record('Verified organizer path search, empty notebooks, hide, restore and manual sorting.');
     record('Verified five notebook trees, nested selection, shared family color, path and collapse.');
     record('Created and applied a tag, filtered the sidebar to the tagged note and opened both notes from their notebook.');

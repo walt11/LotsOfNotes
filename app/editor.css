@@ -174,9 +174,12 @@
 .lon-touch .lon-tools svg {width:20px;height:20px;}
 .lon-touch .lon-tools :is(.lon-highlight,.lon-ink)::after {bottom:9px;}
 .lon-touch .lon-tools button:active {background:var(--active);}
-@container formatting (width < 752px) {
+@container formatting (width < 816px) {
   .lon-touch .lon-tools .lon-divider {display:none;}
   .lon-touch .lon-tools .lon-style {width:clamp(56px,calc(100cqw - 308px),110px);}
+}
+@container formatting (752px <= width < 816px) {
+  .lon-touch .lon-tools .lon-style {width:min(110px,calc(100cqw - 662px));}
 }
 @container formatting (width < 422px) {
   .lon-touch .lon-tools .lon-style {opacity:0;}
@@ -383,3 +386,4 @@
 .lon-editor .lon-font-dialog label:nth-child(2) {width:74px;}
 .lon-editor .lon-font-dialog select {display:block;width:100%;margin-top:2px;padding:5px;color:var(--le-ink);background:var(--le-paper);border:1px solid var(--le-line);border-radius:5px;}
 .lon-editor .lon-font-sample {width:100%;height:54px;line-height:1.2;display:flex;align-items:center;overflow:hidden;white-space:nowrap;color:var(--le-ink);}
+.lon-touch .lon-font-dialog :is(input,select) {min-height:44px;font-size:16px;}

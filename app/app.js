@@ -466,9 +466,16 @@
     const rank = new Map(sidebarValue(key).split(',').map((v,i)=>[v,i]));
     return items.slice().sort((a,b)=>(rank.get(id(a))??Infinity)-(rank.get(id(b))??Infinity));
   }
+  // Use the same personal, top-level Inbox as capture. Do not rewrite
+  // synchronized ranks or promote nested and shared namesakes.
+  function isInbox(b) {
+    return !b.parentId && !b.shared && !b.shareId && !b.privacyLocked && b.title === 'Inbox';
+  }
+  const inboxFirst = (a,b) => Number(isInbox(b)) - Number(isInbox(a));
   function orderedChildren(books, parent) {
-    return sidebarOrder(books.filter(b=>sidebarValue('muted.'+b.id)!=='1')
+    const ordered = sidebarOrder(books.filter(b=>sidebarValue('muted.'+b.id)!=='1')
       .sort((a,b)=>a.title.localeCompare(b.title)), 'tree.'+(parent||state.spaceId), b=>b.id);
+    return parent ? ordered : ordered.sort(inboxFirst);
   }
   function sidebarOrganizer() {
     const space = state.spaceId;
@@ -477,7 +484,7 @@
     for (const b of state.notebooks.filter(b=>!b.privacyLocked)) {
       const key = 'tree.'+(ids.has(b.parentId)?b.parentId:space);
       if (!groups.has(key)) groups.set(key,[]);
-      groups.get(key).push({id:b.id,label:notebookPath(b.id),view:'book',target:b.id});
+      groups.get(key).push({id:b.id,label:notebookPath(b.id),view:'book',target:b.id,fixed:isInbox(b)});
     }
     const used = new Set(state.notes.filter(n=>!n.trashed && !n.privacyLocked).flatMap(n=>n.tags||[]));
     groups.set('labels.'+space,[...used].filter(t=>tagIds.has(t)).map(t=>({id:tagIds.get(t),label:'#'+t,view:'tag',target:t})));
@@ -494,8 +501,9 @@
       panel.replaceChildren();
       for (const [key,items] of groups) {
         const rows = sidebarOrder(items.sort((a,b)=>a.label.localeCompare(b.label)),key,b=>b.id);
+        rows.sort((a,b)=>Number(!!b.fixed)-Number(!!a.fixed));
         function move(from,to) {
-          if (from===to || to<0 || to>=rows.length) return;
+          if (from===to || !rows[from] || !rows[to] || rows[from].fixed || rows[to].fixed) return;
           const order = rows.map(b=>b.id);
           order.splice(to,0,order.splice(from,1)[0]);
           const visible = new Set(order);
@@ -507,18 +515,18 @@
         rows.forEach((b,index)=>{
           if (!b.label.toLowerCase().includes(search.value.toLowerCase())) return;
           const row = document.createElement('div');
-          row.draggable = true;
+          row.draggable = !b.fixed;
           row.ondragstart = e=>{ moving={key,index}; e.dataTransfer.setData('text/plain','Move sidebar entry'); };
           row.ondragend = ()=>{ moving=null; };
-          row.ondragover = e=>{ if(moving?.key===key) e.preventDefault(); };
+          row.ondragover = e=>{ if(!b.fixed && moving?.key===key) e.preventDefault(); };
           row.ondrop = e=>{ e.preventDefault(); if(moving?.key===key) move(moving.index,index); moving=null; };
           function add(text,fn,disabled=false) {
             const btn = document.createElement('button');
             btn.type='button'; btn.textContent=text; btn.onclick=fn; btn.disabled=disabled; row.append(btn);
           }
           add(b.label,()=>{close(); selectView(b.view,b.target);});
-          add('↑',()=>move(index,index-1),!index);
-          add('↓',()=>move(index,index+1),index===rows.length-1);
+          add('↑',()=>move(index,index-1),!index || b.fixed || rows[index-1].fixed);
+          add('↓',()=>move(index,index+1),b.fixed || index===rows.length-1);
           const hidden=sidebarValue('muted.'+b.id)==='1';
           add(hidden?'Show':'Hide',()=>save('muted.'+b.id,hidden?undefined:'1'));
           panel.append(row);
@@ -1166,7 +1174,7 @@
     if (!open)
       return;
     const counts = noteCounts();
-    const books = state.notebooks.filter(item=>!shared || item.shared).sort((a, b) => a.title.localeCompare(b.title));
+    const books = state.notebooks.filter(item=>!shared || item.shared).sort((a, b) => inboxFirst(a,b) || a.title.localeCompare(b.title));
     const cards = books
                       .map(item => {
                         const count = counts.get(item.id) || 0;
@@ -1790,7 +1798,7 @@
     return (rootOption ? '<option value="">Top level</option>' : '') +
         state.notebooks.filter(b => !b.readOnly && !b.privacyLocked)
             .map(b => [b, notebookPath(b.id)])
-            .sort((a, b) => a[1].localeCompare(b[1]))
+            .sort((a, b) => inboxFirst(a[0],b[0]) || a[1].localeCompare(b[1]))
             .map(
                 ([b, name]) => '<option value="' + escape(b.id) + '" ' +
                     (b.id === selected ? 'selected' : '') + '>' + escape(name) + '</option>')
@@ -1798,7 +1806,7 @@
   }
   const creatingDefault = new Map();
   async function defaultNotebook() {
-    const current = state.notebooks.find(b => !b.parentId && !b.shared && !b.shareId && !b.readOnly && !b.privacyLocked && !window.LotsPrivacy.isProtected(b.id) && b.title === 'Inbox');
+    const current = state.notebooks.find(b => isInbox(b) && !b.readOnly && !window.LotsPrivacy.isProtected(b.id));
     if (current) return current.id;
     const activeSpace = state.spaceId;
     if (!creatingDefault.has(activeSpace)) {

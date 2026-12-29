@@ -1586,3 +1586,10 @@ test('a crop made during a successful upload retains the refreshed attachment in
     assert.equal(decode(peer.items.get(id),id).body,photo(2));
     assert.equal(db.get(id).f.extracted_resource_ids,key);
 });
+
+test('personal Inbox precedes manual order without moving nested, shared or tag namesakes', () => {
+    const {inboxFirst} = require('../web/model');
+    const rows = [make(2,'Z'),make(2,'Inbox',{parent_id:'nested'}),make(2,'Inbox',{share_id:'shared'}),
+        make(5,'Inbox'),make(2,'A'),make(2,'Inbox')];
+    assert.deepEqual([...rows].sort(inboxFirst),[rows.at(-1),...rows.slice(0,-1)]);
+});

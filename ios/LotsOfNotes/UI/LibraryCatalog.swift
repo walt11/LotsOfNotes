@@ -143,12 +143,21 @@ struct NotebookExpansion: RawRepresentable, Equatable {
     }
 }
 
+extension LibraryNotebook {
+    var isPersonalInbox: Bool {
+        parentID == nil && shareID.isEmpty && !locked && title == "Inbox"
+    }
+}
+
 struct LibraryCatalog {
     private let spaceID: String
     let sidebar: [String:String]
     func ordered<T:Identifiable>(_ items:[T], key:String) -> [T] where T.ID == String {
         var ranks = [String:Int]()
         for (index,id) in sidebar[key,default:""].split(separator:",").enumerated() { ranks[String(id)] = index }
+        if key == "tree."+spaceID {
+            for book in books where book.isPersonalInbox { ranks[book.id] = -1 }
+        }
         return items.sorted { ranks[$0.id,default:Int.max] < ranks[$1.id,default:Int.max] }
     }
     func shown(_ id:String) -> Bool { sidebar["muted."+id] != "1" }
@@ -172,7 +181,10 @@ struct LibraryCatalog {
         manualOrders = appLocked ? [:] : store.manualOrders
         let templateFolders = store.templateNotebookIDs
         let safeBooks = appLocked ? [] : store.visibleNotebooks
-        let sorted = safeBooks.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+        let sorted = safeBooks.sorted {
+            if $0.isPersonalInbox != $1.isPersonalInbox { return $0.isPersonalInbox }
+            return $0.title.localizedStandardCompare($1.title) == .orderedAscending
+        }
         self.byID = Dictionary(uniqueKeysWithValues: safeBooks.map { ($0.id, $0) })
         self.allLiveBooks = sorted.filter { $0.deletedAt == 0 && !templateFolders.contains($0.id) }
         let spaceBooks = sorted.filter { ($0.spaceID ?? "personal") == space }

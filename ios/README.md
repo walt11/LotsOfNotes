@@ -2,6 +2,12 @@
 
 LotsOfNotes saves notes on the device and can synchronize them with a Joplin Server. Tap a writable note to start editing. A visual edit to an imported Markdown note saves rich text under its existing Joplin ID. Recently opened attachments stay available offline.
 
+Your personal top-level **Inbox** stays first in the notebook list. Hiding it in the sidebar organizer still works. Other notebooks keep their saved order.
+
+To format part of a note, select text and tap **Aa** on the formatting bar. Swipe the bar sideways if needed. Choose a font, a size from 8 to 96 px, or both, then tap **Apply**. With no selection, the choice applies when you start typing. **Settings → Writing** controls the default reading and writing style on this device.
+
+In a collapsible section, press Backspace at the start of the body to move to the end of its title. Press Return in the title to enter the body again.
+
 Choose **Settings → Appearance → Theme** to change the workspace on this device. **Journal** pairs ruled pages with serif type. **Studio** uses rounded cards and a separate writing sheet. **Terminal** uses a compact monospaced list. **Editorial** gives headlines more space and centers the note title. **Blueprint** uses a drafting grid and outlined controls. Choose **Classic** to restore the original interface. Each design supports light, dark and system brightness. Choose the system writing font to follow the theme’s typography. Changing themes leaves your notes and exported formatting intact.
 
 In the sidebar, tap a notebook’s arrow to show its immediate children. Closing a branch folds the levels below it. This device remembers open branches across launches and space changes. New branches start closed. Creating a subnotebook reveals the path to it.
