@@ -438,13 +438,48 @@ def exercise_typing_keys(driver):
         assert js('document.activeElement===keyTest.area')
         js("keyTest.open('')")
         type_text('-')
-        key('Enter',13)
+        type_text(' ')
         type_text('Start')
         assert js("keyTest.area.querySelector('li')?.textContent==='Start'"), js('keyTest.area.innerHTML')
+        # Drag across three body lines with the real Chromium selection engine.
+        points = js("""(() => {
+            keyTest.open('<details open><summary>Trip</summary><div>Alpha</div><div>Bravo</div><div>Charlie</div></details>');
+            const section = keyTest.area.querySelector('details');
+            section.scrollIntoView({block:'nearest'});
+            const texts = document.createTreeWalker(section,NodeFilter.SHOW_TEXT);
+            const points = [];
+            while (texts.nextNode()) {
+                const node = texts.currentNode;
+                if (!['Alpha','Charlie'].includes(node.data)) continue;
+                const r = document.createRange();
+                r.selectNodeContents(node);
+                const box = r.getBoundingClientRect();
+                points.push([node.data==='Alpha' ? box.left+1 : box.right-1, box.top+box.height/2]);
+            }
+            return points;
+        })()""")
+        for start, end in [points, points[::-1]]:
+            js("getSelection().removeAllRanges()")
+            for kind, (x,y) in [('mousePressed',start), ('mouseMoved',[(a+b)/2 for a,b in zip(start,end)]), ('mouseMoved',end), ('mouseReleased',end)]:
+                driver.command('Input.dispatchMouseEvent', dict(type=kind,x=x,y=y,button='left',
+                    buttons=0 if kind=='mouseReleased' else 1,clickCount=1),session=driver.session)
+            selected = js('getSelection().toString()')
+            assert ''.join(selected.split()) == 'AlphaBravoCharlie', (selected,points,js('keyTest.area.innerHTML'))
+        for marker in ['*', '+', '-']:
+            js("keyTest.open('')")
+            type_text(marker)
+            type_text(' ')
+            type_text('Item')
+            assert js("keyTest.area.querySelector('ul > li')?.textContent==='Item'"), js('keyTest.area.innerHTML')
+        js("keyTest.open('<details open><summary>Trip</summary><div>Plan</div></details><p>Next</p>'); getSelection().collapse(keyTest.area.querySelector('summary+div').firstChild,4)")
+        key('Enter',13)
+        key('Enter',13)
+        type_text('Inside')
+        assert js("keyTest.area.querySelector('details').textContent==='TripPlanInside' && keyTest.area.textContent.endsWith('InsideNext')"), js('keyTest.area.innerHTML')
         js("keyTest.open('<p>Before</p>')")
         key('Enter',13)
         type_text('-')
-        key('Enter',13)
+        type_text(' ')
         assert js("!!keyTest.area.querySelector('ul > li')"), js('keyTest.area.innerHTML')
         js('keyTest.writer.undo()')
         assert js("!keyTest.area.querySelector('ul') && keyTest.area.textContent.endsWith('-')")
@@ -457,7 +492,7 @@ def exercise_typing_keys(driver):
         type_text('After')
         js('keyTest.open(keyTest.writer.snapshot().body)')
         assert js("Array.from(keyTest.area.querySelectorAll('li'),li=>li.textContent)") == ['First','Second'], js('keyTest.area.innerHTML')
-        assert js("getComputedStyle(keyTest.area.querySelector('li')).listStyleType") == '"- "'
+        assert js("getComputedStyle(keyTest.area.querySelector('li')).listStyleType") == 'disc'
         assert js("keyTest.area.textContent==='BeforeFirstSecondAfter'")
         js("keyTest.open('<table><tbody><tr><td>One</td><td>Two</td></tr></tbody></table>')")
         key('Tab',9)
@@ -468,7 +503,7 @@ def exercise_typing_keys(driver):
         js("keyTest.open('<pre>-</pre>')")
         key('Enter',13)
         assert js("!keyTest.area.querySelector('li')")
-        print('Mac Tab insertion, table navigation, hyphen list continuation, exit, undo and reopen passed')
+        print('Mac Tab insertion, table navigation, bullet list continuation, exit, undo and reopen passed')
         clipped = js("""(() => {
           const bar=keyTest.host.querySelector('.lon-tools'), bad=[];
           for (let w=190; w<=920; w+=5) {
@@ -786,7 +821,8 @@ def main():
             print(driver.js((ROOT / "tests/title-alignment-browser.js").read_text()))
             code = (ROOT / "tests/code-block-browser.js").read_text()
             print(driver.js(code + "\nrunCodeBlockBrowserRegression(false)", timeout=60))
-            for module, check in [("link-editing", "runLinkEditingRegression"),
+            for module, check in [("editor-behavior", "runEditorBehaviorRegression"),
+                                  ("link-editing", "runLinkEditingRegression"),
                                   ("table-edit", "runTableEditBrowserRegression"),
                                   ("attachment-tail", "runAttachmentTailBrowserRegression"),
                                   ("select-spacing", "runSelectSpacingBrowserRegression"),

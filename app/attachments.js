@@ -33,7 +33,131 @@
     const value = [turns,...[l,t,r,b].map(x=>Math.round(x*1000000))].join(',');
     return value === '0,0,0,1000000,1000000' ? '' : value;
   }
-  function framedCanvas(image, {turns,l=0,t=0,r=1,b=1}) {
+  // Strokes live in the original photo's coordinate system. Each placement
+  // can have its own ink, independent of crop, rotation and device scale.
+  const inkColors=['#f43e41','#ffcc00','#3fbb61','#2681ff','#ffffff','#111111'];
+  function strokes(value) {
+    if (typeof value!=='string' || value.length>65536) return null;
+    try {
+      const rows=JSON.parse(value);
+      return Array.isArray(rows) && rows.length<=256 && rows.every(row=>
+        Array.isArray(row) && row.length>=4 && row.length%2===0 && row[0]<inkColors.length &&
+        [3,7,14].includes(row[1]) && row.every(n=>Number.isInteger(n) && n>=0 && n<=10000)) ? rows : null;
+    } catch { return null; }
+  }
+  function drawInk(ctx,rows,width,height) {
+    ctx.lineJoin='round'; ctx.lineCap='round';
+    for (const [color,weight,...xy] of rows) {
+      ctx.strokeStyle=inkColors[color];
+      ctx.lineWidth=Math.max(1,weight*Math.max(width,height)/1000);
+      ctx.beginPath();
+      ctx.moveTo(xy[0]*width/10000,xy[1]*height/10000);
+      if (xy.length===2) ctx.lineTo(xy[0]*width/10000+.01,xy[1]*height/10000);
+      for (let i=2;i<xy.length;i+=2) ctx.lineTo(xy[i]*width/10000,xy[i+1]*height/10000);
+      ctx.stroke();
+    }
+  }
+  function markupDialog(record,image) {
+    return new Promise(resolve=>{
+      const box=framing(record.frame) || {turns:0,l:0,t:0,r:1,b:1};
+      const rows=strokes(record.ink) || [];
+      const dialog=element('dialog','lon-crop lon-markup');
+      dialog.setAttribute('aria-label',record.drawing?'Drawing':'Mark up photo');
+      const header=element('div'), stage=element('div','lon-crop-stage'), tools=element('div','lon-ink-tools');
+      const canvas=framedCanvas(image,box), ctx=canvas.getContext('2d');
+      const w=image.naturalWidth || image.width, h=image.naturalHeight || image.height;
+      canvas.style.width='min(calc(94vw - 48px),772px,calc((90dvh - 205px) * '+canvas.width/canvas.height+'))';
+      canvas.setAttribute('aria-label','Draw on the photo');
+      let stroke=null, color=0, weight=7, frame=0;
+      const finish=value=>{
+        cancelAnimationFrame(frame);
+        record.cancelCrop=null;
+        dialog.close();dialog.remove();resolve(value);
+      };
+      record.cancelCrop=()=>finish(null);
+      dialog.oncancel=e=>{e.preventDefault();finish(null);};
+      const button=(title,action)=>{
+        const b=control(title,title);
+        b.onclick=action;
+        return b;
+      };
+      const save=button('Save',()=>finish(rows.length?JSON.stringify(rows):''));
+      const undo=button('Undo stroke',()=>{rows.pop();redraw();});
+      const clear=button('Clear',()=>{rows.length=0;redraw();});
+      const hint=element('strong','','Markup');
+      header.append(button('Cancel',record.cancelCrop),hint,save);
+      for (const [i,name] of ['Red','Yellow','Green','Blue','White','Black'].entries()) {
+        const b=button(name,()=>{
+          color=i;
+          for (const other of tools.querySelectorAll('.lon-pen')) other.setAttribute('aria-pressed',String(other===b));
+        });
+        b.className='lon-pen'; b.style.setProperty('--pen',inkColors[i]);
+        b.setAttribute('aria-pressed',String(i===color));
+        tools.append(b);
+      }
+      const size=element('select');
+      size.setAttribute('aria-label','Pen thickness');
+      for (const [i,name] of ['Fine','Medium','Thick'].entries()) size.add(new Option(name,[3,7,14][i]));
+      size.value=String(weight);size.onchange=()=>{weight=Number(size.value);};
+      tools.append(size,undo,clear);
+      function redraw() {
+        frame=0;
+        ctx.clearRect(0,0,w,h);
+        ctx.drawImage(image,0,0);
+        drawInk(ctx,rows,w,h);
+        const encoded=rows.length?JSON.stringify(rows):'';
+        const full=encoded.length>65536;
+        hint.textContent=full?'Undo to fit':record.drawing?'Drawing':'Markup';
+        save.disabled=full || encoded===record.ink;
+        undo.disabled=clear.disabled=!rows.length;
+      }
+      function addPoint(e) {
+        if (!stroke || stroke.id!==e.pointerId) return;
+        const rect=canvas.getBoundingClientRect();
+        if (!rect.width || !rect.height) return;
+        const p=new DOMPoint((e.clientX-rect.left)*canvas.width/rect.width,
+          (e.clientY-rect.top)*canvas.height/rect.height).matrixTransform(ctx.getTransform().inverse());
+        const cap=n=>Math.round(Math.max(0,Math.min(1,n))*10000);
+        const x=cap(p.x/w),y=cap(p.y/h), row=stroke.row;
+        if (row.length>=10002 || (row.length>2 && Math.abs(row.at(-2)-x)+Math.abs(row.at(-1)-y)<6)) return;
+        row.push(x,y);
+        if (!frame) frame=requestAnimationFrame(redraw);
+      }
+      canvas.onpointerdown=e=>{
+        if (stroke || e.button!==0 || rows.length>=256 || JSON.stringify(rows).length>65536) return;
+        e.preventDefault();
+        if (e.isTrusted) canvas.setPointerCapture(e.pointerId);
+        stroke={id:e.pointerId,row:[color,weight]};
+        rows.push(stroke.row);addPoint(e);
+      };
+      canvas.onpointermove=addPoint;
+      canvas.onpointerup=e=>{
+        if (stroke?.id!==e.pointerId) return;
+        addPoint(e);stroke=null;cancelAnimationFrame(frame);redraw();
+      };
+      canvas.onpointercancel=canvas.onlostpointercapture=e=>{
+        if (stroke?.id===e.pointerId) {stroke=null;rows.pop();redraw();}
+      };
+      stage.append(canvas);
+      dialog.append(header,stage,tools);
+      (record.chip.closest('#lots-app') || document.body).append(dialog);
+      dialog.showModal();redraw();
+    });
+  }
+  async function createDrawing(record) {
+    const paper=element('canvas');
+    paper.width=1600; paper.height=1200;
+    const context=paper.getContext('2d');
+    context.fillStyle='#fff';
+    context.fillRect(0,0,paper.width,paper.height);
+    const ink=await markupDialog(record,paper);
+    if (!ink) return null;
+    drawInk(context,strokes(ink),paper.width,paper.height);
+    const blob=await new Promise(resolve=>paper.toBlob(resolve,'image/png'));
+    if (!blob) throw Error('Drawing could not be saved.');
+    return new File([blob],'Drawing.png',{type:'image/png'});
+  }
+  function framedCanvas(image, {turns,l=0,t=0,r=1,b=1}, ink) {
     const width = image.naturalWidth || image.width, height = image.naturalHeight || image.height;
     const w = turns%2 ? height : width, h = turns%2 ? width : height;
     const x = Math.min(w-1,Math.round(w*l)), y = Math.min(h-1,Math.round(h*t));
@@ -44,6 +168,7 @@
     ctx.translate(([0,w,w,0])[turns]-x,([0,0,h,h])[turns]-y);
     ctx.rotate(turns*Math.PI/2);
     ctx.drawImage(image,0,0);
+    if (ink) drawInk(ctx,strokes(ink)||[],width,height);
     return canvas;
   }
   function cropDialog(record,image) {
@@ -183,6 +308,9 @@
       return allowed(n) && !n.readOnly && !n.trashed && !!options.canEdit?.();
     }
     function defaultMode(r) {
+      const prefs = options.displayPreferences?.();
+      if (r.info.kind==='pdf' && prefs?.pdf==='Title') return 'text';
+      if (r.info.kind==='image' && prefs?.image && prefs.image!=='Original') return prefs.image.toLowerCase();
       return ['image','xps','pdf'].includes(r.info.kind) ? 'medium' : 'text';
     }
     function displayStyle(r) {
@@ -281,9 +409,9 @@
         panel.append(b);
         return b;
       }
-      item(window.LotsMedia?.type(r.info) ? 'Open original…' : r.info.kind === 'xps' ? 'Open original externally…' : r.frame ? 'Open original' : r.info.kind === 'image' ? 'Open image' : 'Open attachment', () => { dismiss(); acquire(r,true); });
+      item(window.LotsMedia?.type(r.info) ? 'Open original…' : r.info.kind === 'xps' ? 'Open original externally…' : r.frame || r.ink ? 'Open original' : r.info.kind === 'image' ? 'Open image' : 'Open attachment', () => { dismiss(); acquire(r,true); });
       if (r.info.kind === 'image' && r.chip.dataset.lonImage && editable() && options.editPhoto) {
-        async function edit(reset) {
+        async function edit(reset,markup=false) {
           dismiss();
           if (!live(r) || !editable() || r.editing) return;
           r.editing = true;
@@ -292,20 +420,23 @@
             if (!live(r) || !editable() || (!reset && cacheState(r))) return;
             await options.editPhoto(r.chip,r.id,async () => {
               if (reset) return '';
-              if (r.info.canEditPhoto && options.nativePhoto) return options.nativePhoto(r.id,r.frame);
+              if (!markup && r.info.canEditPhoto && options.nativePhoto) return options.nativePhoto(r.id,r.frame);
               const visibility = document.visibilityState;
               const result = await pageFor(r.id,r.noteId,1,1500);
               if (!result?.dataUrl?.startsWith('data:image/png;base64,')) throw Error('Photo unavailable.');
               const image = new Image();
               image.src = result.dataUrl;
               await image.decode();
-              return live(r) && editable() && visibility === document.visibilityState ? cropDialog(r,image) : null;
-            });
+              return live(r) && editable() && visibility === document.visibilityState ?
+                (markup ? markupDialog(r,image) : cropDialog(r,image)) : null;
+            },markup);
           } catch (error) { if (live(r)) options.report?.(error); }
           finally { r.editing = false; }
         }
         item('Crop & Rotate…',()=>edit(false));
-        if (r.frame) item('Revert to original',()=>edit(true));
+        item('Markup…',()=>edit(false,true));
+        if (r.ink) item('Remove markup',()=>edit(true,true));
+        if (r.frame) item(r.ink?'Reset crop and rotation':'Revert to original',()=>edit(true));
       }
       function saveAs(label,frame) {
         item(label, async () => {
@@ -320,8 +451,8 @@
         });
       }
       if (saveOriginal) {
-        if (r.frame) saveAs('Save edited copy…',r.frame);
-        saveAs(r.frame ? 'Save original…' : window.notesAPI?.saveAttachmentLabel || 'Save attachment as…','');
+        if (r.frame) saveAs(r.ink?'Save crop without markup…':'Save edited copy…',r.frame);
+        saveAs(r.frame || r.ink ? 'Save original…' : window.notesAPI?.saveAttachmentLabel || 'Save attachment as…','');
       }
       if (r.info.kind !== 'image') {
         const filename = element('span','lon-file-filename',r.name);
@@ -599,6 +730,62 @@
       }
       button.textContent = shorten(lo);
     }
+    function photoSizing(r) {
+      const bar = element('span','lon-photo-sizes');
+      for (const [name,percent] of [['Small',50],['Medium',75],['Large',100]]) {
+        const b = control(name,'Set image width to '+percent+'%');
+        b.onpointerdown = e=>e.preventDefault();
+        b.onclick = e=>{
+          e.stopPropagation();
+          if (live(r) && editable()) {
+            options.setPhotoWidth(r.chip,percent);
+            updateMode(r);
+          }
+        };
+        bar.append(b);
+      }
+      const handle = control('↘','Resize image');
+      handle.className='lon-photo-resize';
+      let drag;
+      handle.onpointerdown = e=>{
+        if (drag || !editable() || !live(r) || e.button!==0) return;
+        const width=r.chip.parentElement.clientWidth;
+        if (!width) return;
+        e.preventDefault(); e.stopPropagation();
+        handle.setPointerCapture(e.pointerId);
+        drag = {id:e.pointerId,start:e.clientX,width,initial:r.chip.getBoundingClientRect().width,
+          sign:getComputedStyle(r.chip).direction==='rtl'?-1:1};
+      };
+      handle.onpointermove = e=>{
+        if (!drag || e.pointerId!==drag.id) return;
+        drag.percent=Math.max(10,Math.min(100,Math.round(100*(drag.initial+drag.sign*(e.clientX-drag.start))/drag.width)));
+        displayPhotoWidth(r,drag.percent);
+      };
+      handle.onpointerup = handle.onpointercancel = handle.onlostpointercapture = e=>{
+        if (!drag || e.pointerId!==drag.id) return;
+        const percent=drag.percent;
+        drag=null;
+        if (!live(r)) return;
+        if (percent && e.type==='pointerup' && editable()) options.setPhotoWidth(r.chip,percent);
+        updateMode(r);
+      };
+      handle.onkeydown = e=>{
+        if (!['ArrowLeft','ArrowRight'].includes(e.key) || !editable() || !live(r)) return;
+        e.preventDefault(); e.stopPropagation();
+        const current=Number(r.chip.dataset.lonPercent) || Math.round(r.chip.offsetWidth*100/r.chip.parentElement.clientWidth);
+        options.setPhotoWidth(r.chip,Math.min(100,Math.max(10,current+(e.key==='ArrowLeft'?-5:5))));
+        updateMode(r);
+      };
+      r.widget.append(bar,handle);
+      r.sizes=bar; r.resize=handle;
+    }
+    function displayPhotoWidth(r,percent) {
+      const enabled = percent>=10 && percent<=100;
+      r.chip.style.width = enabled ? percent+'%' : '';
+      r.widget.toggleAttribute('data-percent',enabled);
+      if (r.sizes) for (const [i,button] of [...r.sizes.children].entries())
+        button.setAttribute('aria-pressed',String(percent===[50,75,100][i]));
+    }
     function updatePicker(r) {
       // No disabled or hidden menu for VoiceOver to discover on a plain file.
       const preview = r.verified && renderable(r);
@@ -606,7 +793,17 @@
       const photo = image && r.mode !== 'text';
       if (active?.record === r && (photo !== r.photo || !r.visible)) dismiss();
       r.photo = photo;
+      if (image && r.chip.dataset.lonImage && options.setPhotoWidth) {
+        if (!r.sizes && photo && editable()) photoSizing(r);
+        if (r.sizes) r.sizes.hidden = r.resize.hidden = !photo || !editable() || !preview;
+        // Existing attachments with a named size use the original capped
+        // layout until the writer explicitly resizes that image.
+        const fallback = !r.chip.dataset.lonAttachmentMode && {small:50,medium:75,large:100}[r.mode];
+        const percent = Number(r.chip.dataset.lonPercent || fallback);
+        displayPhotoWidth(r,photo && !r.sessionMode && !r.original && r.mode!=='thumbnail' ? percent : 0);
+      }
       r.widget.toggleAttribute('data-photo',photo);
+      r.widget.toggleAttribute('data-pdf',r.info.kind==='pdf');
       r.header.hidden = photo;
       if (image) r.open.removeAttribute('title');
       const actionsHost = photo ? r.widget : r.header;
@@ -890,8 +1087,8 @@
             await img.decode();
             if (!valid()) return;
             if (!img.naturalWidth || !img.naturalHeight) {failed(); return;}
-            if (r.frame && r.info.kind === 'image') {
-              img.src = framedCanvas(img,framing(r.frame)).toDataURL();
+            if ((r.frame || r.ink) && r.info.kind === 'image') {
+              img.src = framedCanvas(img,framing(r.frame)||{turns:0},r.ink).toDataURL();
               await img.decode();
               if (!valid()) return;
             }
@@ -957,7 +1154,7 @@
       const mode = renderable(r) ? modeFor(r) : 'text';
       const image = r.info.kind === 'image';
       const original = image && mode !== 'text' && (!editable() && r.sessionMode
-        ? r.sessionMode === 'original' : !modes.includes(r.chip.dataset.lonAttachmentMode));
+        ? r.sessionMode === 'original' : !modes.includes(r.chip.dataset.lonAttachmentMode) && (r.chip.dataset.lonWidth || r.chip.dataset.lonHeight || (options.displayPreferences?.().image || 'Original')==='Original'));
       const size = value => /^\d{1,4}$/.test(value || '') ? Number(value) : 0;
       const width = original ? size(r.chip.dataset.lonWidth) : 0;
       const height = original ? size(r.chip.dataset.lonHeight) : 0;
@@ -1196,7 +1393,7 @@
       if (!allowed(n) || !visual.isConnected) {clear(); return;}
       if (n.id !== current) {clear(); current = n.id;}
       for (const r of records.values()) {
-        if (!visual.contains(r.chip) || source(r.chip) !== r.id || photoFrame(r.chip) !== r.frame || (r.widget && !r.chip.contains(r.widget))) forget(r);
+        if (!visual.contains(r.chip) || source(r.chip) !== r.id || photoFrame(r.chip) !== r.frame || (r.chip.dataset.lonInk||'')!==r.ink || (r.widget && !r.chip.contains(r.widget))) forget(r);
       }
       for (const chip of visual.querySelectorAll(selector)) {
         const id = source(chip);
@@ -1221,7 +1418,7 @@
           if (chip.hasAttribute('data-lon-href')) chip.removeAttribute('contenteditable');
           chip.tabIndex = 0;
         }
-        const r = {chip,id,frame:photoFrame(chip),noteId:n.id,stamp,serial:0,infoEpoch:0,page:1,total:0,visible:!observer,checked:false};
+        const r = {chip,id,ink:chip.dataset.lonInk||'',frame:photoFrame(chip),noteId:n.id,stamp,serial:0,infoEpoch:0,page:1,total:0,visible:!observer,checked:false};
         records.set(chip,r);
         inWindow?.observe(chip);
         if (observer) observer.observe(chip);
@@ -1236,7 +1433,7 @@
       queueMicrotask(() => {refreshQueued = false; refresh();});
     });
     changes.observe(visual,{subtree:true,childList:true,attributes:true,
-      attributeFilter:['data-lon-framing','data-lon-image','data-lon-href','data-lon-attachment-mode','data-lon-attachment-style']});
+      attributeFilter:['data-lon-ink','data-lon-percent','data-lon-framing','data-lon-image','data-lon-href','data-lon-attachment-mode','data-lon-attachment-style']});
     window.addEventListener('lots-privacy-change', clear);
     function reevaluate() {
       for (const r of records.values()) {
@@ -1259,5 +1456,5 @@
     });
     return Object.freeze({refresh,clear});
   }
-  window.LotsAttachments = Object.freeze({mount,framing,framedCanvas});
+  window.LotsAttachments = Object.freeze({mount,framing,framedCanvas,strokes,createDrawing});
 })();

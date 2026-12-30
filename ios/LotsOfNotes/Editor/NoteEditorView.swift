@@ -1,5 +1,6 @@
 import SwiftUI
 import QuickLook
+import GameController
 import WebKit
 
 private struct AttachmentFilePicker: UIViewControllerRepresentable {
@@ -299,7 +300,6 @@ struct NoteEditorView<LibraryActions: View>: View {
             Button { writer.find(search,backwards:false) } label: { Label("Next result",systemImage:"chevron.down").frame(minWidth:44,minHeight:44).contentShape(Rectangle()) }
                 .keyboardShortcut("g", modifiers: .command)
             Button(action: closeFind) { Label("Close find",systemImage:"xmark").frame(minWidth:44,minHeight:44).contentShape(Rectangle()) }
-                .keyboardShortcut(.cancelAction)
         }.labelStyle(.iconOnly).textFieldStyle(.roundedBorder).padding(.horizontal,12)
             .onChange(of: search) { _, query in writer.searchChanged(query) }
             .fixedSize(horizontal:false, vertical:true)
@@ -457,11 +457,49 @@ struct NoteFindField: UIViewRepresentable {
             escape.wantsPriorityOverSystemBehavior = true
             return [escape] + (super.keyCommands ?? [])
         }
+        // Hardware input can bypass UITextField's command chain. Observe only
+        // Escape while Find owns focus, without replacing another listener.
+        private weak var escapeButton: GCControllerButtonInput?
+        func textFieldDidBeginEditing(_ textField: UITextField) {
+            guard let input = GCKeyboard.coalesced?.keyboardInput,
+                  let key = input.button(forKeyCode: .escape), key.pressedChangedHandler == nil else { return }
+            escapeButton = key
+            key.pressedChangedHandler = { [weak self, weak input] _, _, pressed in
+                guard pressed, let input else { return }
+                let modifiers: [GCKeyCode] = [.leftShift, .rightShift, .leftControl, .rightControl,
+                                              .leftAlt, .rightAlt, .leftGUI, .rightGUI]
+                guard !modifiers.contains(where: { input.button(forKeyCode: $0)?.isPressed == true }) else { return }
+                Task { @MainActor [weak self] in
+                    guard let self, isFirstResponder, window?.isKeyWindow == true,
+                          markedTextRange == nil else { return }
+                    close?()
+                }
+            }
+        }
+        private func stopObservingEscape() {
+            escapeButton?.pressedChangedHandler = nil
+            escapeButton = nil
+        }
+        func textFieldDidEndEditing(_ textField: UITextField) { stopObservingEscape() }
         override func didMoveToWindow() {
             super.didMoveToWindow()
             if window != nil { becomeFirstResponder() }
+            else { stopObservingEscape() }
         }
-        @objc private func escapePressed(_ sender: UIKeyCommand) { close?() }
+        @objc private func escapePressed(_ sender: UIKeyCommand) {
+            if markedTextRange == nil { close?() }
+            else { unmarkText() }
+        }
+        static func isEscape(_ code: UIKeyboardHIDUsage, modifiers: UIKeyModifierFlags) -> Bool {
+            // A hardware lock state can accompany an otherwise plain Escape.
+            code == .keyboardEscape && modifiers.intersection([.command, .alternate, .control, .shift]).isEmpty
+        }
+        func textField(_ textField: UITextField, shouldChangeCharactersIn range: NSRange,
+                       replacementString string: String) -> Bool {
+            guard string == "\u{1B}", markedTextRange == nil else { return true }
+            close?()
+            return false
+        }
         override func insertText(_ text: String) {
             if text == "\u{1B}" && markedTextRange == nil { close?(); return }
             super.insertText(text)
@@ -469,9 +507,23 @@ struct NoteFindField: UIViewRepresentable {
         override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
             // Some keyboards send an unmodified Escape directly to the text
             // input instead of looking up the responder's key command.
-            let other = presses.filter { $0.key?.keyCode != .keyboardEscape || $0.key?.modifierFlags.isEmpty != true }
+            let other = presses.filter { press in
+                guard let key = press.key, markedTextRange == nil else { return true }
+                return !Self.isEscape(key.keyCode, modifiers: key.modifierFlags)
+            }
             if other.count != presses.count { close?() }
             if !other.isEmpty { super.pressesBegan(other, with: event) }
+        }
+        // Some input methods consume key-down before the field sees it.
+        override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+            if isFirstResponder, markedTextRange == nil, presses.contains(where: { press in
+                guard let key = press.key else { return false }
+                return Self.isEscape(key.keyCode, modifiers: key.modifierFlags)
+            }) {
+                close?()
+                return
+            }
+            super.pressesEnded(presses, with: event)
         }
         override func accessibilityPerformEscape() -> Bool {
             guard let close else { return super.accessibilityPerformEscape() }

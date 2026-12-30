@@ -26,6 +26,7 @@ async function exerciseMacMedia() {
         editor.open({id,notebookId,title:'Local media',markupLanguage:2,body:'<p>Memo</p>'},{readOnly:false});
         editor.focusBody();
         find('[data-writer-action="more"]').click();
+        find('.lon-format-menu [data-writer-action="group"][aria-label="Insert"]').click();
         find('[data-writer-action="voice"]').click();
         await until(()=>find('.lon-recording button:enabled')?.textContent==='Stop & attach','recording start');
         await sleep(950);

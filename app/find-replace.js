@@ -41,15 +41,62 @@
       if (node.matches(skip)) { flush(); return; }
       const boundary = boundaries.has(node.localName);
       if (boundary) flush();
-      if (node.localName === 'details' && !node.open) {
-        const summary = Array.from(node.children).find(el => el.localName === 'summary');
-        if (summary) visit(summary);
-      } else for (const child of node.childNodes) visit(child);
+      for (const child of node.childNodes) visit(child);
       if (boundary) flush();
     }
     for (const child of body.childNodes) visit(child);
     flush();
     return matches;
+  }
+
+  function foldState() {
+    const expanded = new Set();
+    function expandMatch(range) {
+      for (let child=range.startContainer;child;child=child.parentElement) {
+        const group=child.parentElement;
+        if (group?.localName!=='details' || group.open || child.localName==='summary') continue;
+        expanded.add(group);
+        if (window.LotsEditor?.revealForFind) window.LotsEditor.revealForFind(group);
+        else group.open=true;
+      }
+    }
+    function restoreFolds() {
+      for (const group of expanded) {
+        if (window.LotsEditor?.foldAfterFind) window.LotsEditor.foldAfterFind(group);
+        else group.open=false;
+      }
+      expanded.clear();
+    }
+    return {expandMatch,restoreFolds};
+  }
+
+  // Mobile navigation leaves the native search field focused.
+  function navigatorFor(root) {
+    const folds=foldState();
+    let last='', index=-1;
+    function clear() {
+      folds.restoreFolds();
+      window.CSS?.highlights?.delete('lots-mobile-hit');
+      last=''; index=-1;
+    }
+    function find(term,step) {
+      if (!term || term!==last || !step) clear();
+      if (!term) return '';
+      const hits=matchesIn(root,term,false,false);
+      if (!hits.length) { clear(); return 'No match'; }
+      if (index<0) index=step<0 ? hits.length-1 : 0;
+      else index=(index+step+hits.length)%hits.length;
+      last=term;
+      const range=hits[index];
+      folds.expandMatch(range);
+      if (window.CSS?.highlights && window.Highlight)
+        CSS.highlights.set('lots-mobile-hit',new Highlight(range));
+      const page=root.closest('.lon-page-scroll');
+      if (page) page.scrollTop+=range.getBoundingClientRect().top-page.getBoundingClientRect().top-page.clientHeight*0.4;
+      else range.startContainer.parentElement.scrollIntoView({block:'center'});
+      return (index+1)+' / '+hits.length;
+    }
+    return {find,clear};
   }
 
   function mount(bar, {getNote, getBody, canAccess = note => window.LotsPrivacy?.canAccessNote(note.id, note.notebookId)}) {
@@ -94,7 +141,9 @@
         bar.querySelector('[data-action="'+action+'"]').disabled = !matches.length || (action.startsWith('replace') && !bodyFor(true));
       }
     }
+    const {expandMatch,restoreFolds}=foldState();
     function clear() {
+      restoreFolds();
       selected = -1; userNavigated = false; matches = []; clearHighlights();
     }
     function close(focus = true) {
@@ -150,6 +199,7 @@
       selection.removeAllRanges(); selection.addRange(range);
     }
     function reveal(range) {
+      expandMatch(range);
       const el = range.startContainer.parentElement;
       const scroll = el.closest('.lon-page-scroll');
       const rect = range.getBoundingClientRect();
@@ -174,7 +224,7 @@
       userNavigated = true;
       const range = matches[selected];
       const field = document.activeElement;
-      selectRange(range); reveal(range); paint();
+      reveal(range); selectRange(range); paint();
       if (keepField && (field === query || field === replacement)) field.focus({preventScroll:true});
     }
     function editBatch(body, inputType, work) {
@@ -202,6 +252,7 @@
           for (const range of ranges) {
             if (!body.contains(range.commonAncestorContainer) || !bodyFor(true)) break;
             if (range.toString() === value) continue;
+            expandMatch(range);
             selectRange(range);
             if (!document.execCommand(value ? 'insertText' : 'delete', false, value)) break;
             changed++;
@@ -221,7 +272,10 @@
       }
       if (all && changed) count.textContent = 'Replaced ' + changed;
     }
-    function resetMatches() { selected = -1; userNavigated = false; refresh(); }
+    function resetMatches() {
+      restoreFolds(); selected = -1; userNavigated = false; refresh();
+      if (matches.length) reveal(matches[0]);
+    }
     query.addEventListener('input', resetMatches);
     bar.addEventListener('click', e => {
       const action = e.target.closest('button');
@@ -246,5 +300,5 @@
     window.addEventListener('lots-privacy-change', () => { if (!bodyFor()) close(false); });
     return Object.freeze({open, close, next, refresh});
   }
-  window.LotsFindReplace = Object.freeze({mount});
+  window.LotsFindReplace = Object.freeze({mount,navigatorFor});
 })();

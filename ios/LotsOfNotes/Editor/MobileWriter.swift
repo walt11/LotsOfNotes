@@ -272,12 +272,21 @@ final class MobileWriter: NSObject, ObservableObject, WKNavigationDelegate, WKSc
         }
     }
 
+    private let writerKeys = ["lots.editor.behavior.v1","lots.editor.toolbar.v1"]
+
     func makeWebView() -> WKWebView {
         let config = WKWebViewConfiguration()
         config.allowsInlineMediaPlayback = true
         config.allowsPictureInPictureMediaPlayback = true
         config.mediaTypesRequiringUserActionForPlayback = []
         config.websiteDataStore = .nonPersistent()
+        var preferences: [String:String] = [:]
+        for key in writerKeys { preferences[key] = UserDefaults.standard.string(forKey:key) }
+        if let data = try? JSONEncoder().encode(preferences), let json = String(data:data,encoding:.utf8) {
+            let script = WKUserScript(source:"window.lotsWriterPreferences = \(json);",
+                                      injectionTime:.atDocumentStart,forMainFrameOnly:true)
+            config.userContentController.addUserScript(script)
+        }
         config.userContentController.addScriptMessageHandler(self, contentWorld: .page, name: "lotsWriter")
         let view = WriterKeyboardWebView(frame: .zero, configuration: config)
         view.handlesEscape = handlesEscape
@@ -377,7 +386,7 @@ final class MobileWriter: NSObject, ObservableObject, WKNavigationDelegate, WKSc
         guard note != loaded else { return }
         if note.id == loaded?.id && note.body == loaded?.body && note.title == loaded?.title &&
             note.markupLanguage == loaded?.markupLanguage && note.readOnly == loaded?.readOnly && note.deletedAt == loaded?.deletedAt &&
-            note.isConflict == loaded?.isConflict && note.shareID == loaded?.shareID {
+            note.isConflict == loaded?.isConflict && note.shareID == loaded?.shareID && note.notebookID == loaded?.notebookID {
             loaded = note
             return
         }
@@ -385,9 +394,11 @@ final class MobileWriter: NSObject, ObservableObject, WKNavigationDelegate, WKSc
         loaded = note
         session = UUID().uuidString
         newestWrite = 0
+        let destination = store?.visibleNotebooks.first(where: { $0.id == note.notebookID })
         var data: [String: Any] = ["id":note.id,"notebookId":note.notebookID,"title":note.title,"body":note.body,
                                    "markupLanguage":note.markupLanguage,"readOnly":note.readOnly || note.deletedAt > 0,
-                                   "generation":session,"anchor":anchor,
+                                   "generation":session,"anchor":anchor,"shareID":note.shareID.isEmpty ? (destination?.shareID ?? "") : note.shareID,
+                                   "linkDestination":destination?.title ?? "",
                                    "typewriter":UserDefaults.standard.bool(forKey:"writer.typewriter"),
                                    "readFirst":UserDefaults.standard.bool(forKey:"writer.readFirst")]
         if let info = note.editorReadOnlyInfo {
@@ -544,22 +555,48 @@ final class MobileWriter: NSObject, ObservableObject, WKNavigationDelegate, WKSc
             replyHandler(nil,nil); return
         }
         if name == "video", sheet == nil, let value = payload["url"] as? String,
-           value.range(of:#"^https://(www\.youtube-nocookie\.com/embed/[a-zA-Z0-9_-]{11}|player\.vimeo\.com/video/[0-9]{5,15})$"#,options:.regularExpression) != nil,
+           value.range(of:#"^https://(www\.youtube-nocookie\.com/embed/[a-zA-Z0-9_-]{11}|player\.vimeo\.com/video/[0-9]{5,15}|geo[.]dailymotion[.]com/player/[a-zA-Z0-9_-]{1,64}[.]html[?]video=[a-zA-Z0-9]{1,32})$"#,options:.regularExpression) != nil,
            let url = URL(string:value) {
             videoURL = url
             sheet = .video
             replyHandler(nil,nil); return
         }
+        if name == "writerOption", let key = payload["key"] as? String, writerKeys.contains(key),
+           let value = payload["value"] as? String, value.utf8.count <= 4096 {
+            UserDefaults.standard.set(value,forKey:key)
+            replyHandler(nil,nil)
+            return
+        }
+        if name == "templates" {
+            let available = store.templates.filter { !$0.isConflict && $0.id != id &&
+                privacy?.allows(noteID:$0.id,notebookID:$0.notebookID) == true }
+            let rows: [[String:Any]] = available.map { ["id":$0.id,"title":$0.title,
+                "body":$0.body,"markupLanguage":$0.markupLanguage] }
+            replyHandler(rows,nil)
+            return
+        }
         if name == "suggest" {
-            let books = store.visibleNotebooks
+            let term = (payload["term"] as? String ?? "").localizedLowercase
+            func ranked<T>(_ items: [T], title: (T) -> String) -> [T] {
+                var exact = [T](), partial = [T]()
+                for item in items {
+                    let value = title(item).trimmingCharacters(in: .whitespacesAndNewlines).localizedLowercase
+                    if value == term { exact.append(item) }
+                    else if partial.count < 8 && (term.isEmpty || value.contains(term)) { partial.append(item) }
+                    if exact.count == 8 { break }
+                }
+                return Array((exact + partial).prefix(8))
+            }
             let notes = store.visibleNotes.filter { $0.deletedAt == 0 && !$0.isConflict &&
                 privacy?.allows(noteID:$0.id,notebookID:$0.notebookID) == true }
             if payload["prefix"] as? String == "#" {
                 let used = Set(notes.flatMap { $0.tagIDs })
-                replyHandler(store.tags.filter { used.contains($0.id) }.map { ["id":$0.id,"title":$0.title] },nil)
+                replyHandler(ranked(store.tags.filter { used.contains($0.id) },title: { $0.title }).map { ["id":$0.id,"title":$0.title] },nil)
             } else {
-                let paths = Dictionary(uniqueKeysWithValues:books.map { ($0.id,$0.title) })
-                replyHandler(notes.filter { $0.id != id }.map { ["id":$0.id,"title":$0.title,"notebook":paths[$0.notebookID] ?? ""] },nil)
+                let matches = ranked(notes.filter { $0.id != id }, title: { $0.title })
+                let ids = Set(matches.map { $0.notebookID })
+                let paths = Dictionary(uniqueKeysWithValues:store.visibleNotebooks.filter { ids.contains($0.id) }.map { ($0.id,$0.title) })
+                replyHandler(matches.map { ["id":$0.id,"title":$0.title,"notebook":paths[$0.notebookID] ?? ""] },nil)
             }
             return
         }
@@ -571,7 +608,8 @@ final class MobileWriter: NSObject, ObservableObject, WKNavigationDelegate, WKSc
                     try store.setTags(noteID:id,titles:Array(tags.values)+[title],expectedTags:tags)
                     replyHandler(nil,nil)
                 } else {
-                    guard fresh.shareID.isEmpty && !fresh.locked else { throw LibraryError.unavailable }
+                    guard fresh.shareID.isEmpty && !fresh.locked,
+                          store.visibleNotebooks.first(where: { $0.id == fresh.notebookID })?.shareID.isEmpty == true else { throw LibraryError.unavailable }
                     let created = try store.createNote(notebookID:fresh.notebookID,title:title)
                     replyHandler(created.id,nil)
                 }
@@ -599,7 +637,12 @@ final class MobileWriter: NSObject, ObservableObject, WKNavigationDelegate, WKSc
             guard fresh.editorReadOnlyInfo == nil, sheet == nil else { replyHandler(nil,"This note is read only."); return }
             insertSession = session
             selectedPicker = nil
-            sheet = .insert
+            if payload["imagesOnly"] as? Bool == true {
+                pickerID = UUID()
+                sheet = .photos
+            } else {
+                sheet = .insert
+            }
             replyHandler(nil,nil)
             return
         }
@@ -828,19 +871,23 @@ final class MobileWriter: NSObject, ObservableObject, WKNavigationDelegate, WKSc
     func searchChanged(_ query: String) {
         findRequest &+= 1
         findResult = ""
-        if query.isEmpty && permitted { web?.find("", configuration: WKFindConfiguration()) { _ in } }
+        if permitted {
+            invoke("phoneWriter.find(arg)",argument:["query":"","step":0,"session":session])
+        }
     }
 
     func find(_ query: String, backwards: Bool) {
-        searchChanged(query)
-        guard let web, permitted, !query.isEmpty else { return }
+        guard let web, permitted, !query.isEmpty else { searchChanged(""); return }
+        findRequest &+= 1
         let expected = session, request = findRequest
-        let config = WKFindConfiguration()
-        config.backwards = backwards; config.wraps = true
-        web.find(query,configuration:config) { [weak self, weak web] result in
+        let argument: [String:Any] = ["query":query,"step":backwards ? -1 : 1,"session":expected]
+        Task { [weak self, weak web] in
+            guard let web, self?.findRequest == request else { return }
+            let result = try? await web.callAsyncJavaScript("return phoneWriter.find(arg)",
+                arguments:["arg":argument],in:nil,contentWorld:.page) as? String
             guard let self, self.web === web, self.session == expected,
                   self.permitted, self.findRequest == request else { return }
-            self.findResult = result.matchFound ? "" : "No match"
+            self.findResult = result ?? "Search unavailable"
         }
     }
 

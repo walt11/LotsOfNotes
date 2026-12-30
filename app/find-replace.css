@@ -12,4 +12,5 @@
 #lots-app .ln-find .lf-replace {padding-left:20px;}
 #lots-app .ln-find .lf-replace button {font-size:12px;border:1px solid var(--rule);background:var(--paper);color:var(--ink);padding-inline:7px;}
 ::highlight(lots-find-matches) {background-color:#fae5a0;color:#232321;}
+::highlight(lots-mobile-hit) {background-color:#f4bc67;color:#201d17;}
 ::highlight(lots-find-active) {background-color:#f4bc67;color:#201d17;}

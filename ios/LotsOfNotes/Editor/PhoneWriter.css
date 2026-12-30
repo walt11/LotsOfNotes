@@ -37,3 +37,9 @@ body {background:var(--paper);overflow:hidden;}
 }
 .lon-editor.lon-touch .lon-tools {scroll-padding-inline-end:46px}
 .lon-editor .lon-retry-save {min-height:44px;margin-inline-start:8px;color:var(--le-accent)}
+
+#lots-app .lon-touch .ln-find {flex:none;max-height:43%;overflow:auto;padding:4px;}
+#lots-app .lon-touch .ln-find[hidden],#lots-app .lon-touch .lf-row[hidden] {display:none;}
+#lots-app .lon-touch .ln-find .lf-row {gap:3px;padding-left:0;}
+#lots-app .lon-touch .ln-find .lf-row input {flex:1 1 90px;font-size:16px;height:36px;background:var(--paper);color:var(--ink);border:1px solid var(--rule);border-radius:6px;}
+#lots-app .lon-touch .ln-find .lf-row button {min-width:32px;height:36px;font-size:14px;touch-action:manipulation;}

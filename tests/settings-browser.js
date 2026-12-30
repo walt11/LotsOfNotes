@@ -5,7 +5,7 @@ ObjC.import('WebKit');
 ObjC.import('Foundation');
 function run() {
   const app=$.NSApplication.sharedApplication;
-  const read = name => ObjC.unwrap($.NSString.stringWithContentsOfFileEncodingError('app/'+name,$.NSUTF8StringEncoding,null));
+  const read = name => ObjC.unwrap($.NSString.stringWithContentsOfFileEncodingError((name==='vendor/marked.min.js'?'ios/LotsOfNotes/Editor/Vendor/marked.min.js':'app/'+name),$.NSUTF8StringEncoding,null));
   function check(html,files,tests) {
     const rect=$.NSMakeRect(0,0,720,480);
     const view=$.WebView.alloc.initWithFrame(rect), win=$.NSWindow.alloc.initWithContentRectStyleMaskBackingDefer(rect,1,2,false);
@@ -111,6 +111,18 @@ function run() {
         !q('[data-writer-action=attach]')?.offsetWidth&&!q('[data-writer-action=formula]')?.offsetWidth,'unsupported actions omitted');
     receiveNote({action:'writing-settings',writing:{...writing,font:'mono',appearance:'light'}});
     assert(getComputedStyle(rich).fontFamily.includes('mono')&&document.body.dataset.appearance==='light'&&rich.textContent.includes('Budget'),'live preference changes');
+    more.click();
+    const saved=[];
+    writerBridge.send=snapshot=>saved.push(snapshot.body);
+    Object.defineProperty(navigator,'clipboard',{value:{readText:async()=>'**Fresh paste**'},configurable:true});
+    rich.focus();
+    getSelection().collapse(rich.querySelector('p'),1);
+    receiveNote({action:'writer:paste-markdown'});
+    await new Promise(resolve=>setTimeout(resolve,120));
+    assert(saved.at(-1)?.includes('Fresh paste') && rich.querySelector('strong')?.textContent==='Fresh paste' &&
+           rich.textContent.split('Budget').length===2,'detached paste parses new Markdown');
+    receiveNote({action:'writer:h3'});
+    assert(rich.querySelector('h3'),'detached Format menu routed to editor');
   });
   return 'PASS '+settings+', '+secondary;
 }

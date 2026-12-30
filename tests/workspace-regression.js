@@ -210,6 +210,7 @@ async function runWorkspaceRegression(phase) {
         selectWords('Follow the steps toward the ridge.');
         getSelection().collapseToEnd();
         await tool('more');
+        if (name==='divider') await click('.lon-format-menu [data-writer-action="group"][aria-label="Insert"]');
         await tool(name);
         await wait(() => $('.lon-rich ' + selector), 'Failed to insert ' + name);
     }
@@ -304,6 +305,7 @@ async function runWorkspaceRegression(phase) {
     selectWords('north slope.');
     getSelection().collapseToEnd();
     await tool('more');
+    await click('.lon-format-menu [data-writer-action="group"][aria-label="Insert"]');
     await tool('formula');
     const tex = await wait(() => $('[aria-label="LaTeX formula"]'), 'TeX editor missing');
     tex.value = 'E=mc^2';

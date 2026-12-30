@@ -12,6 +12,12 @@
     if (!/^:\/[0-9a-f]{32}$/i.test(reference)) return;
     if ((target.localName === 'img' || target.dataset.lonImage) && window.LotsAttachments?.framing(source.dataset.lonFraming))
       target.dataset.lonFraming = source.dataset.lonFraming;
+    if (source.dataset.lonImage || source.localName==='img') {
+      if (source.dataset.lonInk && window.LotsAttachments?.strokes(source.dataset.lonInk))
+        target.dataset.lonInk=source.dataset.lonInk;
+      const percent = Number(source.dataset.lonPercent);
+      if (Number.isInteger(percent) && percent>=10 && percent<=100) target.dataset.lonPercent=String(percent);
+    }
     const style = source.dataset?.lonAttachmentStyle;
     if (attachmentStyles.has(style)) target.dataset.lonAttachmentStyle = style;
     const mode = source.dataset?.lonAttachmentMode;
@@ -107,7 +113,7 @@
 
   }
 
-  // A final attachment is a non-editable island. Its blank typing line is a
+  // A final attachment or section needs a way out. Its blank typing line is a
   // view affordance and should disappear from stored HTML until it is used.
   function emptyWritingTail(node) {
     return node.matches?.('p[data-lon-writing-tail]') && !node.textContent &&
@@ -203,9 +209,12 @@
     return true;
   }
 
-  function cleanTree(source, purpose, omissions) {
+  // Keep sibling body lines in one selection surface instead of separate
+  // children of the browser's native disclosure. Never sync the view wrapper.
+  const sectionBodies = new WeakSet();
+  function cleanTree(source, purpose, omissions, storageDocument) {
     const forDisplay = purpose === 'view';
-    const owner = forDisplay ? document : document.implementation.createHTMLDocument('');
+    const owner = forDisplay ? document : storageDocument || document.implementation.createHTMLDocument('');
     const newFragment = () => owner.createDocumentFragment();
 
     function clean(node) {
@@ -215,6 +224,11 @@
         return newFragment();
       if (node.hasAttribute('data-lon-attachment-ui') ||
           (!forDisplay && emptyWritingTail(node) && !node.nextElementSibling)) return newFragment();
+      if (!forDisplay && sectionBodies.has(node)) {
+        const body = newFragment();
+        for (const child of node.childNodes) body.append(clean(child));
+        return body;
+      }
       const tag = node.localName.toLowerCase();
       const classes = node.getAttribute('class') || '';
       const formula = window.LotsFormula?.fromNode(node);
@@ -388,6 +402,16 @@
       }
       for (const child of node.childNodes)
         out.append(clean(child));
+      if (forDisplay && name === 'details') {
+        const title = out.querySelector(':scope > summary');
+        const first = title?.nextSibling;
+        if (first && (first.nextSibling || first.nodeName !== 'DIV')) {
+          const body = plain('div');
+          sectionBodies.add(body);
+          while (title.nextSibling) body.append(title.nextSibling);
+          out.append(body);
+        }
+      }
       if (forDisplay && name === 'table') window.LotsTableEditor?.applyWidths(out);
       if (forDisplay && name === 'li') {
         let box = checklistBox(out);
@@ -416,8 +440,8 @@
     template.innerHTML = String(value || '');
     return template.content;
   }
-  function storedHTML(root) {
-    const clean = cleanTree(root, 'store');
+  function storedHTML(root, owner) {
+    const clean = cleanTree(root, 'store', undefined, owner);
     const template = clean.ownerDocument.createElement('template');
     template.content.append(clean);
     return template.innerHTML;
@@ -483,13 +507,31 @@
     }
   }
 
+  const shortcut = text => /Android/i.test(navigator.userAgent)
+    ? text.replaceAll('⇧⌘','Ctrl+Shift+').replaceAll('⌘','Ctrl+').replace('Ctrl+Return','Ctrl+Enter') : text;
   function tool(action, label, glyph, cls = '') {
-    const b = plain('button', 'lon-tool ' + cls, glyph);
+    label = shortcut(label);
+    const b = plain('button', 'lon-tool ' + cls, typeof glyph==='string'?shortcut(glyph):glyph);
     b.type = 'button';
     b.dataset.writerAction = action;
     b.setAttribute('aria-label', label);
     b.title = label;
     return b;
+  }
+  function templateExpander(now = new Date()) {
+    const name = options => new Intl.DateTimeFormat(undefined,options).format(now);
+    const pad = n=>String(n).padStart(2,'0');
+    const values = {date:now.toLocaleDateString(),time:now.toLocaleTimeString(),datetime:now.toLocaleString(),YYYY:now.getFullYear(),yyyy:now.getFullYear(),
+      YY:String(now.getFullYear()).slice(-2),MMMM:name({month:'long'}),MMM:name({month:'short'}),
+      MM:pad(now.getMonth()+1),M:now.getMonth()+1,DD:pad(now.getDate()),dd:pad(now.getDate()),D:now.getDate(),
+      EEEE:name({weekday:'long'}),EEE:name({weekday:'short'}),HH:pad(now.getHours()),
+      hh:pad(now.getHours()%12 || 12),mm:pad(now.getMinutes()),ss:pad(now.getSeconds()),
+      H:now.getHours(),h:now.getHours()%12 || 12,m:now.getMinutes(),s:now.getSeconds(),
+      a:now.getHours()<12?'AM':'PM'};
+    return text => String(text).replace(/{{([A-Za-z]+)}}/g,(raw,key)=>{
+      const name = /^(date|time|datetime)$/i.test(key) ? key.toLowerCase() : key;
+      return Object.hasOwn(values,name) ? String(values[name]) : raw;
+    });
   }
   function mount(host, callbacks = {}) {
     const capabilities = callbacks.capabilities || {};
@@ -559,7 +601,7 @@
       if (action === 'undo' || action === 'redo') {
         b.classList.add('lon-history');
         b.setAttribute('aria-keyshortcuts', action === 'undo' ? 'Meta+Z Control+Z' : 'Meta+Shift+Z Control+Shift+Z Control+Y');
-        b.title = label + (action === 'undo' ? ' (⌘Z)' : ' (⇧⌘Z)');
+        b.title = shortcut(label + (action === 'undo' ? ' (⌘Z)' : ' (⇧⌘Z)'));
       }
       if (!glyph) draw(b,paths[action === 'redo' ? 'undo' : action]);
       if (action === 'attach' && compact) b.setAttribute('aria-haspopup','dialog');
@@ -655,12 +697,12 @@
       reflect();
     };
     const leaveCode = tool('leave-code', 'Leave code', 'Leave code', 'lon-leave-code');
-    const leaveCodeKey = plain('span', 'lon-code-key', '⌘Return');
+    const leaveCodeKey = plain('span', 'lon-code-key', shortcut('⌘Return'));
     leaveCodeKey.setAttribute('aria-hidden', 'true');
     leaveCode.append(leaveCodeKey);
     leaveCode.hidden = true;
     leaveCode.setAttribute('aria-keyshortcuts', 'Meta+Enter');
-    leaveCode.title = 'Leave code (⌘Return). Shift+Return keeps a blank line.';
+    leaveCode.title = shortcut('Leave code (⌘Return). Shift+Return keeps a blank line.');
     leaveCode.onpointerdown = event => {
       if (event.button !== 0) return;
       remember();
@@ -702,7 +744,7 @@
       toolbarOpen = open;
       tools.hidden = !toolbarOpen || (compact && guarded);
       formatToggle.setAttribute('aria-expanded', String(toolbarOpen));
-      formatToggle.title = (toolbarOpen ? 'Hide' : 'Show') + ' formatting toolbar (⇧⌘A)';
+      formatToggle.title = shortcut((toolbarOpen ? 'Hide' : 'Show') + ' formatting toolbar (⇧⌘A)');
       formatToggle.setAttribute('aria-label', formatToggle.title);
     }
     function toggleToolbar() {
@@ -721,7 +763,42 @@
     formatToggle.onclick = toggleToolbar;
     editBar.append(tools, footer);
     page.append(heading, notice, visual);
-    scroll.append(page);
+    const blockMenu = tool('block-actions','Block options','…','lon-block-options');
+    blockMenu.hidden = true;
+    blockMenu.setAttribute('aria-haspopup','menu');
+    blockMenu.onpointerdown = e => { e.preventDefault(); remember(); };
+    blockMenu.onclick = () => {
+      if (!editable || !currentGroup()) return;
+      const open = dialog?.dataset.kind==='block-actions';
+      closeDialog();
+      if (open) return;
+      const panel = plain('div','lon-format-menu');
+      panel.dataset.kind='block-actions';
+      panel.setAttribute('role','menu');
+      panel.setAttribute('aria-label',blockMenu.title);
+      dialog = panel;
+      editBar.prepend(panel);
+      for (const [id,label] of contextualActions()) {
+        const choice = tool(id,label,label);
+        choice.onpointerdown = e => e.preventDefault();
+        choice.onclick = () => { closeDialog(); restoreSelection(); command(id); };
+        panel.append(choice);
+      }
+      const choices=menuNavigation(panel);
+      placeDialog(panel,'block-actions',blockMenu);
+      if (!compact || document.activeElement===blockMenu) choices[0]?.focus({preventScroll:true});
+    };
+    function positionBlockMenu() {
+      const group = editable && currentGroup();
+      blockMenu.hidden = !group || !group.offsetWidth;
+      if (blockMenu.hidden) return;
+      const box = group.getBoundingClientRect(), area = scroll.getBoundingClientRect();
+      const scale = area.width / scroll.offsetWidth || 1;
+      blockMenu.style.left = Math.min(scroll.clientWidth-30,(box.right-area.left)/scale-29)+scroll.scrollLeft+'px';
+      blockMenu.style.top = (box.top-area.top)/scale+scroll.scrollTop+'px';
+    }
+    const blockObserver = new ResizeObserver(positionBlockMenu);
+    scroll.append(page,blockMenu);
     root.append(scroll, editBar);
     host.replaceChildren(root);
 
@@ -740,10 +817,40 @@
       for (let el = host; el; el = el.parentElement)
         themeObserver.observe(el,{attributes:true,attributeFilter:['data-appearance','data-theme','style']});
       titleObserver.observe(heading);
+      blockObserver.observe(page);
+      blockObserver.observe(visual);
+    }
+    let replacePanel;
+    if (compact && window.LotsFindReplace) {
+      const bar = plain('div','ln-find');
+      bar.hidden = true;
+      root.prepend(bar);
+      replacePanel = window.LotsFindReplace.mount(bar,{
+        getNote:()=>note, getBody:()=>visual, canAccess:()=>loaded && !guarded
+      });
+      root.addEventListener('keydown',event=>{
+        if (event.key==='Escape' && !bar.hidden && !event.isComposing && !dialog) {
+          event.preventDefault();
+          event.stopPropagation();
+          replacePanel.close();
+        }
+      });
     }
     const tableEditor = window.LotsTableEditor?.mount(root, visual, {
       canEdit: () => editable && !guarded && !isComposing,
       beforeChange: markBody,
+      copyTable: async table=>{
+        const holder = plain('div');
+        holder.append(table.cloneNode(true));
+        const html = storedHTML(holder);
+        const generation = rev;
+        const text = Array.from(table.rows,row=>Array.from(row.cells,cell=>cell.innerText).join('\t')).join('\n');
+        try {
+          await navigator.clipboard.write([new ClipboardItem({
+            'text/html':new Blob([html],{type:'text/html'}),'text/plain':new Blob([text],{type:'text/plain'})
+          })]);
+        } catch { if (generation===rev && visual.contains(table)) manualClipboard('Copy table as text',text); }
+      },
       insertHTML: insertRichHTML,
       toolbarButton: tools.querySelector('[data-writer-action="table"]'),
       changed: () => { remember(); updateBody(); reflect(); }
@@ -752,6 +859,7 @@
     const previewAttachment = callbacks.previewAttachment || window.notesAPI?.previewAttachment;
     const attachments = attachmentInfo && previewAttachment && window.LotsAttachments?.mount(visual, {
       getNote: () => note, canEdit: () => editable && !guarded, attachmentInfo, previewAttachment,
+      displayPreferences:()=>prefs,
       downloadAttachment: callbacks.downloadAttachment || window.notesAPI?.downloadAttachment,
       setStyle(chip, style, size) {
         if (!editable || guarded || !visual.contains(chip) || (style && !attachmentStyles.has(style))) return;
@@ -761,8 +869,21 @@
         if (attachmentModes.has(size)) chip.dataset.lonAttachmentMode = size;
         updateBody();
       },
+      setPhotoWidth(chip, percent) {
+        if (!editable || guarded || !visual.contains(chip) || !chip.dataset.lonImage ||
+            !Number.isInteger(percent) || percent<10 || percent>100) return;
+        markBody();
+        chip.dataset.lonPercent=String(percent);
+        chip.dataset.lonAttachmentMode=percent<=50?'small':percent<=75?'medium':'large';
+        updateBody();
+      },
       setMode(chip, mode) {
         if (!editable || guarded || !visual.contains(chip)) return;
+        if (chip.dataset.lonImage) {
+          const percent = {small:50,medium:75,large:100}[mode];
+          if (percent) chip.dataset.lonPercent=String(percent);
+          else delete chip.dataset.lonPercent;
+        }
         if (mode === 'original') delete chip.dataset.lonAttachmentMode;
         else if (attachmentModes.has(mode)) chip.dataset.lonAttachmentMode = mode;
         else return;
@@ -786,19 +907,20 @@
         reflect();
       },
       nativePhoto: callbacks.editPhoto,
-      async editPhoto(chip, id, choose) {
+      async editPhoto(chip, id, choose, markup=false) {
         const generation = rev, original = body;
         const active = () => generation === rev && editable && !guarded && !isComposing &&
             visual.contains(chip) && chip.dataset.lonImage?.toLowerCase() === ':/' + id;
         if (!active()) return;
-        const before = chip.dataset.lonFraming || '';
+        const key = markup ? 'lonInk' : 'lonFraming';
+        const before = chip.dataset[key] || '';
         const value = await choose();
         if (value == null || value === before || !active()) return;
-        if (body !== original || (value !== '' && !window.LotsAttachments.framing(value)))
+        if (body !== original || (value !== '' && !(markup ? window.LotsAttachments.strokes(value) : window.LotsAttachments.framing(value))))
           throw Error('Photo changed. Please reopen it.');
         markBody();
-        if (value) chip.dataset.lonFraming = value;
-        else delete chip.dataset.lonFraming;
+        if (value) chip.dataset[key] = value;
+        else delete chip.dataset[key];
         updateBody();
         attachments.refresh();
         reflect();
@@ -1017,7 +1139,9 @@
         sequence = null;
       });
     }
+    let countTimer, colorFrame;
     function wordCount() {
+      clearTimeout(countTimer);
       if (callbacks.compactToolbar) return;
       const inspector = window.LotsInspector;
       if (!inspector?.wordCount) { count.hidden = true; return; }
@@ -1048,13 +1172,129 @@
       const rect = savedRange.getBoundingClientRect();
       if (rect.height) scroll.scrollTop += rect.top + rect.height/2 - scroll.getBoundingClientRect().top - scroll.clientHeight/2;
     }
+    function dateChoices(now = new Date()) {
+      const format = options => new Intl.DateTimeFormat(undefined,options).format(now);
+      const year = now.getFullYear(), month = String(now.getMonth()+1).padStart(2,'0'), day = String(now.getDate()).padStart(2,'0');
+      return [
+        format({dateStyle:'full',timeStyle:'short'}), format({dateStyle:'full'}),
+        format({dateStyle:'medium',timeStyle:'short'}), format({dateStyle:'medium'}),
+        format({timeStyle:'short'}), [day,month,year].join('/'), [day,month,year].join('-'),
+        [year,month,day].join('-'), [year,month,day].join('/'), format({timeStyle:'short',hourCycle:'h23'})
+      ];
+    }
+    const formatGroups = {
+      headings: [...Array.from({length:6},(_,i)=>['h'+(i+1),'Heading '+(i+1)]),['body','Body']],
+      format: [['bold','Bold'],['italic','Italic'],['underline','Underline'],['strike','Strikethrough'],
+        ['subscript','Subscript'],['superscript','Superscript']],
+      lists: [['checklist','Checklist'],['bullets','Bullet list'],['numbers','Number list'],
+        ['indent','Indent'],['outdent','Outdent'],['toggle-task','Toggle checklist item']],
+      alignment: [['left','Left'],['center','Center'],['right','Right'],['justify','Full justification']],
+      sizes: Array.from({length:9},(_,i)=>['table-'+(i+2),(i+2)+' × '+(i+2)]),
+      get dates() { return dateChoices().slice(0,9).map((title,i)=>['date-'+i,title]); },
+      get times() { const dates=dateChoices(); return [4,9].map(i=>['date-'+i,dates[i]]); }
+    };
+    const extraCommands = [['format','Format'],['lists','List'],['alignment','Text alignment'],
+      ['quote','Quote'],['inline-code','Inline code'],['sizes','Table size'],['dates','Date'],['times','Time'],
+      ['move-up','Move up'],['move-down','Move down'],['unlink-all','Remove all links']];
+    let drawing=null;
+    if (allowed('attach') && window.LotsAttachments?.createDrawing &&
+        (callbacks.pickDroppedAttachment || window.notesAPI?.pickDroppedAttachment))
+      extraCommands.push(['drawing','Drawing']);
+    function cancelDrawing() {
+      drawing?.cancelCrop?.();
+      drawing=null;
+    }
+    async function drawAttachment() {
+      if (drawing || !editable || !allowed('attach')) return;
+      const record={chip:visual,drawing:true,ink:''};
+      drawing=record;
+      window.addEventListener('lots-privacy-change',cancelDrawing);
+      try {
+        const file=await window.LotsAttachments.createDrawing(record);
+        if (file && drawing===record && editable) receiveFiles({files:[file]});
+      } catch {
+        if (drawing===record) status.textContent='Could not insert drawing.';
+      } finally {
+        if (drawing===record) drawing=null;
+        if (!drawing) window.removeEventListener('lots-privacy-change',cancelDrawing);
+      }
+    }
+    if (replacePanel) extraCommands.unshift(['replace','Find and replace']);
+    if (callbacks.templates || window.LotsTemplates?.list) extraCommands.push(['templates','Select from templates']);
+    if (window.LotsMarkdown) extraCommands.push(['copy-markdown','Copy as Markdown']);
+    if (callbacks.renderMarkdown || window.notesAPI?.renderMarkdown) extraCommands.push(['paste-markdown','Paste from Markdown']);
+    extraCommands.push(['line-break','Insert line break'],['arrange','Arrange toolbar']);
+    // Only speak with a local voice. The system default can be a remote voice.
+    const speech = callbacks.speech || window.speechSynthesis;
+    const utterance = callbacks.utterance || window.SpeechSynthesisUtterance;
+    let speaking = null;
+    function stopReading() {
+      if (!speaking) return;
+      speaking = null;
+      window.removeEventListener('lots-privacy-change',stopReading);
+      document.removeEventListener('visibilitychange',stopReading);
+      speech.cancel();
+    }
+    function startReading() {
+      stopReading();
+      const selection = getSelection();
+      const text = selection.isCollapsed ? visual.innerText : selection.toString();
+      if (!text.trim()) return;
+      const local = speech.getVoices().filter(v=>v.localService===true);
+      const language = navigator.language.split('-')[0];
+      const voice = local.find(v=>v.lang===navigator.language) ||
+        local.find(v=>v.lang.split('-')[0]===language) || local.find(v=>v.default) || local[0];
+      if (!voice) { status.textContent='No offline speech voice available.'; return; }
+      const request = new utterance(text);
+      request.voice = voice;
+      request.lang = voice.lang;
+      speaking = request;
+      window.addEventListener('lots-privacy-change',stopReading);
+      document.addEventListener('visibilitychange',stopReading);
+      request.onend = ()=>{ if (speaking===request) stopReading(); };
+      request.onerror = ()=>{
+        if (speaking!==request) return;
+        stopReading();
+        status.textContent='Could not read aloud with this voice.';
+      };
+      speech.speak(request);
+    }
+    if (speech && utterance) extraCommands.push(['speak','Start speaking'],['silence','Stop speaking']);
     const slashCommands = [
-      ['table','Table'],['datetime','Date and time'],['attach','Attach file'],['link','Web link'],
-      ['internal-link','Link to note'],['formula','Formula'],['code','Code block'],['section','Collapsible section'],
-      ['divider','Divider'],['page-break','Page break'],['rtl','Right to left'],['ltr','Left to right'],
-      ['heading-link','Copy heading link'],['typewriter','Typewriter mode'],['read-first','Read first']
+      ['headings','Heading'],['format','Format'],['ink','Text color'],['highlight','Highlight'],
+      ['lists','List'],['alignment','Text align'],['sizes','Table'],['dates','Date'],['times','Time'],
+      ['divider','Insert divider'],['section','Collapsible section'],['quote','Quote'],['inline-code','Code'],
+      ['code','Code block'],['link','Add a link'],['image','Insert image'],['attach','Insert file'],
+      ['video','Embed video'],['formula','TeX formula'],['datetime','Date and time'],
+      ...extraCommands.filter(([id])=>!['format','lists','alignment','sizes','dates','times','quote','inline-code'].includes(id)),
+      ['internal-link','Link to note'],['page-break','Page break'],['rtl','Right to left'],['ltr','Left to right'],
+      ['heading-link','Copy heading link'],['typewriter','Typewriter mode'],['read-first','Read first'],
+      ['clear-format','Remove formatting'],['font','Font and size']
     ];
+    function slashResults(term) {
+      const results=[];
+      for (const [action,title] of slashCommands) {
+        if (!allowed(action) || (action==='image' && !allowed('attach'))) continue;
+        const category = ['format','lists','alignment','sizes','headings'].includes(action);
+        if (term && (category || action==='ink' || action==='highlight')) {
+          const items = category ? formatGroups[action] :
+            palettes[action].map(([name],i)=>['paint-'+action+'-'+i,name==='Violet'?'Purple':name==='Slate'?'Gray':name]);
+          for (const [id,name] of items) {
+            if (!allowed(id)) continue;
+            const label = /^h[1-6]$/.test(id) ? id.toUpperCase() : name.replace(' × ','x');
+            results.push({action:id,title:title+' / '+label,alias:name});
+          }
+          if (action==='sizes' && term==='table size') results.push({action,title:'Table size'});
+        } else results.push({action,title});
+      }
+      return results;
+    }
     let completionEpoch = 0;
+    async function suggestions(prefix, term, id) {
+      if (callbacks.suggest) return callbacks.suggest(prefix,term);
+      return prefix==='#' ? (await window.notesAPI?.noteTags?.(id))?.tags :
+        window.notesAPI?.linkChoices?.(id,term);
+    }
     async function completeInline() {
       const epoch = ++completionEpoch;
       if (dialog?.dataset.kind==='completion') closeDialog();
@@ -1066,21 +1306,35 @@
       const match = /(?:^|\s)(\/|#|\[\[)([^\n\[\]#\/]{0,65})$/.exec(node.data.slice(0,range.startOffset));
       if (!match) return;
       const [,prefix,text] = match, term = text.trim().toLocaleLowerCase();
+      if ((prefix==='/' && prefs.slash==='Off') || (prefix==='#' && prefs.tags==='Off')) return;
       if (prefix==='#' && /\s/.test(text)) return;
       const id = note.id;
       range.setStart(node,range.startOffset-prefix.length-text.length);
       let choices;
-      if (prefix==='/') choices = slashCommands.filter(([action])=>allowed(action)).map(([action,title])=>({action,title}));
-      else if (callbacks.suggest) choices = await callbacks.suggest(prefix);
-      else if (prefix==='#') choices = (await window.notesAPI?.noteTags?.(id))?.tags;
-      else choices = await window.notesAPI?.linkChoices?.(id);
-      if (epoch!==completionEpoch || !editable || note?.id!==id || dialog || !choices || !visual.contains(node)) return;
-      choices = choices.filter(x=>x.title.toLocaleLowerCase().includes(term)).slice(0,8);
-      if (term && prefix!=='/' && !choices.some(x=>x.title.toLocaleLowerCase()===term) &&
-          (prefix==='#' || callbacks.newLinkedNote)) choices.push({title:text.trim(),create:true});
+      if (prefix==='/') choices = slashResults(term);
+      else {
+        // Leave slash commands immediate. Coalesce library work during typing.
+        const generation=rev;
+        await new Promise(resolve=>setTimeout(resolve,65));
+        if (generation!==rev || epoch!==completionEpoch || !editable || dialog) return;
+        choices = await suggestions(prefix,term,id);
+      }
+      if (epoch!==completionEpoch || !editable || note?.id!==id || dialog || !choices || !visual.contains(node) ||
+          !selection.isCollapsed || selection.focusNode!==node || selection.focusOffset!==range.endOffset) return;
+      const exact = x=>x.title.trim().toLocaleLowerCase()===term;
+      choices = choices.filter(x=>x.title.toLocaleLowerCase().includes(term) ||
+        (prefix==='/' && x.alias?.toLocaleLowerCase().includes(term)));
+      if (prefix!=='/') choices.sort((a,b)=>Number(exact(b))-Number(exact(a)));
+      choices = choices.slice(0,prefix==='/' ? 80 : 8);
+      if (term && prefix!=='/' && !choices.some(exact) && !note.shareId && !note.shareID &&
+          (prefix==='#' || callbacks.newLinkedNote)) choices.push({title:text.trim(),create:true,
+            notebook:prefix==='[[' ? (note.linkDestination || callbacks.linkDestination?.(note) || 'Current notebook') : ''});
+      if (prefix==='/' && (term==='date' || term==='time')) choices = choices.filter(c=>c.action===term+'s');
       if (!choices.length) return;
       const panel = plain('div','lon-format-menu');
       panel.dataset.kind='completion';
+      const end=range.endOffset;
+      panel.atCaret=()=>getSelection()?.isCollapsed && getSelection().focusNode===node && getSelection().focusOffset===end;
       dialog = panel;
       editBar.prepend(panel);
       for (const choice of choices) {
@@ -1096,7 +1350,13 @@
             if (prefix==='#') {
               if (callbacks.addTag) await callbacks.addTag(choice.title,id);
               else await window.notesAPI.changeTag(id,{title:choice.title},true);
-            } else if (prefix==='[[' && choice.create) choice.id=await callbacks.newLinkedNote(choice.title,id);
+            } else if (prefix==='[[' && choice.create) {
+              const latest=await suggestions(prefix,term,id);
+              if (!valid() || !latest) return;
+              const existing=latest.filter(exact);
+              if (existing.length>1) { await completeInline(); return; }
+              choice.id=existing[0]?.id || await callbacks.newLinkedNote(choice.title,id);
+            }
             if (!valid()) return;
             savedRange=range;
             restoreSelection();
@@ -1111,18 +1371,30 @@
         };
         panel.append(button);
       }
+      panel.firstElementChild.classList.add('lon-current');
       const caret=selection.getRangeAt(0).getBoundingClientRect();
       detachDialog=window.LotsPopovers.attach(panel,scroll,{boundary:root,dismiss:closeDialog,
         point:{x:caret.left,y:caret.bottom+4}});
     }
     visual.addEventListener('keydown',event=>{
       if (dialog?.dataset.kind!=='completion' || event.isComposing) return;
-      if (event.key==='Escape') { event.preventDefault(); closeDialog(); }
-      if (event.key==='Tab') { event.preventDefault(); dialog.firstElementChild.click(); }
+      if (!dialog.atCaret()) { closeDialog(); return; }
+      if (event.key==='Escape') { event.preventDefault(); event.stopImmediatePropagation(); closeDialog(); return; }
+      const items = [...dialog.children];
+      let index = items.findIndex(item=>item.classList.contains('lon-current'));
+      if (['ArrowDown','ArrowUp'].includes(event.key)) {
+        event.preventDefault();
+        items[index]?.classList.remove('lon-current');
+        index = (index+(event.key==='ArrowDown'?1:-1)+items.length)%items.length;
+        items[index].classList.add('lon-current');
+        items[index].scrollIntoView({block:'nearest'});
+      } else if (event.key==='Tab' || event.key==='Enter') {
+        event.preventDefault(); event.stopImmediatePropagation(); items[Math.max(0,index)].click();
+      }
     },true);
     function enable(value) {
       editGate.hidden = !reading || guarded || !loaded;
-      codeLanguage.hidden = leaveCode.hidden = ungroup.hidden = true;
+      blockMenu.hidden = codeLanguage.hidden = leaveCode.hidden = ungroup.hidden = true;
       editable = Boolean(value && !reading && !guarded && loaded && !reviewRequired);
       visual.contentEditable = editable ? 'true' : 'false';
       visual.setAttribute('aria-readonly', String(!editable));
@@ -1172,8 +1444,9 @@
       }
       const tail = end?.parentNode === visual && emptyWritingTail(end) ? end : null;
       if (!editable) { tail?.remove(); return null; }
-      const chip = finalFile(tail);
-      if (!chip) {
+      const section = lastContent(visual, tail)?.nodeName === 'DETAILS';
+      const chip = section ? null : finalFile(tail);
+      if (!chip && !section) {
         tail?.remove();
         return null;
       }
@@ -1181,9 +1454,9 @@
       writingTargets.add(target);
       target.dataset.lonWritingTail = 'empty';
       target.tabIndex = 0;
-      target.setAttribute('aria-label','Continue writing below attachment');
+      target.setAttribute('aria-label',section ? 'Continue writing below section' : 'Continue writing below attachment');
       if (!tail) { target.append(plain('br')); visual.append(target); }
-      return {chip, target};
+      return chip ? {chip, target} : null;
     }
     function focusLineStart(target) {
       visual.focus({preventScroll:true});
@@ -1241,6 +1514,14 @@
       // end of the paragraph. Only claim the gap on their shared line.
       if (event.shiftKey || event.ctrlKey || event.altKey || event.metaKey || isComposing ||
           event.target.closest('[contenteditable=false],a,button,input,select')) return;
+      if (event.target === visual) {
+        const line = lastContent(visual);
+        const section = line?.matches?.('p,div') && lastContent(visual,line);
+        if (section?.nodeName === 'DETAILS' && !line.textContent && !line.querySelector(':not(br)') &&
+            event.clientY >= section.getBoundingClientRect().bottom) {
+          event.preventDefault(); focusLineStart(line); return;
+        }
+      }
       for (const right of event.target.querySelectorAll(':scope > :is([data-lon-image],[data-lon-resource],[data-lon-href])')) {
         const left = lastContent(event.target,right);
         if (!isFile(left) || !isFile(right)) continue;
@@ -1272,7 +1553,14 @@
       }
     },true);
     visual.addEventListener('beforeinput', event => {
-      if (event.inputType === 'deleteContentBackward' && sectionBackspace(event)) return;
+      if (event.inputType==='insertParagraph' && event.cancelable && !isComposing && !event.isComposing &&
+          dialog?.dataset.kind==='completion' && dialog.atCaret()) {
+        event.preventDefault(); dialog.querySelector('.lon-current')?.click(); return;
+      }
+      if (['insertParagraph','deleteContentBackward'].includes(event.inputType) && blockBoundary(event)) return;
+      if (/^delete(Content|Word|SoftLine|HardLine)Forward$/.test(event.inputType) && sectionForwardDelete(event)) return;
+      if (/^delete(Content|Word|SoftLine|HardLine)Backward$/.test(event.inputType) && sectionBackspace(event)) return;
+      if (event.inputType === 'insertText' && event.cancelable && /^[ \u00a0]$/.test(event.data) && lineShortcut(event)) return;
       if (event.inputType === 'insertLineBreak' && !event.shiftKey && compact && sectionReturn(event)) return;
       if (isTaskDeletion(event) && deleteChecklistRow(event)) return;
       if (editable && !changingChecklist && !isComposing && !event.isComposing &&
@@ -1280,12 +1568,12 @@
       if (!editable || !event.cancelable || isComposing || event.isComposing || changingChecklist ||
           event.inputType !== 'insertParagraph') return;
       // Some software keyboards send beforeinput without a corresponding keydown.
-      if (sectionReturn(event) || continueBelowFile(event)) return;
+      if (sectionReturn(event) || lineShortcut(event) || continueBelowFile(event)) return;
       const selection = window.getSelection();
       if (!selection?.rangeCount || changingCode) return;
       const caret = selection.getRangeAt(0), pre = codeBlockAt(caret.startContainer);
       if (pre && codeBlockAt(caret.endContainer) === pre) {
-        event.preventDefault(); insertCodeBreak(pre,lastCodeLineIsBlank(pre,caret));
+        event.preventDefault(); insertCodeBreak(pre,false);
       } else {
         checklistReturn(event);
       }
@@ -1303,37 +1591,88 @@
         else delete field.dataset.lonSectionHint;
       }
     }
+    // Reuse sanitized HTML only for unchanged top-level paragraphs. Rich
+    // controls can have non-attribute state, so always serialize those fresh.
+    const storageDocument = document.implementation.createHTMLDocument('');
+    let paragraphs = new WeakMap();
+    function invalidate(records) {
+      for (const {target} of records) {
+        if (target===visual) { paragraphs=new WeakMap(); return; }
+        let block=target;
+        while (block && block.parentNode!==visual) block=block.parentNode;
+        if (block) paragraphs.delete(block);
+      }
+    }
+    const changes = new MutationObserver(invalidate);
+    changes.observe(visual,{attributes:true,characterData:true,childList:true,subtree:true});
+    function serializeEdit() {
+      if (visual.childNodes.length < 100) return storedHTML(visual);
+      invalidate(changes.takeRecords());
+      const parts=[], pending=[];
+      const flush=()=>{
+        if (pending.length) parts.push(storedHTML({childNodes:pending.splice(0)}));
+      };
+      for (const block of visual.childNodes) {
+        let html=paragraphs.get(block);
+        if (html===undefined) {
+          if (block.localName!=='p' || block.querySelector('input,details,[contenteditable=false]') ||
+              emptyWritingTail(block)) { pending.push(block); continue; }
+          html=storedHTML({childNodes:[block]}, storageDocument);
+          paragraphs.set(block,html);
+        }
+        flush();
+        parts.push(html);
+      }
+      flush();
+      return parts.join('');
+    }
     function updateBody(event) {
       updateSectionHints();
       if (!editable || isComposing || changingCode || changingChecklist)
         return;
       updateWritingTail();
-      const html = storedHTML(visual);
+      const html = serializeEdit();
       if (html !== renderedBody) {
         renderedBody = html;
         body = html;
         language = 2;
-        paintReadableText(visual);
+        if (event?.inputType!=='insertText' || visual.childNodes.length<100) paintReadableText(visual);
+        else if (!colorFrame) colorFrame=requestAnimationFrame(()=>{
+          colorFrame=0;
+          if (note) paintReadableText(visual);
+        });
         notice.hidden = true;
         recordEdit(visual, event);
       } else {
         before = null;
       }
-      wordCount();
+      if (!compact && visual.childNodes.length>=100) {
+        clearTimeout(countTimer);
+        countTimer=setTimeout(wordCount,200);
+      } else wordCount();
     }
+    // DOM Range stores document order and loses which end the user dragged.
+    const reverseSelections = new WeakSet();
     function remember() {
       const selection = window.getSelection();
       if (!selection?.rangeCount)
         return;
       const r = selection.getRangeAt(0);
-      if (visual.contains(r.startContainer) && visual.contains(r.endContainer))
+      if (visual.contains(r.startContainer) && visual.contains(r.endContainer)) {
         savedRange = r.cloneRange();
+        if (!r.collapsed && selection.anchorNode===r.endContainer && selection.anchorOffset===r.endOffset)
+          reverseSelections.add(savedRange);
+      }
     }
     function restoreSelection() {
       visual.focus();
       const s = window.getSelection();
       const r = document.createRange();
       if (savedRange && visual.contains(savedRange.startContainer) && visual.contains(savedRange.endContainer)) {
+        if (reverseSelections.has(savedRange)) {
+          s.setBaseAndExtent(savedRange.endContainer,savedRange.endOffset,savedRange.startContainer,savedRange.startOffset);
+          return;
+        }
         s.removeAllRanges();
         s.addRange(savedRange);
         return;
@@ -1374,7 +1713,7 @@
     function closeDialog() {
       window.removeEventListener('lots-privacy-change', closeDialog);
       detachDialog?.(); detachDialog = null;
-      if (dialogTrigger && tools.contains(dialogTrigger)) dialogTrigger.removeAttribute('aria-expanded');
+      if (dialogTrigger && (tools.contains(dialogTrigger) || dialogTrigger===blockMenu)) dialogTrigger.removeAttribute('aria-expanded');
       dialogTrigger = null;
       dialog?.remove(); dialog = null;
     }
@@ -1382,7 +1721,7 @@
       const button = tools.querySelector('[data-writer-action="' + action + '"]') ||
         tools.querySelector('[data-writer-action="more"]');
       dialogTrigger = [target, button, more, formatToggle].find(el => window.LotsPopovers.visible(el, root)) || formatToggle;
-      if (tools.contains(dialogTrigger)) {
+      if (tools.contains(dialogTrigger) || dialogTrigger===blockMenu) {
         dialogTrigger.setAttribute('aria-haspopup', panel.matches('.lon-format-menu') ? 'menu' : 'dialog');
         dialogTrigger.setAttribute('aria-expanded','true');
       }
@@ -1401,9 +1740,15 @@
       notice.hidden = false;
     }
     function clear() {
+      clearTimeout(countTimer);
+      paragraphs=new WeakMap();
+      replacePanel?.close(false);
+      cancelDrawing();
+      stopReading();
       syntax?.clear();
       themeObserver.disconnect();
       titleObserver.disconnect();
+      blockObserver.disconnect();
       appearance.removeEventListener('change',recolor);
       document.removeEventListener('selectionchange', selectionChanged);
       window.LotsMedia?.cancel();
@@ -1429,6 +1774,9 @@
     function open(value, opts = {}) {
       if (!value)
         return clear();
+      replacePanel?.close(false);
+      cancelDrawing();
+      stopReading();
       syntax?.clear();
       window.LotsMedia?.cancel();
       attachments?.clear();
@@ -1496,6 +1844,11 @@
               notice.querySelector('span').textContent = error?.message || 'The original could not be saved.';
             }
           });
+        }
+        if (!body && !guarded && prefs.start!=='Normal') {
+          const heading=plain(prefs.start.toLowerCase());
+          heading.append(plain('br'));
+          content.replaceChildren(heading);
         }
         visual.replaceChildren(content);
         syntax?.open();
@@ -1626,7 +1979,13 @@
     }
     function linkFinishedWord(event) {
       if (!editable || isComposing || event.isComposing || changingCode || changingChecklist) return;
-      const newline = ['insertParagraph','insertLineBreak'].includes(event.inputType);
+      // Android WebView can report a paragraph split as insertText with null
+      // data. Only infer a break at the beginning of a new, empty block.
+      const caret = getSelection();
+      const newline = ['insertParagraph','insertLineBreak'].includes(event.inputType) ||
+        (event.inputType === 'insertText' && event.data === null && caret?.anchorOffset === 0 &&
+         caret.anchorNode?.matches?.('p,div,li') && caret.anchorNode.previousSibling &&
+         caret.anchorNode.firstChild?.nodeName === 'BR');
       if (!newline && (event.inputType !== 'insertText' || !/\s$/.test(event.data || ''))) return;
       const selection = getSelection();
       if (!selection.isCollapsed || !visual.contains(selection.anchorNode)) return;
@@ -1755,7 +2114,13 @@
       if (url.protocol!=='https:' || url.username || url.password || url.port) return null;
       const host=url.hostname.replace(/^www\./,'');
       if (host==='vimeo.com' && /^\/\d{5,15}$/.test(url.pathname)) return 'https://player.vimeo.com/video'+url.pathname;
-      const id=host==='youtu.be'?url.pathname.slice(1):host==='youtube.com'&&url.pathname==='/watch'?url.searchParams.get('v'):'';
+      if (host==='geo.dailymotion.com' && /^\/player\/[a-zA-Z0-9_-]{1,64}\.html$/.test(url.pathname)) {
+        const video=url.searchParams.get('video');
+        if (/^[a-zA-Z0-9]{1,32}$/.test(video||'')) return 'https://geo.dailymotion.com'+url.pathname+'?video='+video;
+      }
+      const id=host==='youtu.be' ? url.pathname.slice(1) :
+        ['youtube.com','m.youtube.com','youtube-nocookie.com'].includes(host) ?
+          (url.pathname==='/watch' ? url.searchParams.get('v') : /^\/(?:shorts|embed|live)\/([\w-]{11})\/?$/.exec(url.pathname)?.[1]) : '';
       return /^[a-zA-Z0-9_-]{11}$/.test(id||'') ? 'https://www.youtube-nocookie.com/embed/'+id : null;
     }
     function editableLink(link) {
@@ -1947,7 +2312,7 @@
       const text = plain('input'), url = plain('input'), label = plain('label', '', 'Text'),
             address = plain('label', '', 'Link');
       text.value = selected;
-      url.placeholder = video?'YouTube or Vimeo URL':'https://';
+      url.placeholder = video?'YouTube, Vimeo or Dailymotion player URL':'https://';
       if (existing) url.value = existing.dataset.lonHref;
       url.autocapitalize = 'none';
       url.spellcheck = false;
@@ -1977,7 +2342,7 @@
         if (dialog !== panel || !editable) return;
         const value = url.value.trim();
         const href = webAddress(value) || (/^https?:/i.test(value) ? '' : safeTarget(value));
-        if (video && !videoURL(href)) { error.textContent='Use an HTTPS YouTube or Vimeo video link.'; return; }
+        if (video && !videoURL(href)) { error.textContent='Use an HTTPS YouTube, Vimeo or Dailymotion player link with a player ID.'; return; }
         if (!href) {
           error.textContent = 'Enter a web address or email link.';
           url.focus();
@@ -2084,29 +2449,62 @@
       placeDialog(panel, 'formula', target);
       source.focus({preventScroll:true});
     }
+    function sectionForwardDelete(event) {
+      if (!editable || !event.cancelable || event.defaultPrevented || isComposing || event.isComposing) return false;
+      const selection = getSelection();
+      if (!selection?.isCollapsed || !selection.rangeCount) return false;
+      const heading = currentSection()?.querySelector(':scope > summary');
+      if (!heading?.contains(selection.anchorNode)) return false;
+      const rest = selection.getRangeAt(0).cloneRange();
+      rest.setEnd(heading,heading.childNodes.length);
+      const tail = rest.cloneContents();
+      // A sole trailing BR is the editing placeholder for an empty line.
+      if (tail.textContent || tail.querySelector('img,[contenteditable=false]') ||
+          tail.querySelectorAll('br').length > 1) return false;
+      event.preventDefault();
+      return true;
+    }
     function sectionBackspace(event) {
-      if (!editable || !event.cancelable || event.defaultPrevented || isComposing || event.isComposing ||
-          event.keyCode === 229 || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return false;
+      if (!editable || !event.cancelable || event.defaultPrevented || isComposing || event.isComposing) return false;
       const selection = getSelection();
       if (!selection?.isCollapsed || !selection.rangeCount) return false;
       const heading = currentSection()?.querySelector(':scope > summary');
       const content = heading?.nextElementSibling;
-      if (!content?.matches('div') || !content.contains(selection.anchorNode)) return false;
-      // Do not let WebKit merge the first body block into the summary. Only
-      // move the caret at the true start, never across a blank line or file.
-      const range = selection.getRangeAt(0);
-      if (range.startOffset !== 0) return false;
-      for (let node = range.startContainer; node !== content; node = node.parentNode) {
-        if (node.previousSibling || node.matches?.('li,td,th,pre,[contenteditable=false]')) return false;
+      if (!content?.contains(selection.anchorNode)) return false;
+      // Only stop at the first body position. Leave the caret and history alone.
+      const start = selection.anchorNode;
+      if (selection.anchorOffset && (start.nodeType === Node.TEXT_NODE ||
+          lastContent(start,start.childNodes[selection.anchorOffset]))) return false;
+      for (let node = start; node !== content; node = node.parentNode) {
+        if (lastContent(node.parentNode,node) || node.matches?.('li,td,th,pre,[contenteditable=false]')) return false;
       }
       event.preventDefault();
-      const end = document.createRange();
-      end.selectNodeContents(heading);
-      if (heading.lastChild?.nodeName === 'BR') end.setEndBefore(heading.lastChild);
-      end.collapse(false);
-      selection.removeAllRanges();
-      selection.addRange(end);
-      remember();
+      return true;
+    }
+    function sectionBodyReturn(event, section, selection) {
+      const node = selection.anchorNode;
+      const el = node.nodeType === Node.TEXT_NODE ? node.parentElement : node;
+      if (el.closest('li,table,pre,blockquote,[contenteditable=false]')) return false;
+      const line = el.closest('div,p');
+      if (!line || !section.contains(line)) return false;
+      // Let the browser split text in the middle normally. At the very end,
+      // explicitly keep the first new line inside the disclosure on both engines.
+      for (let part = line; part !== section; part = part.parentNode) {
+        if (lastContent(part.parentNode) !== part) return false;
+      }
+      const rest = selection.getRangeAt(0).cloneRange();
+      rest.setEnd(line,line.childNodes.length);
+      const after = rest.cloneContents();
+      if (after.textContent || after.querySelector('img,input,hr,table,details,ul,ol,[contenteditable=false]') ||
+          after.querySelectorAll('br').length > 1) return false;
+      event.preventDefault();
+      markBody();
+      const target = plain('div');
+      target.append(plain('br'));
+      if (line.parentNode === section) line.append(target);
+      else line.after(target);
+      focusLineStart(target);
+      updateBody();
       return true;
     }
     function sectionReturn(event) {
@@ -2116,8 +2514,22 @@
       if (!selection?.isCollapsed) return false;
       const section = currentSection();
       const heading = section?.querySelector(':scope > summary');
-      if (!heading?.contains(selection.anchorNode) || !event.cancelable) return false;
+      if (!heading || !event.cancelable || !selection.rangeCount) return false;
+      if (!heading.contains(selection.anchorNode)) return sectionBodyReturn(event,section,selection);
       event.preventDefault();
+      const prefix = selection.getRangeAt(0).cloneRange();
+      prefix.setStart(heading,0);
+      if (!prefix.toString() && !prefix.cloneContents().querySelector('br,img')) {
+        markBody();
+        const above = plain('p');
+        above.append(plain('br'));
+        section.before(above);
+        // Keep the caret inside its original formatted title run.
+        remember();
+        heading.scrollIntoView({block:'nearest'});
+        updateBody();
+        return true;
+      }
       // Recover sections previously saved with the editable body deleted.
       let content = heading.nextElementSibling;
       if (!content?.matches('div,p')) {
@@ -2128,8 +2540,19 @@
       } else if (!content.hasChildNodes()) {
         content.append(plain('br'));
       }
+      const suffix = selection.getRangeAt(0).cloneRange();
+      suffix.setEnd(heading,heading.childNodes.length);
+      let focus = content;
+      if (suffix.toString()) {
+        markBody();
+        const moved = plain('div');
+        moved.append(suffix.extractContents());
+        if (content.childNodes.length === 1 && content.firstChild.nodeName === 'BR') content.replaceChildren();
+        content.prepend(moved);
+        focus = moved;
+      }
       section.open = true;
-      focusLineStart(content);
+      focusLineStart(focus);
       updateBody();
       return true;
     }
@@ -2189,15 +2612,39 @@
     const palettes = {
       highlight: [
         ['Yellow', '#ffe49a'], ['Green', '#d2edb3'], ['Blue', '#b8d9f9'], ['Pink', '#f7bfd4'],
-        ['Violet', '#d7c6f3'], ['Clear', 'transparent']
+        ['Violet', '#d7c6f3'], ['Red','#ffb5af'], ['Orange','#ffd2a1'], ['Gray','#d2d6dc'], ['Clear', 'transparent']
       ],
       ink: [
         ['Default', 'inherit'],
         ['Blue', '#226cb0'], ['Green', '#307c4c'], ['Red', '#c6504b'], ['Violet', '#8658b3'],
-        ['Orange', '#ab641e'], ['Slate', '#697583']
+        ['Orange', '#ab641e'], ['Slate', '#697583'], ['Yellow','#b58b00'], ['Pink','#cb528c']
       ]
     };
     let sectionCounter = 0, tableCounter = 0;
+    function menuNavigation(panel) {
+      const items = ()=>[...panel.querySelectorAll('button:enabled')].filter(b=>!b.hidden);
+      for (const choice of panel.querySelectorAll('button')) choice.setAttribute('role','menuitem');
+      panel.addEventListener('keydown', event => {
+        if (event.key === 'Tab') {
+          const trigger = dialogTrigger;
+          closeDialog(); trigger?.focus({preventScroll:true});
+          return;
+        }
+        if (event.key==='Escape') {
+          event.preventDefault(); event.stopPropagation();
+          const trigger=dialogTrigger;
+          closeDialog(); trigger?.focus({preventScroll:true}); return;
+        }
+        const choices=items();
+        const index = choices.indexOf(document.activeElement);
+        if (!['ArrowUp','ArrowDown','Home','End'].includes(event.key) || index < 0) return;
+        event.preventDefault(); event.stopPropagation();
+        const next = event.key === 'Home' ? 0 : event.key === 'End' ? choices.length - 1 :
+          (index + (event.key === 'ArrowDown' ? 1 : -1) + choices.length) % choices.length;
+        choices[next].focus();
+      });
+      return items();
+    }
     function showFormatMenu(kind) {
       const wasOpen = dialog?.dataset.kind === kind;
       closeDialog();
@@ -2213,8 +2660,18 @@
                                'Highlight color');
       dialog = panel;
       editBar.prepend(panel);
-      if (kind === 'more') {
-        const commands = [];
+      if (Object.hasOwn(formatGroups,kind)) {
+        panel.setAttribute('aria-label',slashCommands.find(([action])=>action===kind)[1]);
+        for (const [action,label] of formatGroups[kind]) {
+          if (!allowed(action)) continue;
+          const b = tool(action,label,label);
+          b.onclick = () => { closeDialog(); command(action); };
+          panel.append(b);
+        }
+      } else if (kind === 'more') {
+        const context=contextualActions();
+        const commands = [...context,['strike','Strikethrough'],['section','Collapsible section'],
+          ['internal-link','Link to note…'],['datetime','Date and time'],['behavior','Editor preferences'],...extraCommands];
         // Desktop controls hidden by the pane width stay reachable in More.
         if (!style.offsetWidth)
           commands.push(['paragraph','Paragraph style…']);
@@ -2226,20 +2683,45 @@
         if (callbacks.localLink) commands.push(['local-link','Link local file or folder…']);
         if (window.notesAPI?.voice && window.LotsMedia) commands.push(['voice','Record voice memo…']);
         if (callbacks.playVideo) commands.push(['video','Video link…']);
-        if (currentGroup()) commands.push(['ungroup',ungroup.textContent]);
+
         commands.push(['page-break','Page break'],['rtl','Right to left'],['ltr','Left to right'],
           ['heading-link','Copy heading link'],['typewriter',centered?'Turn off typewriter mode':'Typewriter mode'],
           ['read-first',setting(note,'readFirst')?'Turn off read first':'Read first by default'],['strike', 'Strikethrough'],
           ['table', tools.querySelector('[data-writer-action="table"]').title], ['divider', 'Divider'],
           ['section', 'Collapsible section'], ['formula', 'TeX formula (⇧⌘M)'], ['code', 'Code block'],
           ['datetime', 'Date and time'], ['internal-link', 'Link to note…'], ['clear-format', 'Clear formatting']);
-        for (const [action,label] of commands) {
+        const groups = new Map();
+        const quick = new Set([...context.map(([id])=>id),'strike','section','internal-link','datetime','table']);
+        for (const [action,label] of new Map(commands)) {
           if (!allowed(action)) continue;
           const b = tool(action, label, label);
           const source = tools.querySelector('[data-writer-action="' + action + '"]');
           if (source?.disabled) b.disabled = true;
           b.onclick = () => { closeDialog(); command(action); };
+          if (!quick.has(action)) {
+            const group = ['behavior','typewriter','read-first','speak','silence','templates','arrange'].includes(action) ? 'Tools and preferences' :
+              ['image','attach','voice','drawing','video','local-link','page-break','divider','formula','code','dates','times','sizes','template'].includes(action) ? 'Insert' : 'Formatting and editing';
+            if (!groups.has(group)) groups.set(group,[]);
+            groups.get(group).push(b);
+            b.hidden=true;
+          }
           panel.append(b);
+        }
+        for (const [name,items] of groups) {
+          const toggle=tool('group',name,name+'  ▸');
+          toggle.setAttribute('aria-expanded','false');
+          toggle.onclick=()=>{
+            const expand=toggle.getAttribute('aria-expanded')!=='true';
+            for (const button of panel.querySelectorAll('[data-writer-action=group]')) {
+              const open=button===toggle && expand;
+              button.setAttribute('aria-expanded',String(open));
+              button.textContent=button.title+(open?'  ▾':'  ▸');
+              for (const child of groups.get(button.title)) child.hidden=!open;
+            }
+            toggle.scrollIntoView({block:'nearest'});
+            if (expand) panel.scrollTop=toggle.offsetTop-panel.firstElementChild.offsetTop;
+          };
+          panel.append(toggle,...items);
         }
       } else if (kind === 'paragraph') {
         for (const option of style.options) {
@@ -2253,7 +2735,8 @@
         }
       } else {
         panel.classList.add('lon-palette');
-        for (const [label, value] of palettes[kind]) {
+        if (kind==='group-color') panel.setAttribute('aria-label','Background color');
+        for (const [label, value] of palettes[kind==='group-color'?'highlight':kind]) {
           const b = tool('color', label, label);
           b.dataset.color = value;
           const swatch = plain('span', 'lon-swatch');
@@ -2269,7 +2752,11 @@
             // CSS "inherit" directly to foreColor can create transparent text.
             const paint = value === 'inherit' ? getComputedStyle(visual).color : value;
             markBody();
-            document.execCommand(kind === 'ink' ? 'foreColor' : 'hiliteColor', false, paint);
+            if (kind==='group-color') {
+              const group=currentGroup();
+              if (!group || !editable || guarded) return;
+              group.style.backgroundColor=value==='transparent'?'':value;
+            } else document.execCommand(kind === 'ink' ? 'foreColor' : 'hiliteColor', false, paint);
             remember();
             updateBody();
             reflect();
@@ -2281,21 +2768,7 @@
         if (e.target.closest('button'))
           e.preventDefault();
       });
-      const choices = [...panel.querySelectorAll('button:enabled')];
-      for (const choice of panel.querySelectorAll('button')) choice.setAttribute('role','menuitem');
-      panel.addEventListener('keydown', event => {
-        if (event.key === 'Tab') {
-          const trigger = dialogTrigger;
-          closeDialog(); trigger?.focus({preventScroll:true});
-          return;
-        }
-        const index = choices.indexOf(document.activeElement);
-        if (!['ArrowUp','ArrowDown','Home','End'].includes(event.key) || index < 0) return;
-        event.preventDefault(); event.stopPropagation();
-        const next = event.key === 'Home' ? 0 : event.key === 'End' ? choices.length - 1 :
-          (index + (event.key === 'ArrowDown' ? 1 : -1) + choices.length) % choices.length;
-        choices[next].focus();
-      });
+      const choices=menuNavigation(panel);
       placeDialog(panel, kind);
       // Moving focus off the iOS selection dismisses the software keyboard.
       // Its closing animation can move the trigger outside the viewport and
@@ -2303,13 +2776,419 @@
       if (!callbacks.compactToolbar || !visual.contains(document.activeElement))
         choices[0]?.focus({preventScroll:true});
     }
+    // The mobile writer uses a private WebView. Persist only preferences,
+    // never text, identifiers, clipboard data or document paths.
+    const preferencesKey = 'lots.editor.behavior.v1';
+    function readOption(key) {
+      if (window.lotsWriterPreferences?.[key] !== undefined) return window.lotsWriterPreferences[key];
+      try { return localStorage.getItem(key); } catch { return null; }
+    }
+    function saveOption(key,value) {
+      if (window.lotsWriterPreferences && callbacks.saveOption) {
+        window.lotsWriterPreferences[key]=value;
+        callbacks.saveOption(key,value);
+      } else {
+        try { localStorage.setItem(key,value); }
+        catch { status.textContent='This preference applies to this session.'; }
+      }
+    }
+    const fields = [
+      ['spell','Spell check',['On','Off']],['wrap','Wrap code',['On','Off']],
+      ['tags','Tag suggestions',['On','Off']],['markdown','Format Markdown as you type',['On','Off']],
+      ['slash','Slash menu',['On','Off']],['sort','Move completed tasks to bottom',['Off','On']],
+      ['done','Completed tasks',['Gray and strikethrough','Gray','Strikethrough','None']],
+      ['start','New note body',['Normal','H1','H2','H3','H4']],
+      ['image','Default image size',['Original','Small','Medium','Large']],
+      ['pdf','Display PDFs',['Preview','Title']],['pdfHeight','PDF preview height',['Automatic','300','400','500','600','800','1000','1200','1600','2000']],
+      ['bottom','Space below note',['Default','10','50','110','210','310','410','510','600']],
+      ['width','Line length',['Default','480','560','640','720','800','960','1120','Full width']],
+      ['leading','Line spacing',['Default','1','1.2','1.4','1.5','1.6','1.8','2','2.5']],
+      ['paragraph','Paragraph spacing',['Default','0','5','10','15','20','25']]
+    ];
+    const defaults = Object.fromEntries(fields.map(([key,,options])=>[key,options[0]]));
+    let prefs = {...defaults};
+    try {
+      const stored = JSON.parse(readOption(preferencesKey));
+      for (const [key,,options] of fields) if (options.includes(stored?.[key])) prefs[key]=stored[key];
+    } catch { /* Ignore obsolete preferences. */ }
+    function applyPrefs() {
+      visual.spellcheck = prefs.spell==='On';
+      visual.dataset.wrap = prefs.wrap;
+      visual.dataset.done = prefs.done;
+      visual.style.paddingBottom = prefs.bottom==='Default'?'':prefs.bottom+'px';
+      visual.style.maxWidth = prefs.width==='Default'?'':prefs.width==='Full width'?'none':prefs.width+'px';
+      visual.style.marginInline = prefs.width==='Default'?'':'auto';
+      visual.style.lineHeight = prefs.leading==='Default'?'':prefs.leading;
+      visual.style.setProperty('--writing-paragraph',prefs.paragraph==='Default'?'':prefs.paragraph+'px');
+      visual.style.setProperty('--lon-pdf-height',prefs.pdfHeight==='Automatic'?'none':prefs.pdfHeight+'px');
+    }
+    applyPrefs();
+    function behaviorMenu() {
+      closeDialog();
+      const panel = plain('form','lon-format-menu lon-behavior');
+      dialog=panel;
+      panel.setAttribute('aria-label','Editor preferences');
+      const controls={};
+      for (const [key,title,options] of fields) {
+        const label = plain('label','',title);
+        const select = plain('select');
+        for (const value of options) select.append(new Option(value,value));
+        select.value=prefs[key]; select.name=key; controls[key]=select;
+        label.append(select); panel.append(label);
+      }
+      const reset=plain('button','','Reset to defaults'), save=plain('button','','Save');
+      reset.type='button';
+      reset.onclick=()=>{ for (const [key] of fields) controls[key].value=defaults[key]; };
+      panel.append(reset,save);
+      panel.onsubmit=event=>{
+        event.preventDefault();
+        for (const [key] of fields) prefs[key]=controls[key].value;
+        applyPrefs(); saveOption(preferencesKey,JSON.stringify(prefs));
+        closeDialog(); attachments?.refresh(); restoreSelection();
+      };
+      editBar.prepend(panel);
+      placeDialog(panel,'more');
+    }
+    const layoutKey = 'lots.editor.toolbar.v1';
+    const toolbarItems = [...tools.children].filter(item=>item!==more && !item.matches('.lon-divider'));
+    const itemID = el=>el.dataset.writerAction || 'paragraph';
+    const defaultLayout = toolbarItems.map(itemID);
+    let layout = defaultLayout.slice();
+    function applyLayout(ids) {
+      layout = [...new Set([...ids,...defaultLayout])].filter(id=>defaultLayout.includes(id));
+      const custom = layout.join() !== defaultLayout.join();
+      for (const sep of tools.querySelectorAll('.lon-divider')) sep.hidden = custom;
+      for (const item of toolbarItems) item.style.order = custom ? String(layout.indexOf(itemID(item))) : '';
+      more.style.order = custom ? String(layout.length) : '';
+    }
+    try {
+      const order = JSON.parse(readOption(layoutKey));
+      if (Array.isArray(order)) applyLayout(order);
+    } catch { /* Storage may be unavailable in a private WebView. */ }
+    function arrangeTools() {
+      closeDialog();
+      const panel = plain('div','lon-format-menu lon-arrange-tools');
+      panel.setAttribute('aria-label','Arrange toolbar');
+      dialog = panel;
+      editBar.prepend(panel);
+      let draft = layout.slice();
+      function draw() {
+        const top = plain('div');
+        const reset = plain('button','','Reset'), done = plain('button','','Done');
+        reset.onclick = ()=>{ draft=defaultLayout.slice(); draw(); };
+        done.onclick = ()=>{
+          applyLayout(draft);
+          saveOption(layoutKey,JSON.stringify(layout));
+          closeDialog(); restoreSelection();
+        };
+        top.append(reset,done);
+        panel.replaceChildren(top);
+        for (const [index,id] of draft.entries()) {
+          const row = plain('div');
+          const label = toolbarItems.find(el=>itemID(el)===id).getAttribute('aria-label') || 'Paragraph style';
+          row.append(plain('span','',label));
+          for (const delta of [-1,1]) {
+            const b = plain('button','',delta<0?'↑':'↓');
+            b.setAttribute('aria-label','Move '+label+(delta<0?' up':' down'));
+            b.disabled = !draft[index+delta];
+            b.onclick = ()=>{
+              draft.splice(index,1);
+              draft.splice(index+delta,0,id);
+              draw();
+              panel.children[index+delta+1].scrollIntoView({block:'nearest'});
+            };
+            row.append(b);
+          }
+          panel.append(row);
+        }
+      }
+      draw(); placeDialog(panel,'more');
+    }
+    function expandTemplateDates(fragment) {
+      const expand = templateExpander();
+      const walker = document.createTreeWalker(fragment,NodeFilter.SHOW_TEXT);
+      while (walker.nextNode()) {
+        const node = walker.currentNode;
+        if (node.parentElement?.closest('code,pre,[contenteditable=false]')) continue;
+        node.data = expand(node.data);
+      }
+    }
+    async function templateMenu() {
+      const version = rev, original = note.id;
+      const valid = ()=>note?.id===original && version===rev && editable && !guarded;
+      const load = ()=>callbacks.templates ? callbacks.templates() : window.LotsTemplates.list();
+      const templates = await load();
+      if (!valid() || dialog) return;
+      const panel = plain('div','lon-format-menu');
+      dialog = panel;
+      editBar.prepend(panel);
+      if (!templates.length) panel.append(plain('span','','Save a note as a template first.'));
+      for (const {id,title} of templates) {
+        const button = plain('button','',title || 'Untitled');
+        button.onmousedown = e=>e.preventDefault();
+        button.onclick = async ()=>{
+          button.disabled=true;
+          try {
+            const source = (await load()).find(item=>item.id===id);
+            if (!source || !valid() || panel!==dialog) return;
+            const renderer = callbacks.renderMarkdown || window.notesAPI?.renderMarkdown;
+            const html = source.markupLanguage===2 ? source.body : await renderer(source.body);
+            if (!valid() || panel!==dialog) return;
+            const lost = new Set();
+            const fragment = cleanTree(inertHTML(html),'view',lost);
+            if (lost.size || fragment.querySelector('[data-lon-image],[data-lon-resource],[data-lon-href^=":/"]')) {
+              status.textContent='Use New from template for files or internal references.';
+              closeDialog(); return;
+            }
+            expandTemplateDates(fragment);
+            closeDialog(); insertFragment(fragment);
+          } catch { if (valid()) status.textContent='Could not insert this template.'; }
+          finally { button.disabled=false; }
+        };
+        panel.append(button);
+      }
+      window.addEventListener('lots-privacy-change',closeDialog,{once:true});
+      placeDialog(panel,'more');
+    }
+    // Local WebViews may not expose navigator.clipboard. Keep the operation
+    // explicit and offer the system Copy/Paste menu on a real text field.
+    function manualClipboard(label, value, insert) {
+      if (dialog || !editable || guarded) return;
+      const panel = plain('div','lon-formula-dialog lon-clipboard');
+      panel.setAttribute('role','dialog');
+      panel.setAttribute('aria-label',label);
+      dialog = panel;
+      const field = plain('textarea');
+      field.setAttribute('aria-label',label);
+      field.spellcheck = false;
+      field.readOnly = !insert;
+      field.value = value;
+      const done = plain('button','',insert ? 'Cancel' : 'Done');
+      done.onclick = ()=>{ closeDialog(); restoreSelection(); };
+      panel.append(plain('strong','',label),done,field);
+      if (insert) {
+        const apply = plain('button','','Insert');
+        apply.disabled = true;
+        field.oninput = ()=>{ apply.disabled = !field.value; };
+        apply.onclick = ()=>{
+          const text = field.value;
+          closeDialog();
+          insert(text).catch(()=>{status.textContent='Could not insert Markdown.';});
+        };
+        panel.append(apply);
+      }
+      editBar.prepend(panel);
+      window.addEventListener('lots-privacy-change',closeDialog,{once:true});
+      placeDialog(panel,'more');
+      field.focus({preventScroll:true});
+      if (!insert) field.select();
+    }
+    async function markdownClipboard(action) {
+      const generation = rev, range = savedRange?.cloneRange();
+      const current = ()=>generation===rev && !guarded && editable && !dialog && range &&
+        visual.contains(range.commonAncestorContainer);
+      if (!current()) return;
+      const clipboard = callbacks.clipboard || navigator.clipboard;
+      if (action === 'copy-markdown') {
+        const source = range.collapsed ? visual : range.cloneContents();
+        const text = window.LotsMarkdown.fromHTML(storedHTML(source));
+        try { await clipboard.writeText(text); }
+        catch { if (current()) manualClipboard('Copy as Markdown',text); }
+        return;
+      }
+      const insert = async text=>{
+        if (!text || !current()) return;
+        const renderer = callbacks.renderMarkdown || window.notesAPI?.renderMarkdown;
+        const html = await renderer(text);
+        if (!current()) return;
+        const lost = new Set();
+        const fragment = cleanTree(inertHTML(html),'view',lost);
+        if (lost.size) {
+          status.textContent='Some Markdown content cannot be inserted. Paste as plain text to preserve the source.';
+          return;
+        }
+        if (!savedRange || savedRange.compareBoundaryPoints(Range.START_TO_START,range)!==0 ||
+            savedRange.compareBoundaryPoints(Range.END_TO_END,range)!==0 ||
+            (document.activeElement===visual && getSelection().rangeCount &&
+              (getSelection().getRangeAt(0).compareBoundaryPoints(Range.START_TO_START,range)!==0 ||
+               getSelection().getRangeAt(0).compareBoundaryPoints(Range.END_TO_END,range)!==0))) {
+          status.textContent='Selection changed. Paste again where you want the text.';
+          return;
+        }
+        savedRange = range;
+        insertFragment(fragment);
+      };
+      let text;
+      try { text = await clipboard.readText(); }
+      catch { if (current()) manualClipboard('Paste Markdown here','',insert); return; }
+      try { await insert(text); }
+      catch { if (current()) status.textContent='Could not insert Markdown.'; }
+    }
+    function activeElementInNote() {
+      const node = getSelection()?.anchorNode;
+      const el = node?.nodeType === Node.TEXT_NODE ? node.parentElement : node;
+      return el && visual.contains(el) && !el.closest('[contenteditable=false]') ? el : null;
+    }
+    function moveLine(direction) {
+      const selection = getSelection();
+      if (!selection?.rangeCount) return;
+      const range = selection.getRangeAt(0);
+      const blocks = 'li,p,div,h1,h2,h3,h4,h5,h6,blockquote,pre,details';
+      const block = node => (node.nodeType===Node.ELEMENT_NODE ? node : node.parentElement)?.closest(blocks);
+      const first = block(range.startContainer), last = block(range.endContainer);
+      if (!first || !last || first===visual || !visual.contains(first) || first.parentNode!==last.parentNode ||
+          first.matches('details > summary + div,[data-lon-writing-tail]') || last.hasAttribute('data-lon-writing-tail')) return;
+      const other = direction < 0 ? first.previousSibling : last.nextSibling;
+      if (!other?.matches?.(blocks+',table') || other.hasAttribute('data-lon-writing-tail')) return;
+      // Move the adjacent block around the selection. The selected DOM nodes
+      // stay connected, preserving backwards selections and embedded controls.
+      const {anchorNode,anchorOffset,focusNode,focusOffset} = selection;
+      if (direction < 0) last.after(other);
+      else first.before(other);
+      selection.setBaseAndExtent(anchorNode,anchorOffset,focusNode,focusOffset);
+      (direction < 0 ? first : last).scrollIntoView({block:'nearest'});
+      remember(); updateBody();
+    }
+    // UpNote applies list tools to the current line, but inserts an empty
+    // quote or code block at the caret when there is no selection.
+    function paragraphAction(action) {
+      const selection = getSelection();
+      if (!selection?.isCollapsed || !selection.rangeCount) return false;
+      const el = activeElementInNote();
+      if (!el || el.closest('summary,pre,blockquote,[contenteditable=false]')) return false;
+      const range = selection.getRangeAt(0);
+      const originalNode = range.startContainer, offset = range.startOffset;
+      const row = el.closest('li');
+      const restore = target=>{
+        if (target.contains(originalNode)) selection.collapse(originalNode,Math.min(offset,originalNode.length??originalNode.childNodes.length));
+        else focusLineStart(target);
+        remember(); updateBody(); reflect();
+      };
+      if (row && action==='checklist') {
+        const existing = checklistBox(row);
+        if (!existing) {
+          const box = newChecklistBox();
+          row.prepend(box); prepareTaskRow(row,box);
+          restore(row);
+          return true;
+        }
+        const list = row.parentElement;
+        const later = list.cloneNode(false);
+        if (later.matches('ol')) later.start = list.start+[...list.children].indexOf(row)+1;
+        while (row.nextSibling) later.append(row.nextSibling);
+        existing.remove();
+        const normal = plain('div');
+        normal.append(...row.childNodes);
+        list.after(normal);
+        if (later.children.length) normal.after(later);
+        row.remove();
+        if (!list.children.length) list.remove();
+        restore(normal);
+        return true;
+      }
+      if (row) return false;
+      const line = el.closest('div,p,h1,h2,h3,h4,h5,h6');
+      if (!line || !visual.contains(line) || line===visual || line.matches('details > summary + div') ||
+          line.querySelector('p,div,li,table,details,pre,blockquote,hr,[contenteditable=false]')) return false;
+      if (action==='checklist') {
+        const list = plain('ul','joplin-checklist'), item = plain('li'), box = newChecklistBox();
+        item.append(box,...line.childNodes);
+        prepareTaskRow(item,box);
+        list.append(item); line.replaceWith(list);
+        restore(item);
+        if (selection.anchorNode===item) normalizeTaskCaret();
+        return true;
+      }
+      if (line.closest('td,th')) return false;
+      const block = plain(action==='quote'?'blockquote':'pre');
+      block.append(plain('br'));
+      const rest=range.cloneRange();
+      rest.setEnd(line,line.childNodes.length);
+      const suffix = rest.extractContents();
+      line.after(block);
+      if (suffix.textContent || suffix.querySelector('img,input')) {
+        const next=plain('div');
+        next.append(suffix);
+        block.after(next);
+      } else if (!block.nextSibling) {
+        const next=plain('p');
+        next.append(plain('br'));
+        block.after(next);
+      }
+      if (!line.textContent && !line.querySelector('img,input')) line.remove();
+      focusLineStart(block); updateBody(); reflect();
+      return true;
+    }
+    function groupLines(action) {
+      const selection=getSelection();
+      if (selection.isCollapsed || !selection.rangeCount) return false;
+      const range=selection.getRangeAt(0);
+      const block=node=>(node.nodeType===3 ? node.parentElement : node)?.closest('p,div,h1,h2,h3,h4,h5,h6');
+      const start=block(range.startContainer), end=block(range.endContainer);
+      if (!start || !end || start===end || start===visual || start.parentNode!==end.parentNode ||
+          start.closest('li,table,summary,pre,[contenteditable=false]') || !visual.contains(start)) return false;
+      const lines=[];
+      for (let line=start;line;line=line.nextSibling) {
+        if (line.nodeType===3 && !line.textContent.trim()) continue;
+        if (!line.matches?.('p,div,h1,h2,h3,h4,h5,h6') ||
+            line.querySelector('table,ul,ol,[contenteditable=false],input,details,pre,hr,img,a,[data-lon-image]')) return false;
+        lines.push(line);
+        if (line===end) break;
+      }
+      if (lines.at(-1)!==end) return false;
+      let target;
+      if (action==='quote') {
+        target=plain('blockquote');
+        start.before(target);
+        target.append(...lines);
+      } else if (action==='code' || action==='inline-code') {
+        // Only flatten an entire multiline selection, never discard the
+        // unselected ends of its first and last paragraph.
+        const before=range.cloneRange(), after=range.cloneRange();
+        before.setStart(start,0); before.setEnd(range.startContainer,range.startOffset);
+        after.setStart(range.endContainer,range.endOffset); after.setEnd(end,end.childNodes.length);
+        if (before.toString() || after.toString()) return false;
+        target=plain(action==='code'?'pre':'code','',lines.map(line=>line.innerText).join('\n'));
+        start.before(target);
+        for (const line of lines) line.remove();
+      } else return false;
+      selection.selectAllChildren(target);
+      remember(); updateBody(); reflect();
+      return true;
+    }
+    function inlineCode() {
+      const el = activeElementInNote();
+      if (!el || el.closest('pre')) return;
+      const selection = getSelection(), range = selection.getRangeAt(0);
+      const current = el.closest('code');
+      if (current && current.contains(selection.focusNode)) {
+        const end = document.createRange();
+        end.setStartAfter(current);
+        current.replaceWith(...current.childNodes);
+        selection.removeAllRanges(); selection.addRange(end);
+      } else {
+        if (range.cloneContents().querySelector('p,div,li,ul,ol,input,table,details,pre,[contenteditable=false]')) return;
+        const code = plain('code');
+        if (!range.collapsed) code.append(range.extractContents());
+        else code.append(plain('br'));
+        range.insertNode(code);
+        selection.collapse(code,code.firstChild?.nodeName === 'BR' ? 0 : code.childNodes.length);
+      }
+      remember(); updateBody(); reflect();
+    }
+    function toggleTask() {
+      const row = activeElementInNote()?.closest('li');
+      if (!row) return;
+      const box = checklistBox(row);
+      if (box && !box.disabled) box.click();
+    }
     function command(action, button) {
       if (!allowed(action)) return;
       if (action === 'undo' || action === 'redo') return step(action);
       if (!editable)
         return;
       markBody();
-      if (['more','paragraph','ink','highlight'].includes(action)) {
+      if (Object.hasOwn(formatGroups,action) || ['more','paragraph','ink','highlight'].includes(action)) {
         showFormatMenu(action);
         return;
       }
@@ -2330,12 +3209,60 @@
         return;
       }
       restoreSelection();
+      const paint = /^paint-(ink|highlight)-(\d+)$/.exec(action);
+      if (paint) {
+        const value = palettes[paint[1]][Number(paint[2])]?.[1];
+        if (!value) return;
+        document.execCommand(paint[1]==='ink'?'foreColor':'hiliteColor',false,value==='inherit'?getComputedStyle(visual).color:value);
+        remember(); updateBody(); reflect(); return;
+      }
+      if (action === 'replace') return replacePanel?.open(true);
+      if (action === 'speak') return startReading();
+      if (action === 'silence') return stopReading();
+      if (action === 'drawing') return drawAttachment();
+      if (action === 'behavior') return behaviorMenu();
+      if (action === 'arrange') return arrangeTools();
+      if (action === 'templates') return templateMenu().catch(()=>{status.textContent='Templates unavailable.';});
+      if (action === 'copy-markdown' || action === 'paste-markdown') return markdownClipboard(action);
+      if (action === 'line-break') {
+        document.execCommand('insertLineBreak');
+        remember(); updateBody(); return;
+      }
+      if (['checklist','quote','code'].includes(action) && paragraphAction(action)) return;
+      if (['inline-code','quote','code'].includes(action) && groupLines(action)) return;
+      if (action === 'inline-code') return inlineCode();
+      if (action === 'move-up' || action === 'move-down') return moveLine(action==='move-up'?-1:1);
+      if (action === 'toggle-task') return toggleTask();
+      if (action === 'unlink-all') {
+        const selection = getSelection();
+        const range = selection.rangeCount && !selection.isCollapsed ? selection.getRangeAt(0) : null;
+        for (const link of visual.querySelectorAll('a[data-lon-href]')) {
+          if ((!range || range.intersectsNode(link)) && !link.closest('[contenteditable=false],[data-lon-attachment-ui]') && !link.querySelector('img,[data-lon-image]') &&
+              !link.dataset.lonHref.startsWith(':/')) link.replaceWith(...link.childNodes);
+        }
+        remember(); updateBody(); reflect(); return;
+      }
+      if (action === 'quote' && currentGroup()?.matches('blockquote')) return removeGroup();
       if (action === 'internal-link') {
         chooseNoteLink().catch(error => {
           if (note)
             status.textContent = error?.message || 'Could not open the note picker.';
         });
         return;
+      }
+      if (action==='copy-block' || action==='cut-block') return copyBlock(action==='cut-block');
+      if (action==='group-color') return showFormatMenu('group-color');
+      if (action==='continue-list' || action==='restart-list') {
+        const list=activeElementInNote()?.closest('li')?.parentElement;
+        if (!list?.matches('ol')) return;
+        const previous=listAbove(list);
+        if (action==='restart-list') list.removeAttribute('start');
+        else if (previous) {
+          const next=previous.start+previous.querySelectorAll(':scope > li').length;
+          if (next>999999) { status.textContent='Number too large.';return; }
+          list.start=next;
+        } else return;
+        remember(); updateBody(); return;
       }
       if (action === 'ungroup') return removeGroup();
       if (action === 'section') {
@@ -2361,9 +3288,11 @@
         if (!block || block===visual || !visual.contains(block)) return;
         if (action==='heading-link') {
           if (!/^H[1-6]$/.test(block.tagName)) { status.textContent='Place the cursor in a heading.'; return; }
-          block.dataset.lonAnchor ||= 'section-'+crypto.randomUUID();
+          block.dataset.lonAnchor ||= 'section-'+(crypto.randomUUID?.() ||
+            Array.from(crypto.getRandomValues(new Uint8Array(16)), byte=>byte.toString(16).padStart(2,'0')).join(''));
           const link=':/'+note.id+'#'+block.dataset.lonAnchor;
           if (callbacks.copyHeading) callbacks.copyHeading(link);
+          else if (!navigator.clipboard?.writeText) status.textContent='Could not copy heading link.';
           else navigator.clipboard.writeText(link).catch(()=>{status.textContent='Could not copy heading link.';});
         } else block.dir=action;
         updateBody(); return;
@@ -2377,9 +3306,8 @@
         insertFragment(f);
         return;
       }
-      if (action === 'datetime') {
-        const date =
-            new Intl.DateTimeFormat(undefined, {dateStyle: 'medium', timeStyle: 'short'}).format(new Date());
+      if (action === 'datetime' || /^date-[0-9]$/.test(action)) {
+        const date = dateChoices()[action==='datetime' ? 2 : Number(action.slice(5))];
         document.execCommand('insertText', false, date);
         remember();
         updateBody();
@@ -2390,27 +3318,29 @@
         window.LotsMedia.record(root,source,()=>note?.id===source && rev===generation && editable && !guarded,insertAttachment,status);
         return;
       }
-      if (action === 'attach') {
-        callbacks.onAttach?.();
+      if (action === 'attach' || action === 'image') {
+        callbacks.onAttach?.(action);
         return;
       }
-      if (action === 'table') {
+      if (action === 'table' || /^table-([2-9]|10)$/.test(action)) {
+        const size = Number(action.split('-')[1]) || 0;
         // A narrow toolbar offers Table inside More. Anchor to the visible
         // launcher when the original button is in overflow.
         const anchor = [button, more].find(b => b && window.LotsPopovers?.visible(b,root));
         if (tableEditor?.showSelectionOptions(anchor)) return;
-        const f = document.createDocumentFragment(), table = plain('table'), tr = table.createTHead().insertRow();
+        const f = document.createDocumentFragment(), table = plain('table');
+        const tr = (size ? table.createTBody() : table.createTHead()).insertRow();
         const token = String(++tableCounter);
         table.dataset.lonNewTable = token;
-        for (let i = 0; i < 2; i++) {
-          const c = plain('th');
+        for (let i = 0; i < (size || 2); i++) {
+          const c = plain(size ? 'td' : 'th');
           c.append(plain('br'));
           tr.append(c);
         }
-        const body = table.createTBody();
-        for (let i = 0; i < 2; i++) {
+        const body = table.tBodies[0] || table.createTBody();
+        for (let i = 0; i < (size ? size-1 : 2); i++) {
           const row = body.insertRow();
-          for (let j = 0; j < 2; j++)
+          for (let j = 0; j < (size || 2); j++)
             row.insertCell().append(plain('br'));
         }
         const after = plain('p');
@@ -2474,12 +3404,15 @@
         italic: ['italic'],
         underline: ['underline'],
         strike: ['strikeThrough'],
+        superscript:['superscript'], subscript:['subscript'], indent:['indent'], outdent:['outdent'],
+        left:['justifyLeft'], right:['justifyRight'], center:['justifyCenter'], justify:['justifyFull'],
+        quote:['formatBlock','blockquote'], body:['formatBlock','p'],
         'clear-format': ['removeFormat'],
         code: ['formatBlock', 'pre'],
         bullets: ['insertUnorderedList'],
         numbers: ['insertOrderedList']
       };
-      const chosen = cmds[action];
+      const chosen = /^h[1-6]$/.test(action) ? ['formatBlock',action] : cmds[action];
       if (!chosen)
         return;
       document.execCommand(chosen[0], false, chosen[1] || null);
@@ -2488,6 +3421,7 @@
       reflect();
     }
     function selectionChanged() {
+      if (dialog?.dataset.kind==='completion' && !dialog.atCaret()) closeDialog();
       if (nextFont && !atFontCaret()) nextFont = null;
       if (!note || !editable || !visual.contains(document.activeElement)) return;
       if (!changingChecklist && !isComposing) normalizeTaskCaret();
@@ -2507,8 +3441,11 @@
       reflectStyle();
       const group = currentGroup();
       ungroup.hidden = !group;
+      positionBlockMenu();
       if (group) {
         const label = {pre:'Remove code block',blockquote:'Remove quote',details:'Ungroup section'}[group.localName];
+        blockMenu.title = {pre:'Code block options',blockquote:'Quote options',details:'Section options'}[group.localName];
+        blockMenu.setAttribute('aria-label',blockMenu.title);
         ungroup.textContent = label;
         ungroup.setAttribute('aria-label',label);
         ungroup.title = label + ' and keep the contents';
@@ -2548,7 +3485,7 @@
         command(b.dataset.writerAction, b);
     });
     root.addEventListener('pointerdown', e => {
-      if (dialog && !dialog.contains(e.target) && !e.target.closest('.lon-tools'))
+      if (dialog && !dialog.contains(e.target) && !e.target.closest('.lon-tools,.lon-block-options'))
         closeDialog();
     });
     title.addEventListener('beforeinput', event => {
@@ -2584,6 +3521,9 @@
       if (action) return step(action, visual);
       // Some iOS keyboard edits aren't cancelable or supply no target range.
       if (isTaskDeletion(event) && deleteChecklistRow(event)) return;
+      // Mobile keyboards can commit the complete shortcut in one input.
+      if (inlineShortcut(event)) return;
+      if (event.inputType === 'insertText' && /[ \u00a0]$/.test(event.data) && lineShortcut(event,true)) return;
       leaveLinkOnSpace(event);
       linkFinishedWord(event);
       updateBody(event);
@@ -2604,7 +3544,16 @@
       if (!editable || !box)
         return;
       box.toggleAttribute('checked', box.checked);
-      box.closest('li')?.classList.toggle('checked', box.checked);
+      const row=box.closest('li');
+      row?.classList.toggle('checked', box.checked);
+      if (row && prefs.sort==='On' && row.parentElement.matches('ol,ul')) {
+        const list=row.parentElement;
+        if (box.checked) list.append(row);
+        else {
+          const firstDone=[...list.children].find(item=>item.matches('li.checked'));
+          if (firstDone) list.insertBefore(row,firstDone);
+        }
+      }
       updateBody();
     });
     function openTarget(target, e) {
@@ -2638,6 +3587,36 @@
       else
         callbacks.onOpenExternal?.(href);
     }
+    visual.addEventListener('contextmenu', e=>{
+      if (compact || !editable || e.defaultPrevented || e.target.closest('table,a,button,[contenteditable=false]')) return;
+      const selection = getSelection();
+      if (!selection?.rangeCount || !visual.contains(selection.getRangeAt(0).commonAncestorContainer)) return;
+      if (selection.isCollapsed && !e.target.closest('ol,details,blockquote,pre,h1,h2,h3,h4,h5,h6')) return;
+      if (selection.isCollapsed && !e.target.contains(selection.anchorNode)) selection.collapse(e.target,0);
+      remember();
+      const actions=contextualActions();
+      if (selection.isCollapsed && !actions.length) return;
+      e.preventDefault(); closeDialog();
+      const panel = plain('div','lon-format-menu');
+      dialog = panel;
+      editBar.prepend(panel);
+      const choices = selection.isCollapsed ? actions : [...actions,['copy','Copy'],['cut','Cut'],...formatGroups.format,['ink','Text color'],['highlight','Highlight'],
+        ['link','Add a link'],['inline-code','Inline code'],['section','Collapsible section'],['clear-format','Remove formatting']];
+      if (!selection.isCollapsed && window.LotsMarkdown) choices.splice(1,0,['copy-markdown','Copy as Markdown']);
+      if (callbacks.renderMarkdown || window.notesAPI?.renderMarkdown) choices.push(['paste-markdown','Paste from Markdown']);
+      if (speech && utterance) choices.push(speaking ? ['silence','Stop speaking'] : ['speak','Start speaking']);
+      for (const [action,label] of choices) {
+        const button=tool(action,label,label);
+        button.onmousedown=event=>event.preventDefault();
+        button.onclick=()=>{
+          closeDialog(); restoreSelection();
+          if (action==='cut' || action==='copy') document.execCommand(action);
+          else command(action);
+        };
+        panel.append(button);
+      }
+      detachDialog=window.LotsPopovers.attach(panel,scroll,{boundary:root,dismiss:closeDialog,point:{x:e.clientX,y:e.clientY}});
+    });
     visual.addEventListener('click', e => {
       if (e.target.closest('[data-lon-attachment-ui]')) return;
       const formula = e.target.closest('[data-lon-formula]');
@@ -2825,32 +3804,40 @@
       // control into a blank paragraph when its label is deleted.
       if (row.querySelector('ul,ol,table,hr,[data-lon-image],[data-lon-formula],[data-lon-resource],[data-lon-attachment-ui]') ||
           row.querySelectorAll('input').length > (marker ? 1 : 0)) return false;
+      // Removing the label leaves an editable empty task. Only a separate
+      // Backspace at the row boundary removes its checklist formatting.
+      if (event.type==='input') {
+        if (marker) return false;
+        // Some iOS deletions include the non-editable checkbox even when
+        // only the label was selected. Restore it before serializing the row.
+        const box = newChecklistBox();
+        box.checked = row.classList.contains('checked');
+        box.toggleAttribute('checked',box.checked);
+        row.prepend(box);
+        prepareTaskRow(row,box);
+        if (emptyChecklistRow(row)) focusTaskEnd(row);
+        else normalizeTaskCaret();
+        remember(); updateBody(event); reflect();
+        return true;
+      }
+      if (!range.collapsed && !emptyChecklistRow(row) && range.toString()===row.textContent &&
+          (event.key==='Delete' || event.key==='Backspace' || /^deleteContent(Backward|Forward)$/.test(event.inputType))) {
+        event.preventDefault();
+        markBody();
+        row.replaceChildren(marker,plain('br'));
+        focusTaskEnd(row);
+        updateBody(); reflect();
+        return true;
+      }
       if (!emptyChecklistRow(row)) {
-        if (event.type === 'input') return false;
-        // WebKit supplies the precise deletion range even for a collapsed
-        // caret. Check both sides so deleting part of a task keeps its box.
-        const target = event.getTargetRanges?.()[0] || range;
-        if (!row.contains(target.startContainer) || !row.contains(target.endContainer)) return false;
-        const left = document.createRange(), right = document.createRange();
-        left.setStart(row, 0);
-        left.setEnd(target.startContainer, target.startOffset);
-        right.setStart(target.endContainer, target.endOffset);
-        right.setEnd(row, row.childNodes.length);
-        const clean = s => s.replace(/[\u200b\ufeff]/g, '');
-        if (target.collapsed) {
-          // Blink can omit target ranges on a backward/forward delete. Once its
-          // input event has fired it is too late to join the native undo step.
-          // Infer a single character only when the caret touches that character.
-          const back = event.inputType === 'deleteContentBackward' || event.key === 'Backspace';
-          const forward = event.inputType === 'deleteContentForward' || event.key === 'Delete';
-          if ((!back && !forward) || row.querySelector('br:not(:last-child)')) return false;
-          const near = clean((back ? left : right).toString());
-          if (!near || clean((back ? right : left).toString())) return false;
-          const single = typeof Intl.Segmenter === 'function'
-            ? [...new Intl.Segmenter(undefined,{granularity:'grapheme'}).segment(near)].length === 1
-            : Array.from(near).length === 1;
-          if (!single) return false;
-        } else if (clean(left.toString() + right.toString()).trim()) return false;
+        if (!range.collapsed ||
+            !(event.inputType==='deleteContentBackward' || event.key==='Backspace')) return false;
+        const prefix=range.cloneRange();
+        prefix.setStart(row,0);
+        if (prefix.toString() || prefix.cloneContents().querySelector('br')) return false;
+        event.preventDefault();
+        remember(); markBody();
+        return paragraphAction('checklist');
       }
       if (event.type !== 'input') event.preventDefault();
       changingChecklist = true;
@@ -2890,6 +3877,63 @@
       const group = el?.closest('pre,blockquote,details');
       return group && visual.contains(group) && !group.closest('[data-lon-attachment-ui]') ? group : null;
     }
+    function listAbove(list) {
+      for (let item=list?.previousElementSibling;item;item=item.previousElementSibling)
+        if (item.matches('ol')) return item;
+      return null;
+    }
+    function contextualActions() {
+      const node=savedRange?.startContainer;
+      const el=node?.nodeType===3 ? node.parentElement : node;
+      if (!el || !visual.contains(el)) return [];
+      const result=[];
+      if (el.closest('h1,h2,h3,h4,h5,h6')) result.push(['heading-link','Copy heading link']);
+      const list=el.closest('li')?.parentElement;
+      if (list?.matches('ol')) {
+        if (listAbove(list)) result.push(['continue-list','Continue from the list above']);
+        if (list.start!==1) result.push(['restart-list','Restart at 1']);
+      }
+      const group=currentGroup();
+      if (group) {
+        const name={blockquote:'quote',pre:'code block',details:'section'}[group.localName];
+        if (name!=='code block') result.push(['group-color','Background color']);
+        result.push(['copy-block','Copy '+name],['cut-block','Cut '+name],['ungroup',ungroup.textContent]);
+      }
+      return result;
+    }
+    async function copyBlock(cut) {
+      const group=currentGroup(), version=rev;
+      if (!group) return;
+      const source=plain('div');
+      source.append(group.cloneNode(true));
+      const html=storedHTML(source), text=group.textContent;
+      const clipboard=callbacks.clipboard || navigator.clipboard;
+      try {
+        await clipboard.write([new ClipboardItem({
+          'text/html':new Blob([html],{type:'text/html'}),
+          'text/plain':new Blob([window.LotsInspector?.paragraphsOf(inertHTML(html)).join('\n') || text],{type:'text/plain'})
+        })]);
+      } catch {
+        if (version===rev && visual.contains(group)) {
+          // Keep the original intact if the host requires a native clipboard gesture.
+          visual.focus();
+          const range=document.createRange();
+          range.selectNode(group);
+          getSelection().removeAllRanges(); getSelection().addRange(range);
+          status.textContent='Use the system '+(cut?'Cut':'Copy')+' command on the selected block.';
+        }
+        return;
+      }
+      if (!cut || version!==rev || !editable || guarded || !visual.contains(group)) return;
+      source.replaceChildren(group.cloneNode(true));
+      if (storedHTML(source)!==html) { status.textContent='Block changed while copying. Original kept.'; return; }
+      markBody();
+      const after=plain('p');
+      after.append(plain('br'));
+      group.replaceWith(after);
+      focusLineStart(after);
+      updateBody(); reflect();
+    }
     function removeGroup() {
       const group = currentGroup();
       if (!group || !editable || guarded || isComposing) return;
@@ -2926,22 +3970,6 @@
       return pre && visual.contains(pre) ? pre : null;
     }
     let changingCode = false;
-    function lastCodeLineIsBlank(pre, caret) {
-      if (!caret.collapsed) return false;
-      const before = document.createRange(), after = document.createRange();
-      before.selectNodeContents(pre);
-      before.setEnd(caret.startContainer, caret.startOffset);
-      after.selectNodeContents(pre);
-      after.setStart(caret.endContainer, caret.endOffset);
-      const tail = after.cloneContents();
-      // Chromium can leave a final BR as a caret placeholder after a native line break.
-      const nativeNewline = tail.textContent === '\n' && caret.startContainer.nodeValue === '\n' &&
-          caret.startOffset === 0;
-      if ((tail.textContent && !nativeNewline) || tail.querySelectorAll('br').length > 1) return false;
-      const head = before.cloneContents();
-      for (const br of head.querySelectorAll('br')) br.replaceWith('\n');
-      return /(?:^|\n)[ \t\u00a0]*$/.test(head.textContent);
-    }
     function insertCodeBreak(pre, exit) {
       const selection = window.getSelection();
       if (exit) {
@@ -2984,17 +4012,99 @@
       if (!selection.rangeCount) return false;
       const caret = selection.getRangeAt(0), pre = codeBlockAt(caret.startContainer);
       if (!pre || codeBlockAt(caret.endContainer) !== pre) return false;
-      const exit = !event.shiftKey && (event.metaKey || event.ctrlKey || lastCodeLineIsBlank(pre, caret));
+      const exit = !event.shiftKey && (event.metaKey || event.ctrlKey);
       event.preventDefault();
       event.stopPropagation();
       insertCodeBreak(pre, exit);
+      return true;
+    }
+    function formatKey(e) {
+      if (!editable || e.defaultPrevented || e.isComposing || isComposing || e.target !== visual ||
+          e.keyCode === 229 || !activeElementInNote()) return false;
+      const el = activeElementInNote();
+      let action;
+      if (e.key === 'Tab' && !e.metaKey && !e.ctrlKey && !e.altKey && !el.closest('table')) {
+        if (el.closest('li')) action = e.shiftKey ? 'outdent' : 'indent';
+        else if (el.closest('pre') && !e.shiftKey) {
+          e.preventDefault(); markBody();
+          const range = getSelection().getRangeAt(0).cloneRange();
+          range.collapse(true);
+          range.setStart(el.closest('pre'),0);
+          const column = range.toString().split('\n').at(-1).length;
+          document.execCommand('insertText',false,' '.repeat(4-column%4));
+          remember(); updateBody(); return true;
+        }
+      } else if (e.metaKey || e.ctrlKey || (compact && /Android/i.test(navigator.userAgent) && e.altKey && !e.metaKey && !e.ctrlKey &&
+          (/^Digit[0-8]$/.test(e.code) || ['KeyX','KeyC','KeyV','KeyD'].includes(e.code)))) {
+        const key = e.key.toLowerCase();
+        const digit = /^Digit[0-9]$/.test(e.code) ? Number(e.code.slice(-1)) : -1;
+        if (e.altKey && ((digit >= 0 && digit <= 8) || e.code==='KeyX')) {
+          const index = digit<0 ? 0 : digit;
+          const labels = ['Default','Red','Orange','Yellow','Green','Blue','Pink','Violet','Slate'];
+          const kind = e.shiftKey ? 'highlight' : 'ink';
+          const label = e.shiftKey && index === 0 ? 'Clear' : e.shiftKey && index === 8 ? 'Gray' : labels[index];
+          const color = palettes[kind].find(([name])=>name===label)?.[1];
+          if (!color) return false;
+          e.preventDefault(); e.stopPropagation();
+          markBody();
+          document.execCommand(e.shiftKey ? 'hiliteColor' : 'foreColor',false,color==='inherit' ? getComputedStyle(visual).color : color);
+          remember(); updateBody(); reflect(); return true;
+        }
+        if (e.altKey) action = e.shiftKey ? {KeyC:'code',KeyD:'date-4'}[e.code] :
+          {ArrowUp:'move-up',ArrowDown:'move-down',KeyP:'page-break',KeyC:'copy-markdown',KeyV:'paste-markdown'}[e.code];
+        else if (e.shiftKey) action = {x:'strike',l:'left',e:'center',r:'right',j:'justify',u:'quote',
+          c:'inline-code',h:'divider',y:'video',d:'date-3',o:'image'}[key] ||
+          {Digit9:'toggle-task',Semicolon:'subscript',Quote:'superscript'}[e.code];
+        else if (key==='r' && replacePanel) action='replace';
+        else if (digit > 0) action = ['body','h1','h2','h3','h4','h5','h6','bullets','numbers','checklist'][digit];
+        else action = {t:'table',d:'datetime',o:'attach',']':'indent','[':'outdent','\\':'clear-format'}[key];
+      }
+      if (!action || !allowed(action) || (action==='image' && !allowed('attach'))) return false;
+      e.preventDefault(); e.stopPropagation();
+      remember(); command(action); return true;
+    }
+    function blockBoundary(event) {
+      if (!editable || isComposing || event.isComposing || !event.cancelable || event.defaultPrevented ||
+          event.target !== visual || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return false;
+      const selection = getSelection(), el = activeElementInNote();
+      if (!selection?.isCollapsed || !el) return false;
+      const block = el.closest('summary,blockquote,pre,td,th,li');
+      if (!block) return false;
+      const back = event.key === 'Backspace' || event.inputType === 'deleteContentBackward';
+      const prefix = selection.getRangeAt(0).cloneRange();
+      prefix.setStart(block,0);
+      const first = !prefix.toString() && !prefix.cloneContents().querySelector('br,img,input,hr,table,[contenteditable=false]');
+      if (back) {
+        if (!first || block.matches('td,th')) return false;
+        event.preventDefault();
+        if (block.matches('summary')) return true;
+        remember();
+        if (block.matches('li')) command('outdent');
+        else removeGroup();
+        return true;
+      }
+      if (block.matches('summary,li')) return false;
+      if (first && block.matches('pre,blockquote')) {
+        event.preventDefault();
+        markBody();
+        const line = plain('p');
+        line.append(plain('br'));
+        block.before(line);
+        remember(); block.scrollIntoView({block:'nearest'}); updateBody();
+        return true;
+      }
+      if (block.matches('pre')) return false;
+      event.preventDefault();
+      markBody();
+      document.execCommand('insertLineBreak');
+      remember(); updateBody();
       return true;
     }
     function desktopTypingKey(event) {
       if (compact || !editable || guarded || event.defaultPrevented || event.target !== visual ||
           isComposing || event.isComposing || event.keyCode === 229 || event.metaKey ||
           event.ctrlKey || event.altKey || event.shiftKey ||
-          (event.key !== 'Tab' && event.key !== 'Enter')) return false;
+          event.key !== 'Tab') return false;
       const selection = getSelection();
       if (!selection?.rangeCount) return false;
       const range = selection.getRangeAt(0);
@@ -3011,8 +4121,65 @@
         updateBody();
         return true;
       }
-      if (!range.collapsed || node.nodeType !== Node.TEXT_NODE || range.startOffset !== node.length ||
-          !/^-[ \u00a0]*$/.test(node.data) || el.closest('li,pre,code,summary,a,h1,h2,h3,h4,h5,h6')) return false;
+      return false;
+    }
+    function inlineShortcut(event) {
+      if (prefs.markdown==='Off') return false;
+      if (event.inputType !== 'insertText' || !editable || guarded || event.target !== visual ||
+          event.isComposing || isComposing || !/[*_`~=$. \u00a0]$/.test(event.data)) return false;
+      const selection = getSelection(), node = selection?.anchorNode;
+      if (!selection?.isCollapsed || node?.nodeType !== 3 || !visual.contains(node) ||
+          node.parentElement.closest('pre,code,a,[contenteditable=false]')) return false;
+      const end = selection.anchorOffset;
+      const text = node.data.slice(Math.max(0,end-2048),end);
+      const symbol = /(\.\.\.|(?:<->|->|<-|--|\|[\^v])[ \u00a0])$/.exec(text);
+      if (symbol) {
+        const source = symbol[1].trimEnd();
+        const value = {'...':'…','<->':'↔','->':'→','<-':'←','--':'—','|^':'↑','|v':'↓'}[source];
+        node.replaceData(end-symbol[1].length,source.length,value);
+        selection.collapse(node,end-source.length+1);
+        updateBody(event); remember(); return true;
+      }
+      const match = /(?:^|[\s(])(\*\*\*|___|\*\*|__|~~|==|\$\$|`|\*|_|~)([^\s\n](?:[^\n]*?[^\s\n])?)\1$/.exec(text);
+      if (!match) return false;
+      const [,token,value] = match;
+      if (value.startsWith(token[0]) || value.endsWith(token[0]) || value.includes(token)) return false;
+      const tag = {'**':'strong',__:'strong','*':'em',_:'em','~~':'s','~':'s','==':'mark','`':'code'}[token];
+      let el;
+      if (token.length===3) {
+        el = plain('em');
+        el.append(plain('strong','',value));
+      } else if (token === '$$') {
+        if (!allowed('formula') || !window.LotsFormula || value.length > window.LotsFormula.limit) return false;
+        try { el = window.LotsFormula.node(document,{tex:value,block:false},'view'); } catch { return false; }
+      } else el = plain(tag,'',value);
+      const right = node.splitText(end);
+      node.deleteData(end-value.length-2*token.length,value.length+2*token.length);
+      const gap = document.createTextNode('\u00a0');
+      right.before(el,gap);
+      selection.collapse(gap,1);
+      closeDialog();
+      updateBody(event);
+      remember(); reflect();
+      return true;
+    }
+    function lineShortcut(event, committed = false) {
+      if (prefs.markdown==='Off') return false;
+      if (!editable || guarded || event.defaultPrevented || event.target !== visual ||
+          isComposing || event.isComposing || changingChecklist || changingCode ||
+          event.shiftKey || event.ctrlKey || event.metaKey || event.altKey) return false;
+      const selection = getSelection();
+      if (!selection?.isCollapsed || !selection.rangeCount) return false;
+      const node = selection.anchorNode;
+      if (node.nodeType !== Node.TEXT_NODE || selection.anchorOffset !== node.length || node.length > 42 ||
+          !visual.contains(node) || node.parentElement.closest('table,[contenteditable=false],li,pre,code,summary,a,h1,h2,h3,h4,h5,h6')) return false;
+      const enter = event.key === 'Enter' || event.inputType === 'insertParagraph';
+      const text = node.data.replace(/\u00a0/g,' ');
+      if (committed && !text.endsWith(' ')) return false;
+      const token = committed ? text.slice(0,-1) : text;
+      const fence = /^```([\w+-]{0,32})$/.exec(token);
+      if (enter ? !(fence || /^(---|\*\*\*|___)$/.test(token)) :
+          !/^(-|#{1,6}|>|\*|\+|\d{1,6}\.|\[[xX]?\])$/.test(token)) return false;
       // Only replace a standalone marker. Never remove neighboring content.
       let marker = node;
       while (marker.parentElement !== visual && marker.parentElement.matches('span,b,i,strong,em,u,s,font')) {
@@ -3023,30 +4190,59 @@
       if (block !== visual && !block.matches('p,div,blockquote,details')) return false;
       const boundary = n => !n || n.matches?.('br,p,div,ul,ol,blockquote,pre,details,table,h1,h2,h3,h4,h5,h6');
       if (!boundary(marker.previousSibling) || !boundary(marker.nextSibling)) return false;
-      if (block !== visual && block.matches('p,div')) {
+      if (block !== visual && block.matches('p,div') && !block.matches('details > summary + div')) {
         if (marker.previousSibling || (marker.nextSibling &&
             (!marker.nextSibling.matches?.('br') || marker.nextSibling.nextSibling))) return false;
         marker = block;
       }
-      event.preventDefault();
+      if (!committed) event.preventDefault();
       markBody();
-      const list = plain('ul'), item = plain('li');
-      list.style.listStyleType = '"- "';
-      item.append(plain('br'));
-      list.append(item);
-      marker.replaceWith(list);
-      focusLineStart(item);
+      closeDialog();
+      let target;
+      if (enter) {
+        if (fence) {
+          target = plain('pre');
+          if (fence[1]) target.className = 'language-'+fence[1].toLowerCase();
+          marker.replaceWith(target);
+        } else {
+          target = plain('p');
+          marker.replaceWith(plain('hr'),target);
+        }
+      } else if (token.startsWith('#') || token === '>') {
+        target = plain(token === '>' ? 'blockquote' : 'h'+token.length);
+        marker.replaceWith(target);
+      } else {
+        const ordered = token.endsWith('.');
+        const list = plain(ordered ? 'ol' : 'ul');
+        target = plain('li');
+        if (ordered) list.start = Number(token.slice(0,-1));
+        if (token.startsWith('[')) {
+          const box = newChecklistBox();
+          box.checked = token.length === 3;
+          box.toggleAttribute('checked',box.checked);
+          target.append(box);
+          prepareTaskRow(target,box);
+        }
+        list.append(target);
+        marker.replaceWith(list);
+      }
+      if (!target.hasChildNodes()) target.append(plain('br'));
+      if (target.querySelector('input')) focusTaskEnd(target);
+      else focusLineStart(target);
       updateBody();
       reflect();
       return true;
     }
     visual.addEventListener('keydown', e => {
       if (e.target.closest('[data-lon-attachment-ui]')) return;
+      if (formatKey(e)) return;
+      if ((e.key === 'Backspace' || e.key === 'Enter') && blockBoundary(e)) return;
       if (e.key === 'Backspace' && sectionBackspace(e)) return;
+      if (e.key === 'Delete' && sectionForwardDelete(e)) return;
       if (desktopTypingKey(e)) return;
       if (editable && !isComposing && !e.isComposing && !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey &&
           (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) normalizeTaskCaret(e.key);
-      if (e.key === 'Enter' && sectionReturn(e)) return;
+      if (e.key === 'Enter' && (sectionReturn(e) || lineShortcut(e))) return;
       if ((e.key === 'ArrowDown' || e.key === 'Enter') && e.target === visual && continueBelowFile(e)) return;
       if (codeReturn(e)) return;
       if ((e.key === 'Backspace' || e.key === 'Delete') && !e.altKey && !e.ctrlKey && !e.metaKey &&
@@ -3230,6 +4426,25 @@
       open,
       clear,
       snapshot,
+      menuFormat(action) {
+        if (!editable || guarded || isComposing || dialog || !allowed(action) ||
+            !visual.contains(document.activeElement) || !visual.contains(getSelection()?.anchorNode)) return;
+        remember();
+        if (['row-above','row-below','column-left','column-right','delete-column','delete-row','delete-table'].includes(action))
+          return tableEditor?.editSelection(action);
+        if (action==='expand-all' || action==='collapse-all') {
+          markBody();
+          for (const section of visual.querySelectorAll('details')) section.open=action==='expand-all';
+          updateBody(); return;
+        }
+        if (action==='ungroup-section') return currentGroup()?.matches('details') && removeGroup();
+        if (action==='toggle-section') {
+          const section=currentSection();
+          if (!section) return command('section');
+          markBody(); section.open=!section.open; updateBody(); return;
+        }
+        command(action);
+      },
       undo: () => step('undo'),
       redo: () => step('redo'),
       insertAttachment,
@@ -3258,7 +4473,7 @@
     };
   }
   window.LotsEditor = Object.freeze({
-    mount,
+    mount, templateExpander,
     menuHistory(action) {
       if (action !== 'undo' && action !== 'redo') return;
       const active = document.activeElement;
@@ -3269,6 +4484,8 @@
       if (active?.matches('input,textarea') || active?.isContentEditable) document.execCommand(action);
     },
     revealHeading,
+    revealForFind(section) { revealed.add(section); section.open=true; },
+    foldAfterFind(section) { if (revealed.delete(section)) section.open=false; },
     previewFragment(html) {
       return cleanTree(inertHTML(html), 'view');
     }

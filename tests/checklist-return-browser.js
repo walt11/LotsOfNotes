@@ -311,15 +311,20 @@ async function runChecklistReturnBrowserRegression(useDatabase = true) {
     await new Promise(done=>setTimeout(done,20));
     place(body.querySelector('strong,b').firstChild,1);
     softDelete();
-    assert(!body.querySelector('input,li,ul') && !body.textContent.trim(), 'Backspacing the last letter left a ghost task');
+    verifyRows([['',true]], 'The final letter must leave the checked item in place');
     assert(document.execCommand('undo'), 'Unable to undo the final deletion');
     verifyRows([['X',true]], 'Undo restored the wrong content '+body.innerHTML);
-    assert(document.execCommand('redo') && !body.querySelector('input,li,ul'), 'Redo failed to remove the task '+body.innerHTML);
+    assert(document.execCommand('redo'), 'Redo failed to clear the label');
+    verifyRows([['',true]], 'Redo dropped the empty checkbox');
+    place(rows()[0],1);
+    softDelete();
+    assert(!body.querySelector('li,input'), 'Backspace on the empty row did not exit');
 
     open(list('<li>🌸</li>'));
     place(rows()[0].lastChild,0);
-    body.dispatchEvent(new KeyboardEvent('keydown',{key:'Delete',bubbles:true,cancelable:true}));
-    assert(!body.querySelector('li,input'), 'Forward deletion left a marker');
+    if (body.dispatchEvent(new KeyboardEvent('keydown',{key:'Delete',bubbles:true,cancelable:true})))
+      document.execCommand('forwardDelete');
+    verifyRows([['',false]], 'Forward deletion dropped the marker');
     assert(document.execCommand('undo'), 'Unable to undo a forward delete');
     verifyRows([['🌸',false]], 'Undo of single-grapheme forward deletion');
     open('<p><input type="checkbox">\u200b<br></p>');
@@ -330,14 +335,34 @@ async function runChecklistReturnBrowserRegression(useDatabase = true) {
     place(rows()[0].lastChild,0);
     getSelection().extend(rows()[0].lastChild,8);
     softDelete();
-    assert(!body.querySelector('li,input'), 'Removing a selected label left the task behind');
+    verifyRows([['',false]], 'Removing the label lost the checkbox');
+    assert(editor.undo(), 'Unable to undo deletion of a selected label');
+    verifyRows([['Selected',false]], 'Undo lost the selected label');
+    assert(editor.redo(), 'Unable to redo deletion of a selected label');
+    verifyRows([['',false]], 'Redo lost the checkbox');
+
+    open(list('<li class="checked">Done</li>'));
+    place(rows()[0].lastChild,4);
+    getSelection().extend(rows()[0].lastChild,0);
+    softDelete();
+    verifyRows([['',true]], 'Backwards selection dropped checked state');
+    rows()[0].replaceChildren(document.createElement('br'));
+    place(rows()[0],0);
+    body.dispatchEvent(new InputEvent('input',{inputType:'deleteContentBackward',bubbles:true}));
+    verifyRows([['',true]], 'Input-only deletion lost checked marker');
 
     open(list('<li>Text</li>'));
     place(rows()[0].lastChild,4);
     rows()[0].lastChild.replaceWith(document.createElement('br'));
     place(rows()[0],1);
     body.dispatchEvent(new InputEvent('input',{inputType:'deleteContentBackward',bubbles:true}));
-    assert(!body.querySelector('li,input'), 'Input-only delete left an empty task');
+    verifyRows([['',false]], 'Input-only deletion dropped a checkbox');
+
+    open(list('<li>First</li><li>Middle</li><li>Last</li>'));
+    place(rows()[1].lastChild,0);
+    softDelete();
+    verifyRows([['First',false],['Last',false]], 'Outdent a nonempty task');
+    assert(body.querySelector('div,p')?.textContent==='Middle','Task label lost while outdenting');
 
     open(list('<li>Parent<ul><li>Child</li></ul></li>'));
     const first = rows()[0].childNodes[1];

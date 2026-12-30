@@ -35,7 +35,7 @@ def build(destination):
     wrapper = Path(__file__).resolve().parent / "runtime/xps-preview.c"
     subprocess.run(["/usr/bin/xcrun", "clang", "-arch", "arm64", "-O2", *FLAGS.split(),
                     "-Iinclude", wrapper, "-Lbuild/release", "-lmupdf", "-lmupdf-third", "-lc++",
-                    "-Wl,-dead_strip", "-o", destination.resolve()], cwd=source, check=True)
+                    "-Wl,-dead_strip", "-Wl,-x", "-o", destination.resolve()], cwd=source, check=True)
     notices = destination.parent.parent / "Resources/XPS"
     notices.mkdir(parents=True, exist_ok=True)
     for path in [source / "COPYING", source / "README", wrapper, Path(__file__).resolve()]:

@@ -33,3 +33,11 @@ The bundled decoder is static JavaScript to work with the editor’s existing co
 ## Mac update framework
 
 The Mac build uses the [Sparkle 2.11.1 binary release](https://github.com/sparkle-project/Sparkle/releases/tag/2.11.1). `scripts/build_sparkle.py` checks the pinned SHA-256 before extraction, includes the upstream license in Resources and signs the nested executables and framework. The Node-API adapter uses the headers from the local Node installation. Set `NODE_INCLUDE_DIR` if those headers are elsewhere. When upgrading Sparkle, verify the digest and framework layout, rerun both updater smoke tests, and verify both the signed appcast and the compatibility marker before publication.
+
+## Local size and integrity checks
+
+The Mac builder repacks reachable ASAR entries. Equal SHA-256 digests and lengths can share an immutable byte range while retaining their original paths. Source maps are stored privately in `.build/mac-symbols` under the pinned Joplin version and header digest. Keep these with matching build diagnostics. The verifier reads the packed ranges, checks file hashes, and rejects gaps and trailing bytes. The worker digest and exact WebAssembly payloads gate removal of raw duplicate OCR assets. Run `node tests/mac_ocr.js` after building to initialize every bundled engine offline.
+
+iOS Release builds optimize for size and strip local symbols. Preserve the matching app and extension dSYMs for symbolication. The editor and notebook cover identifiers remain stable across platforms. Use lossless WebP for built-in artwork and check decoded RGBA before changing designs.
+
+Run `python3 scripts/check_sizes.py --mac dist/LotsOfNotes.app --ios PATH_TO_DEVICE_APP --android .build/android/LotsOfNotes.apk` after signature and resource verification. Omit platforms you did not build. The limits are local regression alerts. Review any increase against the same distribution stage before adjusting them.

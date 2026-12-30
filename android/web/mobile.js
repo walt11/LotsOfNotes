@@ -990,64 +990,16 @@ function findInNote() {
     const input = field('Find in note', '', 'search'),
         status = el('span', '');
     status.setAttribute('aria-live', 'polite');
-    let hits = [],
-        at = 0;
-    function show(direction) {
-        if (!hits.length) {
-            status.textContent = input.value ? 'No match' : '';
-            CSS.highlights.delete('note-hit');
-            return;
-        }
-        at = (at + direction + hits.length) % hits.length;
-        status.textContent = at + 1 + ' / ' + hits.length;
-        const range = hits[at];
-        CSS.highlights.set('note-hit', new Highlight(range));
-        const element = range.startContainer.parentElement;
-        let parent = element;
-        while (parent && parent !== writer) {
-            if (
-                parent.scrollHeight > parent.clientHeight &&
-                /scroll|auto/.test(getComputedStyle(parent).overflowY)
-            ) {
-                const bounds = parent.getBoundingClientRect();
-                parent.scrollTop += range.getBoundingClientRect().top - bounds.top - bounds.height * 0.4;
-                break;
-            }
-            parent = parent.parentElement;
-        }
-    }
-    function find() {
-        hits = [];
-        at = 0;
-        if (input.value) {
-            const pattern = new RegExp(input.value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'giu');
-            for (const root of writer.querySelectorAll('.lon-rich,.lon-title')) {
-                const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-                while (walker.nextNode()) {
-                    const node = walker.currentNode;
-                    if (
-                        !node.parentElement.getClientRects().length ||
-                        node.parentElement.closest('button,[hidden],script,style')
-                    )
-                        continue;
-                    for (const m of node.data.matchAll(pattern)) {
-                        const range = new Range();
-                        range.setStart(node, m.index);
-                        range.setEnd(node, m.index + m[0].length);
-                        hits.push(range);
-                    }
-                }
-            }
-        }
-        show(0);
-    }
+    const search = window.LotsFindReplace.navigatorFor(writer.querySelector('.lon-rich'));
+    const show = direction => { status.textContent = search.find(input.value,direction); };
+    const find = () => show(0);
     const observer = new MutationObserver(() => {
         if (input.value) find();
     });
     observer.observe(writer, { childList: true, characterData: true, subtree: true });
     endFind = () => {
         observer.disconnect();
-        CSS.highlights.delete('note-hit');
+        search.clear();
         nav.replaceChildren(...original);
         nav.hidden = hidden;
         endFind = null;
@@ -1106,6 +1058,8 @@ function renderNote() {
         notebookId: r.f.parent_id,
         generation,
         anchor: current.anchor || '',
+        shareId: shared(r) ? 'shared' : '',
+        linkDestination: nameOf(lib.get(r.f.parent_id)),
         readOnly: !lib.writable(r),
         readOnlyLabel: 'Read only',
         typewriter: prefs.typewriter,
@@ -1131,13 +1085,18 @@ function capture() {
     ]);
 }
 function chooseTemplate() {
-    const list = lib
-        .all(1)
-        .filter((r) => templates(lib.get(r.f.parent_id)) && lib.visible(r) && !lib.trash(r));
+    const usable = r => r && templates(lib.get(r.f.parent_id)) && lib.visible(r) &&
+        !lib.trash(r) && !lib.protected(r) && !Number(r.f.is_conflict);
+    const list = lib.all(1).filter(usable);
     if (!list.length) return problem('Save a note as a template from Note actions first.');
     menu(
         'Templates',
-        list.map((r) => [nameOf(r), () => create('', r.title, r.body, +r.f.markup_language || 1)]),
+        list.map((r) => [nameOf(r), () => {
+            const source = lib.get(r.id);
+            if (!usable(source)) return problem('Template unavailable.');
+            const expand = window.LotsEditor.templateExpander();
+            return create('', expand(source.title), expand(source.body), +source.f.markup_language || 1);
+        }]),
     );
 }
 async function importMarkdown() {
@@ -1291,14 +1250,24 @@ async function message({ name, noteID, generation: session, payload: p }) {
         case 'preference':
             if (['typewriter', 'readFirst'].includes(p.key)) await lib.configure({ [p.key]: !!p.value });
             return;
-        case 'suggest':
+        case 'templates':
+            return lib.all(1).filter(n => n.id !== r.id && templates(lib.get(n.f.parent_id)) &&
+                lib.visible(n) && !lib.trash(n) && !lib.protected(n) && !Number(n.f.is_conflict))
+                .map(n => ({id:n.id,title:n.title,body:n.body,markupLanguage:+n.f.markup_language || 1}));
+        case 'suggest': {
+            const term = (p.term || '').trim().toLocaleLowerCase();
+            const exact = n => n.title.trim().toLocaleLowerCase() === term;
             return (p.prefix === '#' ? lib.all(5) : notes())
-                .filter((n) => n.id !== r.id)
+                .filter(n => n.id !== r.id && n.title.toLocaleLowerCase().includes(term))
+                .sort((a,b) => Number(exact(b)) - Number(exact(a)))
+                .slice(0,8)
                 .map((n) => ({ id: n.id, title: n.title, notebook: lib.get(n.f.parent_id)?.title || '' }));
+        }
         case 'addTag':
             if (shared(r)) throw Error('Tags are private.');
             return lib.tag(noteID, p.title);
         case 'newLinkedNote':
+            if (shared(r) || !lib.writable(r)) throw Error('Choose a private writable note.');
             return (await lib.note(r.f.parent_id, p.title)).id;
         case 'copyHeading':
             return native('copy', { text: p.link });
@@ -1306,19 +1275,35 @@ async function message({ name, noteID, generation: session, payload: p }) {
             return new Promise((resolve) => {
                 const cancel = () => resolve(null);
                 sheet.addEventListener('close', cancel, { once: true });
-                modal(
-                    'Link to a note',
-                    card(
-                        ...notes()
-                            .filter((n) => n.id !== noteID)
-                            .map((n) =>
-                                button(nameOf(n), () => {
-                                    resolve({ id: n.id, title: n.title });
-                                    close();
-                                }),
-                            ),
-                    ),
-                );
+                const search = field('Find a note or notebook', '', 'search');
+                const results = card();
+                const render = () => {
+                    const term = search.value.trim().toLocaleLowerCase();
+                    const matches = notes().filter(n => n.id !== noteID &&
+                        (nameOf(n) + ' ' + nameOf(lib.get(n.f.parent_id))).toLocaleLowerCase().includes(term));
+                    results.replaceChildren();
+                    let offset = 0;
+                    const page = () => {
+                        const items = matches.slice(offset,offset+40);
+                        offset += items.length;
+                        for (const n of items) {
+                            results.append(button(nameOf(n)+' · '+nameOf(lib.get(n.f.parent_id)), () => {
+                                if (!notes().some(item => item.id === n.id)) return render();
+                                resolve({ id: n.id, title: n.title });
+                                close();
+                            }));
+                        }
+                        if (offset < matches.length) {
+                            const next = button('Show more', () => { next.remove(); page(); });
+                            results.append(next);
+                        }
+                    };
+                    if (!matches.length) results.textContent = 'No matching notes';
+                    else page();
+                };
+                search.oninput = render;
+                render();
+                modal('Link to a note', search, results);
             });
         case 'protectSource':
             await lib.save({
@@ -1330,6 +1315,7 @@ async function message({ name, noteID, generation: session, payload: p }) {
             });
             return true;
         case 'attach':
+            if (p.imagesOnly) return pick('photo');
             return menu('Insert', [
                 ['Choose file', () => pick('file')],
                 ['Photo library', () => pick('photo')],
@@ -1694,7 +1680,7 @@ function coversMenu(r) {
             'grid',
             ...covers.map((key) => {
                 const img = el('img');
-                img.src = 'covers/' + key + '.png';
+                img.src = 'covers/' + key + '.webp';
                 img.alt = key;
                 return button(
                     key,
@@ -1948,8 +1934,8 @@ async function renderedNoteHTML(note) {
     const content = doc.createElement('div');
     content.innerHTML = phoneWriter.exportHTML();
     const session = generation;
-    for (const img of content.querySelectorAll('img[data-lon-framing]')) {
-        const box = LotsAttachments.framing(img.dataset.lonFraming);
+    for (const img of content.querySelectorAll('img[data-lon-framing],img[data-lon-ink]')) {
+        const box = LotsAttachments.framing(img.dataset.lonFraming) || (LotsAttachments.strokes(img.dataset.lonInk) && {turns:0});
         const id = img.getAttribute('src').slice(2);
         if (!box || !/^[a-f0-9]{32}$/i.test(id)) throw Error('Invalid photo.');
         const data = await attachment('preview', { id, page: 1, side: 1600 }, note, session);
@@ -1957,7 +1943,8 @@ async function renderedNoteHTML(note) {
         const source = new Image();
         source.src = data.dataUrl;
         await source.decode();
-        img.src = LotsAttachments.framedCanvas(source, box).toDataURL();
+        img.src = LotsAttachments.framedCanvas(source, box, img.dataset.lonInk).toDataURL();
+        delete img.dataset.lonInk;
         delete img.dataset.lonFraming;
     }
     if (session !== generation || locked || current.note !== note.id) throw Error('The note changed.');

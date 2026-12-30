@@ -58,7 +58,7 @@ enum NoteFileExporter {
                                       injectionTime:.atDocumentStart,forMainFrameOnly:true,in:.defaultClient)
             config.userContentController.addUserScript(script)
         }
-        if html.contains("data-lon-framing") { try loadRenderer("attachments") }
+        if html.contains("data-lon-framing") || html.contains("data-lon-ink") { try loadRenderer("attachments") }
         if format == .markdown { try loadRenderer("markdown") }
         else if markupLanguage == 1 { try loadRenderer("marked.min") }
         if html.contains("data-lon-formula") || html.contains("joplin-editable") || (markupLanguage == 1 && html.contains("$")) {
@@ -234,6 +234,7 @@ enum NoteFileExporter {
         else if(tag==='a' && /^(https?:\/\/|mailto:)/i.test(raw)){try{el.href=new URL(raw).href}catch{}}
         if(tag==='img'){
           el.alt=node.alt||'Image';
+          if(window.LotsAttachments?.strokes(node.dataset.lonInk))el.dataset.lonInk=node.dataset.lonInk;
           if(window.LotsAttachments?.framing(node.dataset.lonFraming))el.dataset.lonFraming=node.dataset.lonFraming;
         }
       }
@@ -253,9 +254,10 @@ enum NoteFileExporter {
       if(el.localName==='img'){
         el.src=dataURL;
         const box=window.LotsAttachments?.framing(el.dataset.lonFraming);
-        if(box){
+        if(box || el.dataset.lonInk){
           await el.decode();
-          el.src=window.LotsAttachments.framedCanvas(el,box).toDataURL();
+          el.src=window.LotsAttachments.framedCanvas(el,box || {turns:0},el.dataset.lonInk).toDataURL();
+          delete el.dataset.lonInk;
           delete el.dataset.lonFraming;
         }
       }

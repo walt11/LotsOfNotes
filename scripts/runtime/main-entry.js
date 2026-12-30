@@ -75,6 +75,34 @@ function command(label, action, accelerator) {
 
 // Native menu roles only see Chromium edits. The focused writer also tracks
 // changes such as checkbox clicks and attachment display modes.
+function editExtras(send, detached=false) {
+  return [{role:'pasteAndMatchStyle',accelerator:'Command+Shift+V'}, {role:'selectAll'},
+    {type:'separator'},send('Copy as Markdown','writer:copy-markdown'),send('Paste from Markdown','writer:paste-markdown'),
+    ...(detached?[]:[send('Insert Image…','writer:image'),send('Insert File…','writer:attach')]),
+    {label:'Emoji & Symbols',click:()=>app.showEmojiPanel()}];
+}
+function formatMenu(send, detached=false) {
+  const item=(label,id)=>send(label,'writer:'+id);
+  const group=(label,items)=>({label,submenu:items.map(([name,id])=>item(name,id))});
+  return {label:'Format',submenu:[
+    group('Paragraph',[['Body','body'],...Array.from({length:6},(_,i)=>['Heading '+(i+1),'h'+(i+1)])]),
+    item('Bold','bold'),item('Italic','italic'),item('Underline','underline'),item('Strikethrough','strike'),
+    item('Subscript','subscript'),item('Superscript','superscript'),item('Font and Size…','font'),
+    item('Text Color…','ink'),item('Highlight…','highlight'),
+    group('Alignment',[['Left','left'],['Center','center'],['Right','right'],['Justify','justify']]),
+    group('Lists',[['Bullet List','bullets'],['Numbered List','numbers'],['Checklist','checklist'],['Toggle Task','toggle-task'],
+      ['Indent','indent'],['Outdent','outdent'],['Move Up','move-up'],['Move Down','move-down']]),
+    group('Table',[['Insert Table','table'],['Insert Row Above','row-above'],['Insert Row Below','row-below'],
+      ['Insert Column Left','column-left'],['Insert Column Right','column-right'],
+      ['Delete Row','delete-row'],['Delete Column','delete-column'],['Delete Table','delete-table']]),
+    group('Collapsible Section',[['Create or Toggle','toggle-section'],['Expand All','expand-all'],['Collapse All','collapse-all'],['Ungroup Section','ungroup-section']]),
+    item('Quote','quote'),item('Inline Code','inline-code'),item('Code Block','code'),item('Divider','divider'),
+    item('Page Break','page-break'),item('Add Link…','link'),
+    ...(detached?[]:[item('Embed Video…','video'),item('TeX Formula…','formula')]),
+    item('Date and Time','datetime'),item('Date…','dates'),item('Time…','times'),
+    item('Remove All Links','unlink-all'),item('Clear Formatting','clear-format')
+  ]};
+}
 function historyItems(send) {
   return [send('Undo', 'undo', 'Command+Z'), send('Redo', 'redo', 'Command+Shift+Z')];
 }
@@ -109,13 +137,14 @@ function getWorkspaceMenu() {
     ] },
     { label: 'Edit', submenu: [
       ...historyItems(command), { type: 'separator' },
-      { role: 'cut' }, { role: 'copy' }, { role: 'paste' }, { role: 'selectAll' },
+      { role: 'cut' }, { role: 'copy' }, { role: 'paste' }, ...editExtras(command),
       { type: 'separator' },
       command('Find in Note…', 'find', 'Command+F'),
       command('Find and Replace…', 'replace', 'Command+R'),
       command('Search Notes…', 'global-search', 'Command+G'),
       command('Search All Accessible Spaces…','search-spaces'),
     ] },
+    formatMenu(command),
     { label: 'View', submenu: [
       {label:'Keep Window on Top',type:'checkbox',accelerator:'Command+Shift+K',click(item) {
         const win=BrowserWindow.getFocusedWindow();
@@ -152,15 +181,16 @@ function getWriterMenu(owner, child) {
     focusedContent === child.webContents && BrowserWindow.getFocusedWindow() === child;
   const send = (label,action,accelerator) => ({label,accelerator,click(){
     if (!active()) return;
-    if (['find', 'replace', 'undo', 'redo'].includes(action)) child.webContents.send('lots:load-editor',{action});
+    if (action.startsWith('writer:') || ['find', 'replace', 'undo', 'redo'].includes(action)) child.webContents.send('lots:load-editor',{action});
     else if (shellWindows.has(owner)) owner.send('lots:writer-command',action);
   }});
   const menu = Menu.buildFromTemplate([
     {label:'LotsOfNotes',submenu:[{role:'about'},...updateMenu(), {role:'services'}, {role:'hide'}, {role:'quit'}]},
     {label:'File',submenu:[send('Save Note','save','Command+S'), send('Sync Now','sync'), {role:'close'}]},
     {label:'Edit',submenu:[...historyItems(send),{type:'separator'},{role:'cut'},{role:'copy'},
-      {role:'paste'},{role:'selectAll'},{type:'separator'},send('Find in Note…','find','Command+F'),
+      {role:'paste'},...editExtras(send,true),{type:'separator'},send('Find in Note…','find','Command+F'),
       send('Find and Replace…','replace','Command+R')]},
+    formatMenu(send,true),
     {label:'View',submenu:[{label:'Keep Window on Top',type:'checkbox',accelerator:'Command+Shift+K',
       click(item){ if (active()) child.setAlwaysOnTop(item.checked); }},{role:'togglefullscreen'}]},
     {role:'windowMenu'}
@@ -252,7 +282,7 @@ ipcMain.handle?.('lots:show-local',(event,url)=>{
 });
 ipcMain.on('lots:video',(event,url)=>{
   if (!trustedWorkspace(event) || typeof url!=='string' ||
-      !/^https:\/\/(?:www\.youtube-nocookie\.com\/embed\/[A-Za-z0-9_-]{11}|player\.vimeo\.com\/video\/\d{5,15})$/.test(url)) return;
+      !/^https:\/\/(?:www\.youtube-nocookie\.com\/embed\/[A-Za-z0-9_-]{11}|player\.vimeo\.com\/video\/\d{5,15}|geo[.]dailymotion[.]com\/player\/[a-zA-Z0-9_-]{1,64}[.]html[?]video=[a-zA-Z0-9]{1,32})$/.test(url)) return;
   const owner=event.sender;
   videos.get(owner)?.destroy();
   const player=new BrowserWindow({width:760,height:475,parent:BrowserWindow.fromWebContents(owner),

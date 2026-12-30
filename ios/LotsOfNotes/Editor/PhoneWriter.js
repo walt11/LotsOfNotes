@@ -77,11 +77,13 @@
         linkOnPaste:true,
         renderMarkdown:markdown,
         onChange:changed,
-        onAttach:()=>tell('attach'),
+        onAttach:kind=>tell('attach',{imagesOnly:kind==='image'}),
         editPhoto:(id,framing)=>send('editPhoto',{id,framing}),
         onProtectSource:()=>send('protectSource'),
         playVideo:url=>tell('video',{url}),
-        suggest:prefix=>send('suggest',{prefix}),
+        saveOption:(key,value)=>tell('writerOption',{key,value}),
+        templates:()=>send('templates',{}),
+        suggest:(prefix,term)=>send('suggest',{prefix,term}),
         preference:(key,value)=>tell('preference',{key,value}),
         addTag:title=>send('addTag',{title}),
         newLinkedNote:title=>send('newLinkedNote',{title}),
@@ -114,7 +116,7 @@
         // The shared editor presents actions for editable web and email links.
         if (target.isContentEditable && /^(?:https?:\/\/|mailto:)/i.test(href) && !target.querySelector('[data-lon-image]')) return;
         // The shared editor validates the provider and sends a dedicated playback action.
-        if (target.textContent.startsWith('▶ ') && /^https:\/\/(?:www\.)?(?:youtube\.com|youtu\.be|vimeo\.com)\//i.test(href)) return;
+        if (target.textContent.startsWith('▶ ') && /^https:\/\/(?:www\.)?(?:youtube\.com|m\.youtube\.com|youtube-nocookie\.com|youtu\.be|vimeo\.com|geo\.dailymotion\.com)\//i.test(href)) return;
         event.preventDefault();event.stopImmediatePropagation();
         if (/^:\/[a-f\d]{32}(?:#[\w.-]+)?$/i.test(href)) {
             const [id,anchor='']=href.slice(2).split('#');tell('reference',{id,anchor});
@@ -218,7 +220,7 @@
     // completed tap so it keeps the text selection and keyboard in place.
     let toolTouch;
     function touchedTool(event) {
-        return event.target.closest('.lon-tools button:enabled,.lon-format-menu button:enabled,[data-lon-table-tools] button:enabled,[data-lon-table-menu] button:enabled');
+        return event.target.closest('.lon-tools button:enabled,.lon-block-options:enabled,.lon-format-menu button:enabled,[data-lon-table-tools] button:enabled,[data-lon-table-menu] button:enabled');
     }
     host.addEventListener('touchstart', event => {
         toolTouch = null;
@@ -229,7 +231,10 @@
         // leaving scrolling and the drag handle's pointer events alone.
         const checkbox = event.target.closest('.lon-rich input[type=checkbox]:enabled');
         const inline = checkbox || event.target.closest('[data-lon-attachment-ui]');
-        if (!inline && !article.contains(document.activeElement)) return;
+        // The first formatting tap can arrive while WebKit is moving focus
+        // from the title. Keep that tap in the same keyboard session.
+        if (!inline && !article.contains(document.activeElement) &&
+            !document.activeElement?.matches('.lon-title')) return;
         const button = inline ? checkbox || event.target.closest(
             'button:enabled:not(.lon-file-grip),[role="button"].lon-file-view'
         ) : touchedTool(event);
@@ -285,9 +290,14 @@
     }
     document.addEventListener('selectionchange',rememberPosition);
     page.addEventListener('scroll',rememberPosition,{passive:true});
+    const mobileSearch=window.LotsFindReplace.navigatorFor(host.querySelector('.lon-rich'));
     window.phoneWriter = {
+        find({query,step,session}) {
+            return session===generation ? mobileSearch.find(query,step) : '';
+        },
         keyboardDidSettle: fitKeyboard,
         open(note) {
+            mobileSearch.clear();
             cancelReveal();
             cancelAnimationFrame(positionFrame); positionFrame=0;
             resetWrites();
@@ -303,6 +313,7 @@
             });
         },
         clear() {
+            mobileSearch.clear();
             cancelReveal();
             noteID=''; generation=''; resetWrites();
             editor.clear(); window.dispatchEvent(new Event('lots-privacy-change'));
@@ -364,7 +375,7 @@
             const owner=document.implementation.createHTMLDocument(''),target=owner.createElement('div');
             target.append(owner.importNode(window.LotsEditor.previewFragment(original),true));
             for(const link of target.querySelectorAll('[data-lon-href]')) link.setAttribute('href',link.dataset.lonHref);
-            for(const chip of target.querySelectorAll('[data-lon-image]')){const img=owner.createElement('img');img.setAttribute('src',chip.dataset.lonImage);img.alt=chip.dataset.lonAlt||'';if(chip.dataset.lonFraming)img.dataset.lonFraming=chip.dataset.lonFraming;chip.replaceWith(img);}
+            for(const chip of target.querySelectorAll('[data-lon-image]')){const img=owner.createElement('img');img.setAttribute('src',chip.dataset.lonImage);img.alt=chip.dataset.lonAlt||'';if(chip.dataset.lonFraming)img.dataset.lonFraming=chip.dataset.lonFraming;if(chip.dataset.lonInk)img.dataset.lonInk=chip.dataset.lonInk;chip.replaceWith(img);}
             for(const el of target.querySelectorAll('input[type=checkbox]')) el.disabled=true;
             return target.innerHTML;}
     };

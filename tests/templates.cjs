@@ -48,7 +48,7 @@ async function verifyTemplates(core, api) {
     await assert.rejects(templates.createNote(richSource, destination), /saved template/);
     await assert.rejects(templates.createNote(richTemplate, catalog), /outside/);
     await assert.rejects(templates.createNote(richTemplate, 'missing-id'), /writable/);
-    const dynamic=await api.createNote(destination,'Log {{date}}','<p>{{Time}} {{datetime}}</p>');
+    const dynamic=await api.createNote(destination,'Log {{date}} {{YYYY}}-{{MM}}-{{DD}}','<p>{{Time}} {{datetime}} {{HH}}:{{mm}} {{EEEE}}</p>');
     const template=await templates.saveFromNote(dynamic);
     const expanded=await core.Note.load(await templates.createNote(template,destination));
     assert.ok(!expanded.title.includes('{{') && !expanded.body.includes('{{'));

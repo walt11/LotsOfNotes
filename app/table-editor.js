@@ -2,9 +2,12 @@
 (() => {
   'use strict';
 
+  const backgrounds = {Red:'#ffb5af',Orange:'#ffd2a1',Yellow:'#ffe49a',Green:'#d2edb3',Blue:'#b8d9f9',
+    Pink:'#f7bfd4',Purple:'#d7c6f3',Gray:'#d2d6dc',Clear:''};
   const actions = [
     ['row-above', 'Insert row above'], ['row-below', 'Insert row below'],
     ['column-left', 'Insert column left'], ['column-right', 'Insert column right'],
+    ['merge','Merge cells'],['background','Cell background'],['copy-table','Copy table'],
     ['delete-row', 'Delete row'], ['delete-column', 'Delete column'], ['reset-widths', 'Reset column widths'], ['delete-table', 'Delete table']
   ];
 
@@ -198,7 +201,7 @@
     return node;
   }
   let editSequence = 0;
-  function mount(root, visual, {canEdit, beforeChange, changed, toolbarButton, insertHTML}) {
+  function mount(root, visual, {canEdit, beforeChange, changed, toolbarButton, insertHTML, copyTable}) {
     const tools = document.createElement('div'), trigger = button('Table');
     tools.dataset.lonTableTools = ''; tools.hidden = true;
     trigger.dataset.tableTool = 'menu'; trigger.setAttribute('aria-label', 'Table options');
@@ -212,6 +215,7 @@
       item.dataset.tableAction = name; item.setAttribute('role', 'menuitem');
       menu.append(item);
     }
+    const mainOptions = [...menu.children];
     root.append(tools, menu);
 
     let active = null, disposeMenu = null, frame = 0;
@@ -351,10 +355,30 @@
     function closeMenu() {
       if (active && !menu.hidden) schedule();
       disposeMenu?.(); disposeMenu = null; menu.hidden = true;
+      if (menu.firstElementChild!==mainOptions[0]) menu.replaceChildren(...mainOptions);
       trigger.setAttribute('aria-expanded', 'false');
       toolbarButton?.removeAttribute('aria-expanded');
     }
+    const highlighted = new Set();
+    function clearSelectionPaint() {
+      for (const cell of highlighted) cell.removeAttribute('data-lon-selected-cell');
+      highlighted.clear();
+    }
+    function paintSelection() {
+      clearSelectionPaint();
+      const sel = getSelection();
+      if (!active || sel.isCollapsed || cellOf(sel.anchorNode) === cellOf(sel.focusNode)) return;
+      const grid = layout(active.closest('table'));
+      rememberCells(grid);
+      const area = rectangle(grid);
+      if (!area || area.cells.size < 2) return;
+      for (const cell of area.cells) {
+        cell.setAttribute('data-lon-selected-cell','');
+        highlighted.add(cell);
+      }
+    }
     function reset() {
+      clearSelectionPaint();
       finish(null,false); grip.hidden = true;
       closeMenu(); active = null; tools.hidden = true;
       toolbarState(null);
@@ -410,8 +434,44 @@
       const sel = getSelection();
       const cell = cellOf(sel?.focusNode);
       activate(cell);
+      paintSelection();
+    }
+    // Resolve endpoints against the logical grid, including existing spans.
+    // Never merge part of another cell or join a header with a body row.
+    let corners;
+    function rectangle(grid) {
+      if (!grid || !corners?.every(Boolean)) return null;
+      const [a,b] = corners.map(({x,y})=>grid.slots[y]?.[x]);
+      if (!a || !b) return null;
+      const left = Math.min(a.x,b.x), right = Math.max(a.x+a.w,b.x+b.w);
+      const top = Math.min(a.y,b.y), bottom = Math.max(a.y+a.h,b.y+b.h);
+      if (right-left>999 || bottom-top>999 || grid.rows[top].parentNode!==grid.rows[bottom-1].parentNode) return null;
+      const cells = new Set();
+      for (let y=top;y<bottom;y++) for (let x=left;x<right;x++) {
+        const item = grid.slots[y][x];
+        if (!item || item.x<left || item.y<top || item.x+item.w>right || item.y+item.h>bottom) return null;
+        cells.add(item.cell);
+      }
+      return {cells,left,top,width:right-left,height:bottom-top};
+    }
+    function mergeCells(area) {
+      const [first,...others] = area.cells;
+      for (const cell of others) {
+        if (cell.textContent || cell.querySelector(':not(br)')) {
+          if (first.textContent || first.querySelector(':not(br)')) first.append(document.createElement('br'));
+          else first.replaceChildren();
+          first.append(...cell.childNodes);
+        }
+        cell.remove();
+      }
+      first.colSpan=area.width;
+      first.rowSpan=area.height;
+      return {x:area.left,y:area.top};
     }
     function permitted(action, grid, at, nextBody = false) {
+      if (action === 'merge') return rectangle(grid)?.cells.size>1;
+      if (action === 'background') return !!rectangle(grid);
+      if (action === 'copy-table') return !!copyTable;
       if (action === 'reset-widths') return !!active?.closest('table')?.querySelector(':scope > colgroup > col[width]');
       if (action === 'delete-table') return true;
       if (!grid || !at) return false;
@@ -434,11 +494,39 @@
       const x = at.x + (action === 'column-right' ? at.w : 0);
       return !grid.slots.some(row => row[x - 1]?.w >= 999 && row[x - 1].x + row[x - 1].w > x);
     }
+    function rememberCells(grid) {
+      const sel = getSelection();
+      const start = cellOf(sel.anchorNode), end = cellOf(sel.focusNode);
+      corners = grid && (active===start || active===end) && grid.cells.has(start) && grid.cells.has(end)
+        ? [grid.cells.get(start),grid.cells.get(end)] : [grid?.cells.get(active),grid?.cells.get(active)];
+    }
+    function editCount(action,area) {
+      if (!area || area.cells.size<2) return 1;
+      if (action.includes('row')) return area.height;
+      if (action.includes('column')) return area.width;
+      return 1;
+    }
+    function batchAllowed(action,area,grid) {
+      const count = editCount(action,area);
+      if (count===1) return true;
+      if (action==='delete-row' && count>=grid.rows.length) return false;
+      if (action==='delete-column' && count>=grid.width) return false;
+      // Recompute span positions on the detached copy for each edit.
+      return count * grid.width * grid.rows.length <= 2000000;
+    }
     function openMenu({point, anchor = point ? active : trigger, keyboard = false} = {}) {
       if (!active || !visual.contains(active) || !canEdit()) {reset(); return;}
       closeMenu();
       const table = active.closest('table'), grid = layout(table);
-      for (const item of menu.children) item.disabled = !permitted(item.dataset.tableAction, grid, grid?.cells.get(active));
+      rememberCells(grid);
+      const area = rectangle(grid);
+      for (const item of menu.children) {
+        const action = item.dataset.tableAction;
+        const count = editCount(action,area);
+        const label = actions.find(([key])=>key===action)[1];
+        item.textContent = count>1 ? label.replace(/row|column/,word=>count+' '+word+'s') : label;
+        item.disabled = !permitted(action, grid, grid?.cells.get(active)) || !batchAllowed(action,area,grid);
+      }
       grip.hidden = true;
       menu.hidden = false; trigger.setAttribute('aria-expanded', 'true');
       if (anchor === toolbarButton) toolbarButton.setAttribute('aria-expanded', 'true');
@@ -456,6 +544,18 @@
       closeMenu();
       const table = active.closest('table'), oldRows = Array.from(table.rows);
       const rowIndex = oldRows.indexOf(active.parentElement), columnIndex = active.cellIndex;
+      if (action === 'copy-table') {
+        copyTable?.(table);
+        return true;
+      }
+      if (action.startsWith('paint-')) {
+        const shade = action.slice(6), area = rectangle(layout(table));
+        if (!area || !Object.hasOwn(backgrounds,shade)) return false;
+        beforeChange();
+        for (const cell of area.cells) cell.style.backgroundColor=backgrounds[shade];
+        changed();
+        return true;
+      }
       if (action === 'reset-widths') {
         if (!permitted(action)) return false;
         beforeChange();
@@ -468,6 +568,7 @@
         replacement = document.createElement('p'); replacement.append(document.createElement('br'));
       } else {
         replacement = table.cloneNode(true);
+        for (const cell of replacement.querySelectorAll('[data-lon-selected-cell]')) cell.removeAttribute('data-lon-selected-cell');
         // Native editing history and the HTML parser need only the underlying file links.
         for (const ui of replacement.querySelectorAll('[data-lon-attachment-ui]')) {
           const chip = ui.parentElement;
@@ -477,25 +578,38 @@
           ui.remove();
         }
         const selected = replacement.rows[rowIndex]?.cells[columnIndex];
-        const grid = layout(replacement);
-        const at = grid?.cells.get(selected);
-        if (!permitted(action, grid, at, nextBody)) return false;
-        if (grid.missing) fillMissing(grid);
-        const cols = columns(replacement);
-        if (cols.length === grid.width && cols.every(c=>c.width) && ['column-left','column-right','delete-column'].includes(action)) {
-          const widths = cols.map(col=>Number(col.width));
-          if (action === 'delete-column') widths.splice(at.x,1);
-          else widths.splice(at.x + (action === 'column-right' ? at.w : 0),0,100);
-          setWidths(replacement,widths);
-        }
-        switch (action) {
-          case 'row-above': target = insertRow(grid, at, false); break;
-          case 'row-below': target = insertRow(grid, at, true, nextBody); break;
-          case 'column-left': target = insertColumn(grid, at, false); break;
-          case 'column-right': target = insertColumn(grid, at, true); break;
-          case 'delete-row': target = deleteRow(grid, at); break;
-          case 'delete-column': target = deleteColumn(grid, at); break;
-          default: return false;
+        let grid = layout(replacement);
+        const area = nextBody ? null : rectangle(grid);
+        if (!batchAllowed(action,area,grid)) return false;
+        const count = editCount(action,area);
+        for (let index=0;index<count;index++) {
+          if (index) grid = layout(replacement);
+          if (!grid) return false;
+          let at = grid.cells.get(selected);
+          if (count>1) {
+            const x = area.left + (action==='column-right' ? area.width-1 : 0);
+            const y = area.top + (action==='row-below' ? area.height-1 : 0);
+            at = {x,y,w:1,h:1};
+          }
+          if (!permitted(action, grid, at, nextBody)) return false;
+          if (grid.missing) fillMissing(grid);
+          const cols = columns(replacement);
+          if (cols.length === grid.width && cols.every(c=>c.width) && ['column-left','column-right','delete-column'].includes(action)) {
+            const widths = cols.map(col=>Number(col.width));
+            if (action === 'delete-column') widths.splice(at.x,1);
+            else widths.splice(at.x + (action === 'column-right' ? at.w : 0),0,100);
+            setWidths(replacement,widths);
+          }
+          switch (action) {
+            case 'merge': target = mergeCells(rectangle(grid)); break;
+            case 'row-above': target = insertRow(grid, at, false); break;
+            case 'row-below': target = insertRow(grid, at, true, nextBody); break;
+            case 'column-left': target = insertColumn(grid, at, false); break;
+            case 'column-right': target = insertColumn(grid, at, true); break;
+            case 'delete-row': target = deleteRow(grid, at); break;
+            case 'delete-column': target = deleteColumn(grid, at); break;
+            default: return false;
+          }
         }
       }
       const token = String(++editSequence);
@@ -534,7 +648,21 @@
     trigger.onclick = e => menu.hidden ? openMenu({keyboard:e.detail === 0 && document.activeElement === trigger}) : closeMenu();
     menu.onclick = e => {
       const item = e.target.closest('button[data-table-action]');
-      if (item && !item.disabled) perform(item.dataset.tableAction);
+      if (item?.disabled || !item) return;
+      if (item.dataset.tableAction==='background') {
+        const palette = document.createDocumentFragment();
+        for (const [name,color] of Object.entries(backgrounds)) {
+          const option = button(name);
+          option.dataset.tableAction = 'paint-'+name;
+          option.setAttribute('role','menuitem');
+          option.style.borderInlineStart='14px solid '+(color || 'transparent');
+          palette.append(option);
+        }
+        menu.replaceChildren(palette);
+        menu.firstElementChild.focus({preventScroll:true});
+        return;
+      }
+      perform(item.dataset.tableAction);
     };
     menu.onkeydown = e => {
       if (e.key === 'Escape' || e.key === 'Tab') {
@@ -556,7 +684,7 @@
       const cell = cellOf(e.target);
       if (!canEdit() || !cell || e.target.closest('button,input,select,[data-lon-attachment-ui]')) return;
       e.preventDefault();
-      placeCaret(visual, cell); activate(cell);
+      if (!highlighted.has(cell)) { placeCaret(visual, cell); activate(cell); }
       openMenu({point:{x:e.clientX, y:e.clientY}});
     });
     visual.addEventListener('click', e => activate(cellOf(e.target)));
@@ -571,7 +699,39 @@
     root.addEventListener('focusout', e => {
       if (e.relatedTarget && e.relatedTarget !== grip && !visual.contains(e.relatedTarget) && !menu.contains(e.relatedTarget) && !tools.contains(e.relatedTarget)) reset();
     });
+    function clearSelectedCells(event) {
+      if (!event.cancelable || event.defaultPrevented || !canEdit() || event.isComposing) return;
+      const sel = getSelection();
+      const first = cellOf(sel.anchorNode), last = cellOf(sel.focusNode);
+      if (!first || !last || first===last || first.closest('table')!==last.closest('table')) return;
+      const grid = layout(first.closest('table'));
+      activate(last);
+      rememberCells(grid);
+      const area = rectangle(grid);
+      // A linear browser delete can erase unrelated cells at the ends of rows.
+      event.preventDefault();
+      if (!area || area.cells.size < 2) return;
+      beforeChange();
+      clearSelectionPaint();
+      for (const cell of area.cells) cell.replaceChildren(document.createElement('br'));
+      placeCaret(visual,first);
+      changed();
+    }
+    visual.addEventListener('beforeinput',e=>{
+      if (e.inputType==='deleteContentBackward' || e.inputType==='deleteContentForward') clearSelectedCells(e);
+    });
     visual.addEventListener('keydown', e => {
+      if ((e.key==='Backspace' || e.key==='Delete') && !e.metaKey && !e.ctrlKey && !e.altKey)
+        clearSelectedCells(e);
+      if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && !e.defaultPrevented && !e.isComposing && canEdit()) {
+        const selected = cellOf(getSelection()?.focusNode);
+        if (!selected) return;
+        e.preventDefault(); e.stopImmediatePropagation();
+        activate(selected);
+        rememberCells(layout(selected.closest('table')));
+        perform(e.altKey ? (e.shiftKey?'column-left':'column-right') : (e.shiftKey?'row-above':'row-below'));
+        return;
+      }
       if (e.defaultPrevented || e.isComposing || e.metaKey || e.ctrlKey || e.altKey || !canEdit() ||
           e.target.closest('button,input,select,[contenteditable=false]')) return;
       const cell = cellOf(getSelection()?.focusNode);
@@ -596,6 +756,12 @@
     });
     return {
       reset, refresh,
+      editSelection(action) {
+        const cell=cellOf(getSelection()?.focusNode);
+        if (!cell || !canEdit()) return false;
+        activate(cell);
+        return perform(action);
+      },
       focusCell(cell) {
         placeCaret(visual, cell);
         activate(cell);

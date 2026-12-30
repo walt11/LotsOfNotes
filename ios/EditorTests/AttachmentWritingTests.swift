@@ -7,6 +7,28 @@ import XCTest
 /// These tests use the HTML, CSS and JavaScript from the built application.
 @MainActor
 final class AttachmentWritingTests: XCTestCase {
+    func testFindFieldEscapeRouting() {
+        let field = NoteFindField.Field()
+        var closed = 0
+        field.close = { closed += 1 }
+        XCTAssertTrue(NoteFindField.Field.isEscape(.keyboardEscape, modifiers: [.alphaShift]))
+        XCTAssertTrue(NoteFindField.Field.isEscape(.keyboardEscape, modifiers: []))
+        XCTAssertFalse(NoteFindField.Field.isEscape(.keyboardEscape, modifiers: [.command]))
+        XCTAssertFalse(NoteFindField.Field.isEscape(.keyboardA, modifiers: []))
+        field.text = "journal"
+        field.insertText("\u{1B}")
+        XCTAssertEqual(closed, 1)
+        XCTAssertEqual(field.text, "journal")
+        XCTAssertTrue(field.accessibilityPerformEscape())
+        XCTAssertEqual(closed, 2)
+        let command = field.keyCommands?.first { $0.input == UIKeyCommand.inputEscape && $0.modifierFlags.isEmpty }
+        guard let command, let action = command.action else { return XCTFail("Missing Escape key command") }
+        XCTAssertTrue(command.wantsPriorityOverSystemBehavior)
+        XCTAssertTrue(UIApplication.shared.sendAction(action, to:field, from:command, for:nil))
+        XCTAssertEqual(closed, 3)
+        XCTAssertEqual(field.text, "journal")
+    }
+
     private func samplePhoto(_ folder: URL) throws -> URL {
         let url = folder.appendingPathComponent("Example.png")
         let format = UIGraphicsImageRendererFormat()
@@ -308,7 +330,7 @@ final class AttachmentWritingTests: XCTestCase {
         let notebookColors = MobileBookCovers.notebooks.suffix(16).map(MobileBookCovers.title)
         XCTAssertEqual(folderColors, notebookColors)
         for style in MobileBookCovers.folders + MobileBookCovers.notebooks {
-            let image = try XCTUnwrap(UIImage(named: "covers/" + style + ".png"), style)
+            let image = try XCTUnwrap(UIImage(named: "covers/" + style + ".webp"), style)
             XCTAssertTrue(MobileBookCovers.isArtwork(image))
             XCTAssertEqual(image.size.width > image.size.height, style.hasPrefix("folder-"))
         }
@@ -381,6 +403,28 @@ final class AttachmentWritingTests: XCTestCase {
         XCTAssertEqual(page.bridge?.changes.count, 0)
     }
 
+    func testSectionTitleStartAndMultilineSelection() async throws {
+        let page = try await openEditor()
+        defer { page.close() }
+        let html = "<details open><summary>Trip</summary><div>First</div><div>Second</div></details>"
+        try await page.open(noteID: String(repeating: "d",count:32),html:html)
+        let result = try await page.web.callAsyncJavaScript("""
+            const rich = document.querySelector('.lon-rich'), sel = getSelection();
+            const section = rich.querySelector('details'), title = section.querySelector('summary');
+            rich.focus();
+            sel.collapse(title.firstChild,0);
+            rich.dispatchEvent(new InputEvent('beforeinput',{inputType:'insertParagraph',bubbles:true,cancelable:true}));
+            if (!section.previousElementSibling?.matches('p') || !title.contains(sel.anchorNode) || sel.anchorOffset !== 0) throw Error('Missing line above section');
+            const lines = title.nextElementSibling.children;
+            sel.setBaseAndExtent(lines[1].firstChild,4,lines[0].firstChild,1);
+            await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+            if (sel.toString().split(String.fromCharCode(10)).join('') !== 'irstSeco') throw Error('Selection moved');
+            document.execCommand('insertText',false,'oo');
+            return section.textContent;
+            """,arguments:[:],in:nil,contentWorld:.page)
+        XCTAssertEqual(result as? String,"TripFoond")
+    }
+
     func testSectionReentryAndSelectedFont() async throws {
         let page = try await openEditor()
         defer { page.close() }
@@ -393,8 +437,11 @@ final class AttachmentWritingTests: XCTestCase {
             const heading = rich.querySelector('summary'), content = heading.nextElementSibling;
             rich.focus();
             sel.collapse(content,0);
-            if (input('deleteContentBackward') || !heading.contains(sel.anchorNode))
-                throw Error('Backspace at body start should enter the title');
+            if (input('deleteContentBackward') || !content.contains(sel.anchorNode))
+                throw Error('Backspace crossed the section boundary');
+            sel.collapse(heading.firstChild,4);
+            if (input('deleteContentForward') || !heading.contains(sel.anchorNode))
+                throw Error('Delete crossed the section boundary');
             if (input('insertParagraph') || !content.contains(sel.anchorNode))
                 throw Error('Return should enter the section body');
             document.execCommand('insertText',false,'Packing');
@@ -412,9 +459,20 @@ final class AttachmentWritingTests: XCTestCase {
             const span = content.querySelector('span');
             if (span?.textContent!=='Pack' || span.style.fontSize!=='22px' || span.style.fontFamily!=='Georgia')
                 throw Error('Font formatted the wrong text');
+            sel.collapse(content,content.childNodes.length);
+            if (input('insertParagraph') || !heading.parentNode.contains(sel.anchorNode))
+                throw Error('First Return left the section');
+            if (input('insertParagraph') || !heading.parentNode.contains(sel.anchorNode))
+                throw Error('Second Return left the section');
+            document.execCommand('insertText',false,'-');
+            if (rich.dispatchEvent(new InputEvent('beforeinput',{inputType:'insertText',data:' ',cancelable:true,bubbles:true})))
+                throw Error('Space did not start list');
+            document.execCommand('insertText',false,'Milk');
+            if (rich.querySelector('details ul > li')?.textContent !== 'Milk')
+                throw Error('Bullet list inside section missing');
             return [heading.textContent,content.textContent,rich.lastElementChild.textContent];
             """,arguments:[:],in:nil,contentWorld:.page)
-        XCTAssertEqual(output as? [String],["Trip","Packing","Outside"])
+        XCTAssertEqual(output as? [String],["Trip","PackingMilk","Outside"])
     }
 
     func testPaperclipRendersInPhoneToolbar() async throws {
@@ -971,9 +1029,27 @@ final class AttachmentWritingTests: XCTestCase {
         try await page.open(noteID: String(repeating: "e", count: 32), html: "<p>Writing test host</p>")
         let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: resource, withExtension: "js"))
         let script = try String(contentsOf: url, encoding: .utf8)
-        let result = try await page.web.callAsyncJavaScript(script + "\nreturn await " + entryPoint + "(false);",
-            arguments: [:], in: nil, contentWorld: .page)
-        XCTAssertTrue((result as? String)?.contains(expectedReport) == true, String(describing: result))
+        // Retain the asynchronous browser check in the fixture until its final
+        // assertion. Report script rejections separately from WebKit bridge errors.
+        _ = try await page.web.evaluateJavaScript(script + """
+
+        window.lotsCheckTask = \(entryPoint)(false).then(
+            report => { window.lotsCheckResult = {report}; },
+            error => { window.lotsCheckResult = {failure: String(error) + ' ' + (error.stack || '')}; }
+        );
+        void 0;
+        """)
+        let deadline = Date().addingTimeInterval(90)
+        while Date() < deadline {
+            let value = try await page.web.evaluateJavaScript("window.lotsCheckResult || null")
+            if let result = value as? [String:String] {
+                if let failure = result["failure"] { XCTFail(failure); return }
+                XCTAssertTrue(result["report"]?.contains(expectedReport) == true, String(describing: result))
+                return
+            }
+            try await Task.sleep(nanoseconds: 100_000_000)
+        }
+        XCTFail("Timed out waiting for \(entryPoint)")
     }
 
     private func hostScene() async throws -> UIWindowScene {

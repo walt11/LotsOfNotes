@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Build the local macOS app from an installed, known Joplin Desktop release."""
 import argparse
+import base64
 import build_sparkle
 import hashlib
 import html
@@ -13,6 +14,7 @@ import shutil
 import struct
 import subprocess
 import tempfile
+import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -20,8 +22,8 @@ MAC_NAME = "LotsOfNotes"
 PRODUCT_NAME = "LotsOfNotes"
 BUNDLE_ID = "net.lotsofnotes.mac-desktop"
 VERSION = "3.7.24"
-APP_VERSION = "1.1.17"
-APP_BUILD = "68"
+APP_VERSION = "1.1.18"
+APP_BUILD = "69"
 EXPECTED_HEADER = "d85f871a957954e20d13b017ed8e845097d1a6396a404b72a7afd8bfeb674343"
 BLOCK_SIZE = 4 * 1024 * 1024
 
@@ -68,8 +70,21 @@ def patch_main(data):
     return text.encode()
 
 
+def trim_ocr_copies(resources):
+    # The pinned worker imports only self-contained *.wasm.js variants.
+    # Keep every SIMD and LSTM fallback, and fail closed on upstream changes.
+    base = resources / 'build'
+    worker = (base / 'tesseract.js/worker.min.js').read_bytes()
+    if sha(worker) != '576b7df7e3393e137e51849357c9adb53fe7ac1bb69bfa06cf3d61520f182c6d':
+        return
+    for wasm in (base / 'tesseract.js-core').glob('tesseract-core*.wasm'):
+        wrapper = wasm.with_name(wasm.name + '.js')
+        if wrapper.name.encode() in worker and base64.b64encode(wasm.read_bytes()) in wrapper.read_bytes():
+            wasm.unlink()
+
+
 class Archive:
-    """Keep the original ASAR payload verbatim, append only changed/new entries."""
+    """Repack reachable files and keep original file integrity records."""
     def __init__(self, stream):
         self.stream = stream
         tag, header_len, _, json_len = struct.unpack('<4I', stream.read(16))
@@ -79,7 +94,7 @@ class Archive:
         self.header = json.loads(header)
         self.base = 8 + header_len
         self.end = stream.seek(0, os.SEEK_END) - self.base
-        self.additions = []
+        self.additions = {}
 
     def read(self, name):
         entry = self.header['files'][name]
@@ -97,10 +112,49 @@ class Archive:
             'integrity': {'algorithm': 'SHA256', 'hash': sha(data),
                           'blockSize': BLOCK_SIZE, 'blocks': blocks or [sha(b'')]},
         }
-        self.end += len(data)
-        self.additions.append(data)
+        self.additions[self.end] = data
+        self.end += max(1, len(data))
 
     def write(self, dest):
+        # Only physical packed entries have offsets. Keep unpacked and link metadata.
+        def entries(folder, prefix=''):
+            for name, item in list(folder.items()):
+                path = prefix + name
+                if 'files' in item:
+                    yield from entries(item['files'], path + '/')
+                elif 'offset' in item:
+                    yield int(item['offset']), path, item, folder, name
+
+        diagnostics = ROOT / '.build' / 'mac-symbols'
+        diagnostics.mkdir(parents=True, exist_ok=True)
+        payload = []
+        offsets = {}
+        end = 0
+        with tempfile.TemporaryDirectory(dir=diagnostics) as tmp:
+            maps = Path(tmp) / 'maps.zip'
+            with zipfile.ZipFile(maps, 'w', zipfile.ZIP_DEFLATED) as symbols:
+                for old, path, item, folder, name in sorted(entries(self.header['files']), key=lambda x:x[0]):
+                    if name.endswith('.map') and old not in self.additions:
+                        self.stream.seek(self.base + old)
+                        data = self.stream.read(item['size'])
+                        if len(data) != item['size']:
+                            raise ValueError(f'Truncated source map {path}')
+                        symbols.writestr(path, data)
+                        del folder[name]
+                        continue
+                    # Both plugin paths must still resolve. Entries with the
+                    # same verified bytes may share one immutable packed range.
+                    integrity = item.get('integrity', {})
+                    if item['size'] and integrity.get('algorithm') == 'SHA256' and integrity.get('hash'):
+                        key = (item['size'], integrity['hash'])
+                        if key in offsets:
+                            item['offset'] = offsets[key]
+                            continue
+                        offsets[key] = str(end)
+                    item['offset'] = str(end)
+                    end += item['size']
+                    payload.append((old, item['size']))
+            maps.replace(diagnostics / f'joplin-{VERSION}-{EXPECTED_HEADER[:12]}.zip')
         header = json.dumps(self.header, ensure_ascii=False, separators=(',', ':')).encode()
         pad = (-len(header)) % 4
         header_len = len(header) + pad + 8
@@ -108,14 +162,24 @@ class Archive:
             out.write(struct.pack('<4I', 4, header_len, header_len - 4, len(header)))
             out.write(header)
             out.write(b'\0' * pad)
-            self.stream.seek(self.base)
-            shutil.copyfileobj(self.stream, out, 2 * 1024 * 1024)
-            for data in self.additions:
-                out.write(data)
+            for offset, size in payload:
+                if offset in self.additions:
+                    out.write(self.additions[offset])
+                    continue
+                self.stream.seek(self.base + offset)
+                while size:
+                    chunk = self.stream.read(min(size, 2 * 1024 * 1024))
+                    if not chunk:
+                        raise ValueError('Truncated upstream archive')
+                    out.write(chunk)
+                    size -= len(chunk)
         return sha(header)
 
 
 def add_app_files(archive, runtime_only):
+    # The sandboxed detached editor cannot call the main renderer for Markdown paste.
+    for asset in ('marked.min.js', 'Editor-Licenses.txt'):
+        archive.put('lots/vendor/' + asset, (ROOT / 'ios/LotsOfNotes/Editor/Vendor' / asset).read_bytes())
     folder = ROOT / 'app'
     for entry in sorted(folder.rglob('*')):
         if entry.is_file() and not entry.name.startswith('.'):
@@ -374,6 +438,7 @@ def build(source, runtime_only, developer_id=False):
             run('/usr/bin/ditto', source, app)
             asar = app / 'Contents/Resources/app.asar'
             archive_hash = archive.write(asar)
+        trim_ocr_copies(app / 'Contents/Resources')
         customize_bundle(app, temporary, archive_hash, identity, developer_id)
         if developer_id:
             details = subprocess.check_output(

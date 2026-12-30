@@ -85,17 +85,26 @@ Use **Edit → Undo** (⌘Z) and **Edit → Redo** (⇧⌘Z) or the curved arrow
 | Search the library | **⌘G** |
 | Find or replace in this note | **⌘F** or **⌘R** |
 | Show or hide formatting | **Aa** or **⇧⌘A** |
-| Change font or size | On the formatting bar, choose **Aa** beside Bold or **More → Font and size**. Select text first or place the caret where you want to start typing. Choose a font, a size from 8 to 96 px, or both, then click **Apply**. |
+| Change font or size | On the formatting bar, choose **Aa** beside Bold or **More → Formatting and editing → Font and size**. Select text first or place the caret where you want to start typing. Choose a font, a size from 8 to 96 px, or both, then click **Apply**. |
 | Insert a tab | Press **Tab** in the note body or Markdown source. In a table, Tab moves to the next cell. |
-| Start a hyphen list | Type a single `-` on a new line and press **Return**. Return adds another item. Press Return on an empty item to finish the list. |
+| Edit a collapsible section | Backspace stops at the start of a collapsible section’s body. Return before the first title character inserts a line above the section. Return moves any title suffix into the body. Repeated Return stays inside. To continue outside, click below the section. |
+| Start a bullet list | Type `-`, `+` or `*` followed by Space at the start of a line. Return adds another item. Press Return on an empty item to finish the list. |
 | Apply styles, colors, lists and tables | Bottom formatting bar. **More** holds tools that do not fit. |
 | Insert a note link or collapsible section | Formatting bar → **More** |
-| Insert a TeX formula | **⇧⌘M** or **More → TeX formula** |
+| Insert a TeX formula | **⇧⌘M** or **More → Insert → TeX formula** |
 | Highlight code | Code blocks detect syntax offline. Click inside a block and choose a language beside **Leave code**, **Auto** for detection, or **Plain text** to turn colors off. Markdown fences keep their language. |
 | Remove grouping | Click inside a block and choose **Remove code block**, **Remove quote** or **Ungroup section**. The text stays in the note. Undo restores the group. |
-| Finish a code block | **Leave code**, **⌘Return**, or Return on the empty final line. Shift+Return keeps a blank line. |
+| Finish a code block | **Leave code** or **⌘Return**. Return keeps blank lines in code. |
 | Open outline, backlinks and counts | **Note information** or **⇧⌘I** |
 | Save a template or use one | **File → Save as Template** or **File → New from Template** |
+
+Type `[[` and part of a note title to insert a link. Exact titles appear first. Create a linked note from a private notebook to keep the new note private. Find includes collapsed sections and temporarily opens them to show matches. Replace All includes matches in collapsed sections.
+
+Use **More → Tools and preferences → Editor preferences** to change typing shortcuts, checklist behavior, the initial body style, photo and PDF defaults, and text spacing. **More → Tools and preferences → Arrange toolbar** changes the order of the tools. Type `/h2`, `/2x2` or `/date` in the body for quick formatting and insertion. See the [editor behavior guide](UPNOTE-EDITOR.md).
+
+Place the cursor inside a section, quote or code block to show its **…** menu. Copy or cut the block as a unit, remove the grouping while keeping its contents, or change the background of a quote or section. To resume an earlier numbered list, put the cursor in the later list and choose **More → Continue from the list above**. Select several table cells and press Backspace to clear their contents without removing rows or columns.
+
+Choose **Markup…** from a photo’s menu to draw on that copy in the note. **Remove markup** restores the underlying photo with any crop or rotation still applied. The original attachment stays unchanged. Use **More → Insert → Drawing** for a blank canvas. Saving inserts a PNG at the cursor. See the [editor comparison](UPNOTE-EDITOR.md) for keyboard behavior and testing limits.
 
 In a checklist, Return creates a new unchecked item. Return on an empty item resumes normal writing. In a table, Tab and Shift+Tab move between cells. Use the cell controls to add or remove rows and columns.
 

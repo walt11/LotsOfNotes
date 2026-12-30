@@ -350,7 +350,7 @@ import Foundation
         precondition(outlines[last.id]?.guides == [false])
         precondition(outlines[root.id]?.family == outlines[leaf.id]?.family)
         precondition(!nested.rows(expanded:[root.id]).contains { $0.book.id == leaf.id })
-        let dynamic = try store.createNote(notebookID:root.id,title:"Log {{date}}",body:"<p>{{Time}} {{datetime}}</p>")
+        let dynamic = try store.createNote(notebookID:root.id,title:"Log {{date}} {{YYYY}}-{{MM}}-{{DD}}",body:"<p>{{Time}} {{datetime}} {{HH}}:{{mm}} {{EEEE}}</p>")
         try store.setTemplate(noteID:dynamic.id,true)
         let blueprint = store.templates.first { $0.title == dynamic.title }!
         let expanded = try store.createFromTemplate(id:blueprint.id,notebookID:root.id)

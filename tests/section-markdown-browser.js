@@ -35,11 +35,17 @@ async function runSectionMarkdownRegression() {
     const saved=editor.snapshot().body;
     open(saved);
     assert(rich.querySelector('summary').textContent==='Trip' && rich.querySelector('summary+div').textContent==='Plan','Saved section did not reopen');
-    rich.focus(); sel.collapse(rich.querySelector('summary').firstChild,4); key('Enter');
+    rich.focus(); sel.collapse(rich.querySelector('summary').firstChild,4);
+    assert(!key('Delete'),'Forward delete crossed into body');
+    const forward=new InputEvent('beforeinput',{inputType:'deleteContentForward',cancelable:true,bubbles:true});
+    assert(!rich.dispatchEvent(forward) && editor.snapshot().body===saved,'Software Delete crossed into body');
+    sel.collapse(rich.querySelector('summary').firstChild,2);
+    assert(key('Delete'),'Forward delete blocked within title');
+    sel.collapse(rich.querySelector('summary').firstChild,4); key('Enter');
     assert(rich.querySelector('summary+div').contains(sel.anchorNode),'Hardware Return missed section body');
     sel.collapse(rich.querySelector('summary+div').firstChild,0);
-    key('Backspace');
-    assert(rich.querySelector('summary').contains(sel.anchorNode),'Backspace missed the section title');
+    assert(!key('Backspace') && rich.querySelector('summary+div').contains(sel.anchorNode),'Backspace crossed into title');
+    sel.collapse(rich.querySelector('summary').firstChild,4);
     key('Enter');
     assert(rich.querySelector('summary+div').contains(sel.anchorNode) && editor.snapshot().body===saved,
         'Backspace and Return changed the original section');
@@ -47,15 +53,50 @@ async function runSectionMarkdownRegression() {
     rich.focus(); sel.collapse(rich.querySelector('summary+div'),0);
     const back=new InputEvent('beforeinput',{inputType:'deleteContentBackward',bubbles:true,cancelable:true});
     rich.dispatchEvent(back);
-    assert(back.defaultPrevented && rich.querySelector('summary').contains(sel.anchorNode),'Empty body was merged into summary');
+    assert(back.defaultPrevented && rich.querySelector('summary+div').contains(sel.anchorNode),'Empty body was merged into summary');
+    sel.collapse(rich.querySelector('summary').firstChild,4);
     rich.dispatchEvent(new InputEvent('beforeinput',{inputType:'insertParagraph',bubbles:true,cancelable:true}));
     document.execCommand('insertText',false,'Back again');
     assert(rich.querySelector('summary+div').textContent==='Back again','Could not type after re-entering body');
+    const returnKey = () => rich.dispatchEvent(new InputEvent('beforeinput',{inputType:'insertParagraph',bubbles:true,cancelable:true}));
+    assert(!returnKey() && rich.querySelector('details').contains(sel.anchorNode),'First Return should stay in section');
+    assert(!returnKey() && rich.querySelector('details').contains(sel.anchorNode),'Second Return should stay inside');
+    document.execCommand('insertText',false,'Inside');
+    assert(rich.querySelector('details').textContent==='TripBack againInside','Repeated Return lost content');
+    open('<details open><summary>Trip</summary><div>Plan</div></details>');
+    const lastSection = rich.querySelector('details'), tail = lastSection.nextElementSibling;
+    assert(tail && !editor.snapshot().body.includes('<p>'),'Missing or persisted exit target');
+    rich.focus(); sel.collapse(lastSection.querySelector('div').firstChild,4);
+    rich.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true,cancelable:true,clientY:Math.ceil(lastSection.getBoundingClientRect().bottom)+5}));
+    assert(tail.contains(sel.anchorNode),'Click below section did not exit');
+    for (const marker of ['-', '*', '+']) {
+      open('<details open><summary>Trip</summary><div>'+marker+'</div></details>');
+      const content = rich.querySelector('summary+div');
+      rich.focus(); sel.collapse(content.firstChild,marker.length);
+      const space = new InputEvent('beforeinput',{inputType:'insertText',data:' ',cancelable:true,bubbles:true});
+      rich.dispatchEvent(space);
+      assert(space.defaultPrevented && content.querySelector('ul > li')?.contains(sel.anchorNode),'Space missed hyphen list');
+      document.execCommand('insertText',false,'Milk');
+      open(editor.snapshot().body);
+      assert(rich.querySelector('summary+div ul > li')?.textContent==='Milk','List lost on reopen');
+    }
     open('<details open><summary>Trip</summary></details><p>Outside</p>');
     rich.focus(); sel.collapse(rich.querySelector('summary').firstChild,4); key('Enter');
     document.execCommand('insertText',false,'Recovered');
     assert(rich.querySelector('summary+div')?.textContent==='Recovered' && rich.lastChild.textContent==='Outside',
         'Return failed to rebuild the deleted body');
+    const multiline = '<details open><summary><strong>Trip</strong></summary><div>First</div><div>Second</div></details>';
+    open(multiline);
+    const group = rich.querySelector('details'), label = group.querySelector('strong');
+    rich.focus(); sel.collapse(label.firstChild,0);
+    assert(!key('Enter') && group.previousElementSibling?.matches('p') && label.contains(sel.anchorNode) && !sel.anchorOffset && group.textContent==='TripFirstSecond',
+      'Return at title start did not move intact section down');
+    const lines = group.querySelector('summary+div').children;
+    sel.setBaseAndExtent(lines[0].firstChild,1,lines[1].firstChild,4);
+    document.dispatchEvent(new Event('selectionchange'));
+    assert(sel.toString().replace(/\s/g,'')==='irstSeco' && key('Backspace') && returnKey(),'Multiline selection intercepted');
+    document.execCommand('insertText',false,'oo');
+    assert(group.textContent==='TripFoond','Multiline replacement lost the title or neighboring characters');
     const count=changes.length;
     open(saved,true); rich.querySelector('summary').click();
     assert(changes.length===count && editor.snapshot().body===saved,'Reading a section saved the note');

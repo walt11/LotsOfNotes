@@ -160,7 +160,15 @@
       } else if (image && available && raster.test(item?.mime)) {
         const img = document.createElement('img');
         const box = window.LotsAttachments?.framing(node.dataset.lonFraming);
-        if (box) {
+        if (window.LotsAttachments?.strokes(node.dataset.lonInk)) {
+          const png = await core.runAttachmentPreview('image',1,1600,Buffer.from(data,'base64'));
+          checkPrivacy(note);
+          const source = new Image();
+          source.src = 'data:image/png;base64,' + png.subarray(4).toString('base64');
+          await source.decode();
+          checkPrivacy(note);
+          img.src = window.LotsAttachments.framedCanvas(source,box || {turns:0},node.dataset.lonInk).toDataURL();
+        } else if (box) {
           const png = await core.runAttachmentPreview('image',1,1600,Buffer.from(data,'base64'),node.dataset.lonFraming);
           checkPrivacy(note);
           img.src = 'data:image/png;base64,' + png.subarray(4).toString('base64');

@@ -153,6 +153,7 @@ async function localClient(core) {
     require('../app/organization.js');
     require('../app/formula.js');
     require('../app/import-upnote.js');
+    require('../app/editor.js');
     require('../app/templates.js');
     window.LotsMarkdown={fromHTML:body=>body}; // Headless fixtures have no browser DOM.
     require('../app/export.js');

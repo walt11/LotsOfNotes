@@ -45,7 +45,7 @@
   function coverMarkup(style, photo = '') {
     if (!coverStyles.has(style)) style = 'blue';
     const design = !photo && !colors.includes(style);
-    const image = design ? '<img class="ln-cover-design" alt="" draggable="false" src="lots/covers/' + style + '.png">' : photo;
+    const image = design ? '<img class="ln-cover-design" alt="" draggable="false" src="lots/covers/' + style + '.webp">' : photo;
     return '<span class="ln-cover" aria-hidden="true" data-color="' + style + '">' + image + '</span>';
   }
 
@@ -1148,6 +1148,7 @@
             id: n.id,
             title: n.title,
             notebookId: n.notebookId,
+            shareId: n.shareId || book(n.notebookId)?.shared,
             body: n.body,
             markup_language: n.markupLanguage,
             is_read_only: n.readOnly || n.trashed
@@ -2947,6 +2948,7 @@
     });
   }
   async function act(action, anchor) {
+    if (action.startsWith('writer:')) return editor?.menuFormat(action.slice(7));
     if (action.startsWith('ancestor-')) {
       const id = action.slice(9);
       if (id!==state.book && book(id)) await openBook(id);
@@ -4273,9 +4275,10 @@
       playVideo:url=>paneIPC?.send('lots:video',url),
       localLink:()=>paneIPC?.invoke('lots:pick-local'),
       copyHeading:link=>require('electron').clipboard.writeText(link),
+      linkDestination:note=>notebookPath(note.notebookId,true),
       async newLinkedNote(title,id) {
         const source=shownNote();
-        if (source?.id!==id || source.shareId || source.readOnly || source.privacyLocked) throw Error('Choose a private note.');
+        if (source?.id!==id || source.shareId || book(source.notebookId)?.shared || source.readOnly || source.privacyLocked) throw Error('Choose a private note.');
         const target=await api.createNote(source.notebookId,title,'',2,'');
         await refresh(); return target;
       },
@@ -4293,12 +4296,12 @@
         clearTimeout(updateListTimer);
         updateListTimer = setTimeout(renderList, 180);
       },
-      async onAttach() {
+      async onAttach(kind) {
         const n = shownNote();
         if (!n || n.readOnly)
           return;
         try {
-          const attachment = await api.pickRichAttachment(n.id);
+          const attachment = await api.pickRichAttachment(n.id,kind==='image');
           if (!attachment)
             return;
           if (state.selected === n.id)

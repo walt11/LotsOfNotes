@@ -584,7 +584,7 @@
         return work;
     }
 
-    async function linkChoices(excludeId) {
+    async function linkChoices(excludeId,term=null) {
         await ready;
         const [items, notebooks] = await Promise.all([
             core.Note.all({ fields: ['id','title','parent_id','updated_time','deleted_time','is_locked','encryption_applied','is_conflict'] }),
@@ -605,11 +605,15 @@
             paths.set(id, path);
             return path;
         }
-        return items.filter(n => n.id !== excludeId && folders.has(n.parent_id) && canAccessNote(n, notebooks) &&
+        const choices = items.filter(n => n.id !== excludeId &&
+            (!term || (n.title || 'Untitled').toLocaleLowerCase().includes(term)) && folders.has(n.parent_id) && canAccessNote(n, notebooks) &&
             window.lotsCanPickNote?.(n.id) !== false && !n.deleted_time &&
             !n.is_conflict && !protectedBody(n)).map(n => ({
                 id: n.id, title: n.title || 'Untitled', notebook: window.lotsLinkPath?.(n.parent_id) || notebookPath(n.parent_id), updatedAt: n.updated_time,
             })).sort((a,b) => b.updatedAt - a.updatedAt || a.title.localeCompare(b.title));
+        if (term===null) return choices;
+        const exact = n=>n.title.trim().toLocaleLowerCase()===term;
+        return choices.sort((a,b)=>Number(exact(b))-Number(exact(a))).slice(0,8);
     }
 
     async function linkTarget(id) {
@@ -849,11 +853,13 @@
     }
 
     const pickedResources = new Map();
-    async function pickRichAttachment(noteId) {
+    async function pickRichAttachment(noteId, imagesOnly=false) {
         await ready;
         const epoch = previewEpoch;
         if (window.LotsPrivacy && (!noteId || !canEdit(await core.Note.load(noteId) || {}))) throw new Error('This note is unavailable.');
-        const paths = await core.bridge.showOpenDialog({ properties: ['openFile'] });
+        const options = { properties:['openFile'] };
+        if (imagesOnly) options.filters=[{name:'Images',extensions:['png','jpg','jpeg','gif','webp','heic','heif','tiff','bmp','avif']}];
+        const paths = await core.bridge.showOpenDialog(options);
         if (!paths?.length) return null;
         return attachPath(noteId,paths[0],epoch);
     }

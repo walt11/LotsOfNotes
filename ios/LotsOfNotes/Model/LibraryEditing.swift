@@ -486,6 +486,17 @@ extension LibraryStore {
       source.title = source.title.replacingOccurrences(of:token,with:value,options:.caseInsensitive)
       source.body = source.body.replacingOccurrences(of:token,with:value,options:.caseInsensitive)
     }
+    let formatter = DateFormatter()
+    formatter.locale = Locale(identifier: "en_US_POSIX")
+    formatter.calendar = Calendar(identifier: .gregorian)
+    for token in ["YYYY","yyyy","YY","MMMM","MMM","MM","M","DD","dd","D","EEEE","EEE","HH","H","hh","h","mm","m","ss","s","a"] {
+      let placeholder = "{{" + token + "}}"
+      guard source.title.contains(placeholder) || source.body.contains(placeholder) else { continue }
+      formatter.dateFormat = ["YYYY":"yyyy","YY":"yy","DD":"dd","D":"d"][token] ?? token
+      let value = formatter.string(from: now)
+      source.title = source.title.replacingOccurrences(of: placeholder, with: value)
+      source.body = source.body.replacingOccurrences(of: placeholder, with: value)
+    }
     try transaction { state in created = try duplicate(source, to: target, in: &state) }
     guard let note = note(id: created) else { throw LibraryError.unavailable }
     return note

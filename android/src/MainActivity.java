@@ -136,12 +136,12 @@ public final class MainActivity extends Activity {
                     String url = r.getUrl().toString();
                     if (url.startsWith(ORIGIN)) {
                         String name = r.getUrl().getPath().substring(1);
-                        if (name.matches("(covers/)?[a-zA-Z0-9_-]+([.]min)?[.](js|css|html|png)")) {
+                        if (name.matches("(covers/)?[a-zA-Z0-9_-]+([.]min)?[.](js|css|html|png|webp)")) {
                             String mime = name.endsWith(".js")
                                 ? "application/javascript"
                                 : name.endsWith(".css")
                                     ? "text/css"
-                                    : name.endsWith(".png") ? "image/png" : "text/html";
+                                    : name.endsWith(".webp") ? "image/webp" : name.endsWith(".png") ? "image/png" : "text/html";
                             try {
                                 return new WebResourceResponse(mime, "UTF-8", context.getAssets().open(name));
                             } catch (IOException ignored) {}
@@ -447,7 +447,7 @@ public final class MainActivity extends Activity {
         full=null;fullCallback.onCustomViewHidden();fullCallback=null;
     }
     private void embed(String url) throws IOException {
-        if (!url.matches("https://(www[.]youtube-nocookie[.]com/embed/[a-zA-Z0-9_-]{11}|player[.]vimeo[.]com/video/[0-9]{5,15})"))
+        if (!url.matches("https://(www[.]youtube-nocookie[.]com/embed/[a-zA-Z0-9_-]{11}|player[.]vimeo[.]com/video/[0-9]{5,15}|geo[.]dailymotion[.]com/player/[a-zA-Z0-9_-]{1,64}[.]html[?]video=[a-zA-Z0-9]{1,32})"))
             throw new IOException();
         // Separate WebView, without editor bridges or local file access.
         WebView player=new WebView(this);

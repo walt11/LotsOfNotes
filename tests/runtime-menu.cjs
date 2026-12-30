@@ -109,6 +109,12 @@ test('the private profile keeps its branded menu across startup, sync updates, a
     assert.equal(revealed,fixture);
     ipcMain.emit('lots:video',event,'https://example.org/untrusted');
     assert.equal(child,undefined);
+    const playerLink='https://geo.dailymotion.com/player/Player123.html?video=xabc123';
+    ipcMain.emit('lots:video',event,playerLink+'&redirect=wrong');
+    assert.equal(child,undefined);
+    ipcMain.emit('lots:video',event,playerLink);
+    assert.equal(child.url,playerLink);
+    child.destroy(); child=undefined;
     const video='https://player.vimeo.com/video/1234567';
     ipcMain.emit('lots:video',event,video);
     assert.equal(child.url,video);
@@ -123,6 +129,11 @@ test('the private profile keeps its branded menu across startup, sync updates, a
     assert.deepEqual(clicked, [['lotsofnotes:menu-action', 'new-note']]);
     const history = menu => {
       const edit = menu.find(m => m.label === 'Edit').submenu;
+      assert.equal(edit.find(m=>m.role==='pasteAndMatchStyle').accelerator,'Command+Shift+V');
+      assert.ok(edit.some(m=>m.label==='Paste from Markdown'));
+      const formatting=menu.find(m=>m.label==='Format').submenu;
+      assert.ok(formatting.some(m=>m.label==='Collapsible Section'));
+      assert.ok(formatting.find(m=>m.label==='Table').submenu.some(m=>m.label==='Insert Column Right'));
       for (const [name, accelerator] of [['Undo','Command+Z'], ['Redo','Command+Shift+Z']]) {
         const item = edit.find(action => action.label === name);
         assert.equal(item.accelerator, accelerator);

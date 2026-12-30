@@ -204,7 +204,9 @@ async function runCodeBlockBrowserRegression(useDatabase = true) {
       enter();
       assert(atCode(), 'Return after the last nonempty line should stay in the code block');
       enter();
-      assert(outside(), 'A second Return at the empty last line did not exit');
+      assert(atCode(), 'A second Return should preserve a blank code line');
+      enter({metaKey:true});
+      assert(outside(), 'Command-Return did not exit');
       assert(body.querySelector('pre').innerText.startsWith('alpha\n\nbeta'), 'Exiting damaged an interior blank line');
       assert(body.lastElementChild.textContent === 'Existing paragraph', 'Exiting removed following text');
 

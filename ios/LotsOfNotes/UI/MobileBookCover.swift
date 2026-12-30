@@ -277,7 +277,7 @@ struct MobileBookCover: View {
                 Image(uiImage: photo).renderingMode(.original).resizable().scaledToFit()
                     .frame(width: width * 1.22, height: width * 1.22)
             } else if photo == nil, (MobileBookCovers.folders.contains(style) || MobileBookCovers.notebooks.contains(style)),
-                      let design = UIImage(named: "covers/" + style + ".png") {
+                      let design = UIImage(named: "covers/" + style + ".webp") {
                 Image(uiImage: design).renderingMode(.original).resizable().scaledToFit()
                     .frame(width: width * 1.25, height: width * 1.29)
                     .shadow(color: .black.opacity(0.14), radius: width > 45 ? 1.65 : 0.4, y: width > 45 ? 1.5 : 0.5)

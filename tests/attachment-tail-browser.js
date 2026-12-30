@@ -147,6 +147,32 @@ async function runAttachmentTailBrowserRegression() {
             }
             throw Error('Missing framed image');
         }
+        await photoAction('Markup…');
+        for (let n=0;n<100 && !document.querySelector('dialog.lon-markup');n++)
+            await new Promise(resolve=>setTimeout(resolve,10));
+        const markup=document.querySelector('dialog.lon-markup');
+        assert(markup?.open,'Photo markup missing');
+        const ink=markup.querySelector('canvas'), area=ink.getBoundingClientRect();
+        assert(area.width>0 && area.height>0,'Photo markup canvas empty');
+        const draw=()=>{
+            for (const [type,f] of [['pointerdown',0.1],['pointermove',0.5],['pointerup',0.9]])
+                ink.dispatchEvent(new PointerEvent(type,{button:0,pointerId:5,clientX:area.left+area.width*f,clientY:area.top+area.height*f}));
+        };
+        draw();
+        markup.querySelector('[aria-label="Undo stroke"]').click();
+        assert(markup.querySelector('[aria-label="Save"]').disabled,'Markup undo left a change');
+        draw();
+        markup.querySelector('[aria-label="Save"]').click();
+        await new Promise(resolve=>setTimeout(resolve,25));
+        const marked=editor.snapshot().body;
+        assert(marked.split('data-lon-ink').length===2 && marked.split(photoId).length===3 &&
+          !marked.includes('data:image'),'Placement-specific photo drawing');
+        await open(marked);
+        await photoAction('Remove markup');
+        await new Promise(resolve=>setTimeout(resolve,25));
+        assert(editor.snapshot().body===pair,'Remove markup did not restore the originals');
+        assert(editor.undo() && editor.snapshot().body===marked,'Undo did not restore ink');
+        await open(pair);
         await photoAction('Crop & Rotate…');
         for (let n=0;n<100 && !document.querySelector('dialog.lon-crop');n++)
             await new Promise(resolve=>setTimeout(resolve,10));
@@ -176,6 +202,13 @@ async function runAttachmentTailBrowserRegression() {
         find('.lon-file-more').click();
         assert(find('[data-size=small]')?.getClientRects().length && !changes.length,'Image sizing menu failed');
         find('[data-size=small]').click();
+        assert(editor.snapshot().body.includes('data-lon-percent="50"'),'Small photo width not saved');
+        find('img')?.click();
+        find('.lon-photo-sizes button:nth-child(2)').click();
+        assert(editor.snapshot().body.includes('data-lon-percent="75"'),'Medium photo width not saved');
+        find('.lon-photo-resize').dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowRight',bubbles:true,cancelable:true}));
+        assert(editor.snapshot().body.includes('data-lon-percent="80"'),'Photo handle did not resize');
+        find('.lon-photo-sizes button:first-child').click();
         const resized=editor.snapshot().body;
         assert(resized.includes('data-lon-attachment-mode="small"') && !resized.includes('lon-file') &&
             resized.includes('On the trail'),'Image size or description lost');

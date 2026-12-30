@@ -7,6 +7,13 @@ configFiles:
   Debug: Configuration/Signing.xcconfig
   Release: Configuration/Signing.xcconfig
 settings:
+  configs:
+    Release:
+      SWIFT_OPTIMIZATION_LEVEL: "-Osize"
+      DEPLOYMENT_POSTPROCESSING: YES
+      STRIP_INSTALLED_PRODUCT: YES
+      STRIP_STYLE: non-global
+      DEBUG_INFORMATION_FORMAT: dwarf-with-dsym
   base:
     SWIFT_VERSION: "5.0"
     IPHONEOS_DEPLOYMENT_TARGET: "17.0"
@@ -36,6 +43,10 @@ targets:
       - path: ../app/vendor/highlight-LICENSE.txt
         buildPhase: resources
       - path: ../app/code-syntax.js
+        buildPhase: resources
+      - path: ../app/find-replace.js
+        buildPhase: resources
+      - path: ../app/find-replace.css
         buildPhase: resources
       - path: ../app/editor.js
         buildPhase: resources

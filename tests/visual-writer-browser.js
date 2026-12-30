@@ -28,7 +28,8 @@ async function runVisualWriterRegression() {
       editor = window.LotsEditor.mount(host,{compactToolbar,onChange:note=>changes.push(note),
         playVideo:url=>{ video=url; }, newLinkedNote:async()=> '4'.repeat(32),
         preference:()=>{}, copyHeading:link=>{copied=link;}, addTag:async tag=>{added=tag;},
-        suggest:async prefix=>[{title:prefix==='#'?'project':'Project notes',id:'2'.repeat(32)}]});
+        suggest:async (prefix,term)=>term==='roadmap' ? Array.from({length:9},(_,i)=>({
+          id:'3'.repeat(32),title:i===8?'Roadmap':'Roadmap '+i})) : [{title:prefix==='#'?'project':'Project notes',id:'2'.repeat(32)}]});
       const q = selector => host.querySelector(selector);
       const tools=q('.lon-tools'), rich=q('.lon-rich'), title=q('.lon-title');
       const control = action => tools.querySelector('[data-writer-action="'+action+'"]');
@@ -136,6 +137,12 @@ async function runVisualWriterRegression() {
         control('more').click();
         const item=q('.lon-format-menu [data-writer-action="'+action+'"]');
         assert(item,'missing action '+action);
+        if (item.hidden) {
+          let group=item.previousElementSibling;
+          while (group && group.dataset.writerAction!=='group') group=group.previousElementSibling;
+          group.click();
+          assert(!item.hidden,'inaccessible action '+action);
+        }
         item.click();
       }
       inParagraph();moreAction('rtl');
@@ -147,26 +154,38 @@ async function runVisualWriterRegression() {
       const saved=editor.snapshot().body;
       open(saved);
       assert(q('hr[data-page-break]'),'page break reopen');
-      open('<p>Draft /date</p>');
+      open('<p>Draft /date and time</p>');
       inParagraph();rich.dispatchEvent(new Event('input'));await tick();
       assert(q('[data-kind="completion"] button')?.textContent==='Date and time','slash suggestion');
       q('[data-kind="completion"] button').click();
       assert(!rich.textContent.includes('/date') && rich.textContent.startsWith('Draft '),'date replacement');
       open('<p>Draft #pro</p>');
-      inParagraph(); rich.dispatchEvent(new Event('input')); await tick();
+      inParagraph(); rich.dispatchEvent(new Event('input')); await new Promise(r=>setTimeout(r,100));
       q('[data-kind="completion"] button').click(); await tick();
       assert(added==='project' && rich.textContent.includes('#project'),'tag completion');
       open('<p>Draft [[Pro</p>');
-      inParagraph();rich.dispatchEvent(new Event('input'));await tick();
+      inParagraph();rich.dispatchEvent(new Event('input'));await new Promise(r=>setTimeout(r,100));
       q('[data-kind="completion"] button').click();await tick();
       assert(editor.snapshot().body.includes(':/'+ '2'.repeat(32)) && !rich.textContent.includes('[['),'inline note link');
+      open('<p>Draft [[Roadmap</p>');
+      inParagraph();rich.dispatchEvent(new Event('input'));await new Promise(r=>setTimeout(r,100));
+      const choices=q('[data-kind="completion"]');
+      assert(choices.firstChild.textContent==='Roadmap' && !choices.textContent.includes('Create Roadmap'),'Exact ninth result');
+      choices.firstChild.click();await tick();
+      assert(editor.snapshot().body.includes(':/'+ '3'.repeat(32)),'Link existing exact title');
       open('<p>Draft [[New title</p>');
-      inParagraph(); rich.dispatchEvent(new Event('input')); await tick();
+      inParagraph(); rich.dispatchEvent(new Event('input')); await new Promise(r=>setTimeout(r,100));
       q('[data-kind="completion"] button').click(); await tick();
       assert(editor.snapshot().body.includes(':/'+ '4'.repeat(32)),'new note target');
       open('<p><a href="https://youtu.be/12345678901">▶ Play video</a></p>');
       q('.lon-rich a').click();
       assert(video==='https://www.youtube-nocookie.com/embed/12345678901','video provider '+String(video)+' '+q('.lon-rich a').outerHTML);
+      open('<p><a href="https://geo.dailymotion.com/player/Player123.html?video=xabc123&amp;tracking=drop">▶ Play video</a></p>');
+      q('.lon-rich a').click();
+      assert(video==='https://geo.dailymotion.com/player/Player123.html?video=xabc123','Filtered Dailymotion player URL');
+      open('<p><a href="https://www.youtube.com/shorts/12345678901">▶ Play video</a></p>');
+      q('.lon-rich a').click();
+      assert(video==='https://www.youtube-nocookie.com/embed/12345678901','Short video');
       open('<h2>Section</h2><p>Text</p>');
       rich.focus();const head=rich.querySelector('h2').firstChild;
       getSelection().setBaseAndExtent(head,2,head,2);

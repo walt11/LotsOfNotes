@@ -23,8 +23,13 @@ with ZipFile(sys.argv[1]) as apk:
     paths = [*Path('android/web').glob('*'), *ios.glob('PhoneWriter.*'), *ios.joinpath('Vendor').glob('*'),
              *Path('app/vendor').glob('*'), Path('app/privacy-policy.txt')]
     paths += [Path('app') / ref for ref in refs if (Path('app') / ref).is_file() and ref != 'portable.js']
+    assert Path('android/web/shell.html').read_text() in html
+    import json
+    assert json.dumps(Path('app/privacy-policy.txt').read_text()) in apk.read('assets/config.js').decode()
+    assert len([n for n in assets if n.startswith('covers/')]) == 48
     for path in paths:
+        if path.name in ('shell.html','privacy-policy.txt'): continue
         assert apk.read('assets/' + path.name) == path.read_bytes(), path
-    for cover in Path('app/covers').glob('*.png'):
+    for cover in Path('app/covers').glob('*.webp'):
         assert apk.read('assets/covers/' + cover.name) == cover.read_bytes(), cover
     print('Verified Android assets, iOS writer, shared editor, licenses and notebook covers.')

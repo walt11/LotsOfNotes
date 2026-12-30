@@ -146,11 +146,7 @@
     // Only copy title, body and language. In particular, do not copy ID, lock,
     // note history, application metadata, invitees, or ownership to the new note.
     if (!canUseNote(note, parents) || !canUseFolder(targetId, parents)) throw new Error('Unlock this item to continue.');
-    const now = new Date();
-    const expand = text => templateSource ? String(text).replace(/\{\{(date|time|datetime)\}\}/gi, (_, token) => {
-      const key = token.toLowerCase();
-      return key === 'date' ? now.toLocaleDateString() : key === 'time' ? now.toLocaleTimeString() : now.toLocaleString();
-    }) : text;
+    const expand = templateSource ? window.LotsEditor.templateExpander() : text => text;
     return window.notesAPI.createNote(targetId, expand(title), expand(body), note.markup_language);
   }
   async function saveFromNote(id, name) {

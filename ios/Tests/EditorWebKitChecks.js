@@ -14,7 +14,7 @@ function run() {
     view.mainFrame.loadHTMLStringBaseURL('<!doctype html><main id="lots-app"></main>',$());
     const start = Date.now();
     while (execute('!!document.getElementById("lots-app")') !== 'true' && Date.now()-start < 3000) tick();
-    for (const file of ['app/editor.css','app/attachments.css','app/table-editor.css','ios/LotsOfNotes/Editor/PhoneWriter.css']) {
+    for (const file of ['app/editor.css','app/find-replace.css','app/attachments.css','app/table-editor.css','ios/LotsOfNotes/Editor/PhoneWriter.css']) {
         const text = ObjC.unwrap($.NSString.stringWithContentsOfFileEncodingError(file,$.NSUTF8StringEncoding,null));
         execute('(()=>{const style=document.createElement("style");style.textContent='+JSON.stringify(text)+';document.head.append(style);})()');
     }
@@ -23,8 +23,8 @@ function run() {
         return Promise.resolve(null);
     }}}};`);
     const files = ['ios/LotsOfNotes/Editor/Vendor/marked.min.js','ios/LotsOfNotes/Editor/Vendor/katex.min.js',
-        'app/markdown.js','tests/section-markdown-browser.js','app/popovers.js','app/inspector.js','app/formula.js','app/xps.js','app/vendor/amr-core.min.js','app/media.js','app/attachments.js','app/table-editor.js',
-        'app/vendor/highlight.min.js','app/code-syntax.js','app/editor.js',
+        'app/markdown.js','tests/section-markdown-browser.js','tests/editor-behavior-browser.js','app/popovers.js','app/inspector.js','app/formula.js','app/xps.js','app/vendor/amr-core.min.js','app/media.js','app/attachments.js','app/table-editor.js',
+        'app/vendor/highlight.min.js','app/code-syntax.js','app/find-replace.js','app/editor.js',
         'ios/LotsOfNotes/Editor/PhoneWriter.js','tests/table-edit-browser.js','tests/attachment-tail-browser.js','tests/code-block-browser.js','tests/text-color-browser.js','tests/editor-protection-browser.js',
         'tests/link-editing-browser.js','tests/editor-undo-browser.js','tests/visual-writer-browser.js'];
     for (const file of files) {
@@ -97,7 +97,9 @@ function run() {
             if (task.textContent) {
                 getSelection().setPosition(task.lastChild,1);
                 document.execCommand('delete');
-            } else {
+                assert(task.querySelector('input')?.checked && !task.textContent.trim(),'Task lost its marker after deleting its label');
+            }
+            {
                 getSelection().setPosition(task,1);
                 const deletion=new InputEvent('beforeinput',{inputType:'deleteContentBackward',cancelable:true,bubbles:true});
                 rich.dispatchEvent(deletion);
@@ -298,6 +300,7 @@ function run() {
         await runEditorProtectionRegression();
         await runEditorUndoRegression(true);
         await runSectionMarkdownRegression();
+        await runEditorBehaviorRegression();
         await runTableEditBrowserRegression(false);
         await runAttachmentTailBrowserRegression();
         await runMediaRegression();

@@ -6,7 +6,17 @@ Your personal top-level **Inbox** stays first in the notebook list. Hiding it in
 
 To format part of a note, select text and tap **Aa** on the formatting bar. Swipe the bar sideways if needed. Choose a font, a size from 8 to 96 px, or both, then tap **Apply**. With no selection, the choice applies when you start typing. **Settings → Writing** controls the default reading and writing style on this device.
 
-In a collapsible section, press Backspace at the start of the body to move to the end of its title. Press Return in the title to enter the body again.
+Backspace stops at the start of a collapsible section’s body. Return before the first title character inserts a line above the section. Return moves any title suffix into the body. Repeated Return stays inside. To continue outside, tap below the section.
+
+Type `[[` and part of a note title to insert a link. Exact titles appear first. Create a linked note from a private notebook to keep the new note private. Find includes collapsed sections and temporarily opens them to show matches. Replace All includes matches in collapsed sections.
+
+Use **More → Tools and preferences → Editor preferences** to change typing shortcuts, checklist behavior, the initial body style, photo and PDF defaults, and text spacing. **More → Tools and preferences → Arrange toolbar** changes the order of the tools. Type `/h2`, `/2x2` or `/date` in the body for quick formatting and insertion. See the [editor behavior guide](../UPNOTE-EDITOR.md).
+
+Place the cursor inside a section, quote or code block to show its **…** menu. Copy or cut the block as a unit, remove the grouping while keeping its contents, or change the background of a quote or section. To resume an earlier numbered list, put the cursor in the later list and choose **More → Continue from the list above**. Select several table cells and press Backspace to clear their contents without removing rows or columns.
+
+Choose **Markup…** from a photo’s menu to draw on that copy in the note. **Remove markup** restores the underlying photo with any crop or rotation still applied. The original attachment stays unchanged. Use **More → Formatting and editing → Find and replace** for a selection of matches or all matches in the current note. See the [editor comparison](../UPNOTE-EDITOR.md) for keyboard behavior and testing limits.
+
+Type `-`, `+` or `*` followed by Space at the start of a line for a bullet list.
 
 Choose **Settings → Appearance → Theme** to change the workspace on this device. **Journal** pairs ruled pages with serif type. **Studio** uses rounded cards and a separate writing sheet. **Terminal** uses a compact monospaced list. **Editorial** gives headlines more space and centers the note title. **Blueprint** uses a drafting grid and outlined controls. Choose **Classic** to restore the original interface. Each design supports light, dark and system brightness. Choose the system writing font to follow the theme’s typography. Changing themes leaves your notes and exported formatting intact.
 
@@ -72,7 +82,7 @@ Swipe horizontally across the formatting bar to reach text styles, colors, table
 
 Code blocks highlight syntax offline as you type. Tap inside a block and use the menu beside **Leave code** to choose a language, switch back to **Auto**, or turn off colors with **Plain text**. Markdown fences keep their language. **Remove code block** converts the contents to body text and keeps indentation. Quotes and collapsible sections offer **Remove quote** and **Ungroup section**.
 
-In the visual editor, Return creates another task. Backspace on an empty task or deleting the last text in a simple task leaves a regular typing line. Deleting part of a label keeps the checkbox and its checked state.
+In the visual editor, Return creates another task. Deleting a label keeps the checkbox and its checked state. Backspace at the start of the task converts it to ordinary text.
 
 ## Markdown and collapsible sections
 

@@ -67,13 +67,40 @@ def desktop_assets(developer_id=False):
     paths = [p for p in (ROOT / 'app').rglob('*') if p.is_file() and not p.name.startswith('.')]
     paths.extend((ROOT / 'scripts/runtime').glob('*.js'))
     paths.append(ROOT / 'scripts/runtime/stable-public.pem')
+    writer_vendor = ROOT / 'ios/LotsOfNotes/Editor/Vendor'
+    paths.extend(writer_vendor / name for name in ('marked.min.js','Editor-Licenses.txt'))
     hashes = {}
     with (app / 'Contents/Resources/app.asar').open('rb') as archive:
         tag, size, _, length = struct.unpack('<4I', archive.read(16))
         header = archive.read(length)
         if tag != 4 or sha(header) != info['ElectronAsarIntegrity']['Resources/app.asar']['hash']:
             raise ValueError('The packaged resource index does not match the signed bundle.')
-        entries = json.loads(header)['files']['lots']
+        files = json.loads(header)['files']
+        def packed(tree):
+            for name, item in tree.items():
+                if 'files' in item:
+                    yield from packed(item['files'])
+                elif 'offset' in item and item['size']:
+                    yield int(item['offset']), name, item
+        end = 0
+        seen = {}
+        for start, name, item in sorted(packed(files), key=lambda e:e[0]):
+            expected = item.get('integrity', {}).get('hash')
+            if start in seen:
+                if not expected or seen[start] != (item['size'], expected):
+                    raise ValueError(f'Conflicting packed range for {name}')
+                continue
+            if start != end or name.endswith('.map'):
+                raise ValueError(f'Unexpected ASAR layout at {name}')
+            archive.seek(8 + size + start)
+            data = archive.read(item['size'])
+            if len(data) != item['size'] or (expected and sha(data) != expected):
+                raise ValueError(f'Corrupt packed file {name}')
+            seen[start] = (item['size'], expected)
+            end += item['size']
+        if archive.seek(0, 2) != 8 + size + end:
+            raise ValueError('Unreferenced trailing data in ASAR')
+        entries = files['lots']
         config = entries['files']['mac-version.json']
         archive.seek(8 + size + int(config['offset']))
         if json.loads(archive.read(config['size'])) != dict(version=APP_VERSION, build=int(APP_BUILD), distribution=developer_id, sparkle=True):
@@ -81,6 +108,8 @@ def desktop_assets(developer_id=False):
         for path in sorted(paths):
             entry = entries
             relative = path.relative_to(ROOT / 'app') if path.is_relative_to(ROOT / 'app') else Path(path.name)
+            if path.parent == writer_vendor:
+                relative = Path('vendor') / path.name
             for part in relative.parts:
                 entry = entry['files'][part]
             archive.seek(8 + size + int(entry['offset']))
@@ -121,8 +150,8 @@ def mobile_assets(app, expected_build=None):
             raise ValueError(f'Mobile asset differs from source: {path.name}')
         hashes[str(path.relative_to(ROOT))] = sha(packaged)
     covers = ROOT / 'app/covers'
-    designs = {path.name for path in covers.glob('*.png')}
-    if not designs or designs != {path.name for path in (app / 'covers').glob('*.png')}:
+    designs = {path.name for path in covers.glob('*.webp')}
+    if len(designs) != 48 or designs != {path.name for path in (app / 'covers').glob('*.webp')}:
         raise ValueError('Unexpected or missing iOS notebook covers.')
     for name in sorted(designs):
         path = covers / name
