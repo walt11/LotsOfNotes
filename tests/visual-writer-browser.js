@@ -91,6 +91,37 @@ async function runVisualWriterRegression() {
       assert(selectedFont?.textContent==='Choose' && selectedFont.style.fontFamily==='Georgia' &&
         selectedFont.style.fontSize==='22px' && rich.textContent==='Choose text','Font selection and reopen');
       host.style.width='390px';
+      const inspectFont = (start,end) => {
+        rich.focus();
+        getSelection().setBaseAndExtent(start,0,end,end.nodeType===3 ? end.length : end.childNodes.length);
+        document.dispatchEvent(new Event('selectionchange'));
+        control('font').click();
+        return q('.lon-font-dialog');
+      };
+      const same = inspectFont(selectedFont,selectedFont);
+      assert(same.querySelector('select').value==='Georgia','reopened selection family');
+      same.querySelector('button').click();
+      const mixed = inspectFont(rich.firstChild,rich.firstChild);
+      assert(mixed.querySelector('select').selectedOptions[0].text==='Mixed','mixed selection');
+      mixed.querySelector('input').value='18';
+      mixed.dispatchEvent(new Event('input'));
+      mixed.requestSubmit();
+      assert(rich.querySelector('span').style.fontFamily==='Georgia' &&
+        !rich.querySelector('span:last-child').style.fontFamily,'size-only edit overwrote families');
+      host.style.setProperty('--writing-font','"Courier New", monospace');
+      open('<p>Inherited</p>');
+      const inherited = inspectFont(rich.firstChild,rich.firstChild);
+      assert(inherited.querySelector('select').value==='Courier New','inherited family');
+      inherited.querySelector('button').click();
+      host.style.removeProperty('--writing-font');
+      open('<p><font face="Georgia">Imported</font></p>');
+      const imported = inspectFont(rich.firstChild,rich.firstChild);
+      assert(imported.querySelector('select').value==='Georgia','legacy font face missing');
+      imported.querySelector('button').click();
+      open('<p><span style="font-family: &quot;源ノ角ゴシック&quot;">Example</span></p>');
+      const local = inspectFont(rich.firstChild,rich.firstChild);
+      assert(local.querySelector('select').value==='源ノ角ゴシック','non-Latin family lost');
+      local.querySelector('button').click();
       host.style.setProperty('--writing-size','30px');
       open('<table><tbody><tr>'+'<td>Item</td>'.repeat(7)+'</tr></tbody></table><p>https://example.org/'+'X'.repeat(150)+'</p><pre>Code</pre>');
       await tick();

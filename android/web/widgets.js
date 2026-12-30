@@ -7,6 +7,7 @@ function eligible(r) {
         !shared(r) &&
         !lib.protected(r) &&
         !r.conflict &&
+        !lib.draft(r) &&
         !templates(lib.get(r.f.parent_id))
     );
 }
@@ -93,6 +94,27 @@ function widgetSettings() {
         list,
     );
 }
+function taskLabel(box) {
+    const label = box.closest('li')?.cloneNode(true);
+    label?.querySelectorAll('ul,ol').forEach(child => child.remove());
+    return label?.textContent.trim() || 'Task';
+}
+const taskCache = new WeakMap();
+function pendingTasks(r) {
+    const cached = taskCache.get(r);
+    if (cached) return cached;
+    const tasks = [];
+    if (+r.f.is_todo && !+r.f.todo_completed) tasks.push({ index: -1, text: nameOf(r) });
+    if (/<(?:input|li)\b|\[ \]/i.test(r.body)) {
+        const html = +r.f.markup_language === 2 ? r.body : marked.parse(r.body);
+        LotsEditor.previewFragment(html).querySelectorAll('input[type=checkbox]').forEach((box,index) => {
+            if (!box.checked) tasks.push({index,text:taskLabel(box)});
+        });
+    }
+    taskCache.set(r,tasks);
+    return tasks;
+}
+
 function widgetLines(r) {
     const html = +r.f.markup_language === 2 ? r.body : marked.parse(r.body);
     const root = LotsEditor.previewFragment(html),
@@ -112,7 +134,7 @@ function widgetLines(r) {
             line(node.textContent);
             continue;
         }
-        const checks = node.querySelectorAll('input[type=checkbox]');
+        const checks = node.matches('input[type=checkbox]') ? [node] : node.querySelectorAll('input[type=checkbox]');
         if (!checks.length) {
             if (node.matches('ol,ul')) {
                 [...node.children].forEach((child, i) =>
@@ -126,8 +148,7 @@ function widgetLines(r) {
             continue;
         }
         for (const c of checks) {
-            const t = c.closest('li')?.textContent || 'Task';
-            line(t, { task: ++task, checked: c.checked });
+            line(taskLabel(c), { task: ++task, checked: c.checked });
         }
     }
     if (lines.length > 1 && lines[0].task == null && lines[0].text.trim() === r.title.trim()) lines.shift();
@@ -172,7 +193,13 @@ async function applyTasks() {
             toast('A widget task changed. Review the latest note.');
             continue;
         }
-        const body = toggleBody(r, new Map(relevant.map((k) => [+k.split('/')[2], tasks[k]])));
+        let body;
+        try {
+            body = toggleBody(r, new Map(relevant.map((k) => [+k.split('/')[2], tasks[k]])));
+        } catch {
+            toast('A widget task changed. Review the latest note.');
+            continue;
+        }
         if (body !== r.body) {
             await lib.change(id, r.title, body, +r.f.markup_language || 1);
             if (current.note === id) render();
@@ -183,23 +210,27 @@ async function applyTasks() {
 }
 
 function toggleBody(r, changes) {
-    let body = r.body;
-    if (+r.f.markup_language === 2) {
-        const doc = new DOMParser().parseFromString(body, 'text/html');
-        const checks = doc.querySelectorAll('input[type=checkbox]');
-        for (const [index, checked] of changes) {
-            const input = checks[index];
-            if (!input) continue;
-            input.toggleAttribute('checked', checked);
-            input.closest('li')?.classList.toggle('checked', checked);
-        }
-        body = doc.body.innerHTML;
-    } else {
-        body = markdownTasks(body, (index) => changes.get(index));
-    }
-    return body;
+    if (+r.f.markup_language === 2) return LotsEditor.toggleTasks(r.body,changes);
+    // A Markdown example in a code block can look exactly like a task.
+    // Verify every visible checkbox before committing a widget action.
+    const preview = text => LotsEditor.previewFragment(marked.parse(text));
+    const before = preview(r.body);
+    const boxes = before.querySelectorAll('input[type=checkbox]');
+    const matches = body => {
+        const after = preview(body);
+        const result = after.querySelectorAll('input[type=checkbox]');
+        return result.length === boxes.length && after.textContent === before.textContent &&
+            [...boxes].every((box,i)=>result[i].checked === (changes.get(i) ?? box.checked));
+    };
+    const body = markdownTasks(r.body, index => changes.get(index));
+    if (matches(body)) return body;
+    // Indented code and nested list items share the same prefix. If the
+    // ordinary mapping is ambiguous, try excluding indented candidates.
+    const flat = markdownTasks(r.body, index => changes.get(index), true);
+    if (flat !== body && matches(flat)) return flat;
+    throw Error('Checklist changed. Open the note to review it.');
 }
-function markdownTasks(body, visit) {
+function markdownTasks(body, visit, skipIndented = false) {
     let i = 0;
     let fence = '';
     return body
@@ -220,6 +251,7 @@ function markdownTasks(body, visit) {
                 fence = marker[1];
                 return line;
             }
+            if (skipIndented && /^(?: {4}|\t)/.test(line)) return line;
             return line.replace(/^(\s*(?:[-*+]|\d+[.)])\s+\[)[ xX](\])(?=\s|$)/, (m, a, b) => {
                 const next = visit(i++, m.at(-2) !== ' ', line.slice(m.length).trim());
                 return next === undefined ? m : a + (next ? 'x' : ' ') + b;

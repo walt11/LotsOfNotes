@@ -259,6 +259,15 @@
   document.getElementById('react-root')?.setAttribute('inert', '');
   window.lotsSetShellActive?.(true);
   const paneIPC = typeof require === "function" ? require("electron").ipcRenderer : null;
+  if (paneIPC && process.resourcesPath) {
+    const helper = require('path').join(process.resourcesPath,'..','MacOS','LotsAttachmentPreview');
+    require('child_process').execFile(helper,['--font-families'],{timeout:8000},(error,result)=>{
+      if (error) return;
+      try { window.LotsFonts.set(JSON.parse(result)); }
+      catch { return; }
+      window.dispatchEvent(new Event('lots-fonts-ready'));
+    });
+  }
   let paneNote = null;
   function dismissPane() {
     if (paneNote) paneIPC.send("lots:writing-pane",null);
@@ -389,7 +398,7 @@
       const home=pathIndex.get(n.notebookId);
       if (!home || home.shared || home.parentId || home.title!=='Inbox' || notebookIds(n).length!==1) return false;
     }
-    if (keys.has('is:today') && new Date(n.updatedAt).toDateString()!==new Date().toDateString()) return false;
+    if (keys.has('is:today') && new Date(n.editedAt || n.updatedAt).toDateString()!==new Date().toDateString()) return false;
     if (keys.has('is:untagged') && n.tags?.length) return false;
     if (keys.has('is:published') && sidebarValue('published.'+n.id)!=='1') return false;
     if (words.some(w=>w.startsWith('tag:'))) {
@@ -1034,7 +1043,7 @@
                   (summary ? '<div class="excerpt' + (searching ? ' match' : '') + '">' + highlightMatch(summary,query.words) + '</div>' : '') +
                   '<div class="ln-meta">' +
                   (status ? '<span role="img" aria-label="'+status+'" title="'+status+'">' + icon(n.conflict ? 'warning' : 'lock') + '</span>' : '') +
-                  dateMarkup(created ? n.createdAt : n.updatedAt, created ? 'Created' : 'Updated', now) +
+                  dateMarkup(created ? n.createdAt : (n.editedAt || n.updatedAt), created ? 'Created' : 'Updated', now) +
                   '</div></button>' + tasks;
             })
             .join('') +
@@ -1369,7 +1378,7 @@
       !state.pendingKnown?'Sync status unavailable':state.pendingIds.has(note.id)||drafts.pending(note.id)?'Waiting to upload':'No pending changes';
     const row=(label,stamp)=>'<p><strong>'+escape(label)+'</strong><br>'+escape(new Date(stamp).toLocaleString())+'</p>';
     const events=(prefs.noteEvents||[]).filter(e=>e.id===note.id).slice(0,40);
-    return modal('Sync activity','<p>'+escape(status)+'</p>'+row('Last edit',note.updatedAt)+
+    return modal('Sync activity','<p>'+escape(status)+'</p>'+row('Last edit',note.editedAt || note.updatedAt)+
       (receipt?row('Latest Joplin sync record',receipt):'')+'<h3>Recent activity on this Mac</h3>'+
       (events.map(e=>row(e.action,e.time)).join('')||'<p>Activity will appear after the next change.</p>'),'Done');
   }
@@ -3480,7 +3489,7 @@
           throw Error('Use the main editor for notes containing attachments or formulas.');
         if(!window.LotsPrivacy.canAccessNote(row.id,row.notebookId))return;
         paneNote={...row};
-        paneIPC.send('lots:writing-pane',{id:row.id,title:row.title,body:row.body,markupLanguage:row.markupLanguage,markup,writing:prefs.writing});
+        paneIPC.send('lots:writing-pane',{id:row.id,title:row.title,body:row.body,markupLanguage:row.markupLanguage,markup,fontFamilies:window.LotsFonts.list(),writing:prefs.writing});
         editor.setReadOnly(true);editor.setStatus('Editing in separate window');
         return;
       }
@@ -4239,7 +4248,7 @@
       onSaved(id, time, sent) {
         logActivity(id,'Saved locally',time);stored();
         if (paneNote?.id===id) {
-          Object.assign(paneNote,{title:sent.title,body:sent.body,markupLanguage:sent.markupLanguage,updatedAt:time});
+          Object.assign(paneNote,{title:sent.title,body:sent.body,markupLanguage:sent.markupLanguage,updatedAt:time,editedAt:sent.editedAt || time});
           if (!drafts.pending(id)) paneIPC.send("lots:writing-pane",{message:"Saved on this Mac"});
         }
         const n = state.notes.find(n => n.id === id);
@@ -4250,7 +4259,7 @@
           if ((sent.body.match(resourceRefs) || []).some(ref => !previous.has(ref))) editor?.refreshAttachments();
         }
         Object.assign(n, {
-          updatedAt: time,
+          updatedAt: time, editedAt: sent.editedAt || time,
           title: sent.title,
           body: sent.body,
           markupLanguage: sent.markupLanguage ?? n.markupLanguage

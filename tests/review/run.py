@@ -51,7 +51,7 @@ def swift(tmp):
     run(["swiftc", "-parse-as-library", "-swift-version", "5", "-D", "JOPLIN_PROTOCOL_CHECKS",
          "-module-cache-path", tmp/"modules", *sorted((IOS/"Sync").glob("*.swift")),
          IOS/"Encryption/JoplinE2EE.swift", *sorted((IOS/"Model").glob("*.swift")),
-         IOS/"Integrations/CaptureRoute.swift", IOS/"UI/LibraryCatalog.swift", path, "-o", tmp/"probe"], tmp)
+         IOS/"Integrations/CaptureRoute.swift", IOS/"Integrations/WidgetNotes.swift", IOS/"UI/LibraryCatalog.swift", path, "-o", tmp/"probe"], tmp)
     print("Swift and SQLite observations")
     print(run([tmp / "probe"], tmp))
 
@@ -59,7 +59,12 @@ def swift(tmp):
 def desktop(tmp):
     src = (ROOT / "tests/joplin-backend.cjs").read_text()
     head = src[:src.index("async function verifyEditor(")]
-    head = head.replace("require('../", "require(process.cwd()+'/").replace("require('./", "require(process.cwd()+'/tests/")
+    # The generated script lives in a disposable directory. Resolve imports
+    # (including require.resolve) and hook paths beside the original fixture.
+    head = """'use strict';
+__dirname = require('node:path').resolve('tests');
+require = require('node:module').createRequire(__dirname + '/joplin-backend.cjs');
+""" + head
     helpers = (ROOT/"tests/library-state.cjs").read_text()
     head += """\nconst vm = require('node:vm');
 const source = fs.readFileSync("app/library-state.js","utf8");\n"""

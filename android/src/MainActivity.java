@@ -260,6 +260,41 @@ public final class MainActivity extends Activity {
         );
     }
 
+    // WebView resolves the named Android families and aliases. Anonymous
+    // fallback files are not selectable CSS families.
+    static JSONArray fontFamilies() {
+        java.util.Set<String> names = new java.util.TreeSet<>();
+        for (String path : new String[]{"/system/etc/fonts.xml", "/system/etc/font_fallback.xml",
+                "/product/etc/fonts_customization.xml", "/system_ext/etc/fonts_customization.xml"}) {
+            try (java.io.FileInputStream stream = new java.io.FileInputStream(path)) {
+                org.xmlpull.v1.XmlPullParser xml = android.util.Xml.newPullParser();
+                xml.setInput(stream, null);
+                while (xml.next() != org.xmlpull.v1.XmlPullParser.END_DOCUMENT) {
+                    if (xml.getEventType() != org.xmlpull.v1.XmlPullParser.START_TAG ||
+                        !("family".equals(xml.getName()) || "alias".equals(xml.getName()))) continue;
+                    String name = xml.getAttributeValue(null,"name");
+                    if (name != null && !name.isEmpty()) names.add(name);
+                }
+            } catch (Exception unavailable) {
+                // Device-dependent files may be absent or inaccessible.
+            }
+        }
+        // XML aliases can intentionally share the system face. Only probe
+        // fallback names on devices that do not expose the catalog.
+        if (names.isEmpty() && android.graphics.Typeface.DEFAULT != null) {
+            for (String name : new String[]{"sans-serif-light", "sans-serif-thin", "sans-serif-medium",
+                    "sans-serif-condensed", "sans-serif-black", "cursive", "casual", "serif-monospace",
+                    "sans-serif-smallcaps", "fantasy"}) {
+                if (!android.graphics.Typeface.DEFAULT.equals(android.graphics.Typeface.create(name,0)))
+                    names.add(name);
+            }
+        }
+        names.add("sans-serif");
+        names.add("serif");
+        names.add("monospace");
+        return new JSONArray(names);
+    }
+
     public final class Bridge {
 
         @JavascriptInterface
@@ -268,6 +303,9 @@ public final class MainActivity extends Activity {
                 try {
                     JSONObject data = new JSONObject(payload);
                     switch (action) {
+                        case "fontFamilies":
+                            reply(id, fontFamilies(), null);
+                            return;
                         case "widgets":
                             NotesWidget.update(MainActivity.this, data.getJSONArray("notes"));
                             reply(id, true, null);

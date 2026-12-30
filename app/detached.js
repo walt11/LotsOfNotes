@@ -19,6 +19,7 @@ const writer=LotsEditor.mount(document.querySelector('main'),{
   onChange:snapshot=>{writer.setStatus('Saving…');writerBridge.send(snapshot);}
 });
 writerBridge.receive(data=>{
+  if (data.fontFamilies) window.LotsFonts.set(data.fontFamilies);
   if (data.action?.startsWith('writer:')) return writer.menuFormat(data.action.slice(7));
   if (data.action === 'writing-settings') return applyWriting(data.writing);
   if (data.action === 'undo' || data.action === 'redo') return LotsEditor.menuHistory(data.action);

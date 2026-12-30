@@ -165,6 +165,30 @@ final class LibraryFlowUITests: XCTestCase {
         XCTAssertTrue(closeRoot.exists)
     }
 
+    @MainActor func testWritingFontSearchAndReopen() {
+        let app = newLibrary()
+        XCTAssertTrue(app.buttons["library.newNote"].waitForExistence(timeout:20))
+        navigateBack(app)
+        app.buttons["Settings"].firstMatch.tap()
+        let picker = app.buttons["settings.font"].firstMatch
+        XCTAssertTrue(picker.waitForExistence(timeout:10))
+        for _ in 0..<3 where !picker.isHittable { app.swipeUp() }
+        picker.tap()
+        let search = app.searchFields.firstMatch
+        XCTAssertTrue(search.waitForExistence(timeout:6))
+        search.tap()
+        search.typeText("Courier New")
+        let choice = app.buttons["font.Courier New"].firstMatch
+        XCTAssertTrue(choice.waitForExistence(timeout:6))
+        choice.tap()
+        XCTAssertTrue(picker.waitForExistence(timeout:8))
+        XCTAssertEqual(picker.value as? String, "Courier New")
+        picker.tap()
+        XCTAssertTrue(choice.waitForExistence(timeout:6))
+        XCTAssertTrue(choice.isSelected)
+        app.buttons["font.System"].firstMatch.tap()
+    }
+
     @MainActor func testWorkspaceThemes() {
         let app = newLibrary()
         XCTAssertTrue(app.buttons["library.newNote"].waitForExistence(timeout:20))

@@ -613,6 +613,20 @@ def exercise_zoom(driver):
                 "Test profiles must never contact the update server")
     assert driver.js("document.querySelector('[data-check]').disabled")
     driver.click('[data-page="writing"]')
+    driver.wait("document.querySelector('#ln-writing-font').options.length > 20", "Mac font catalog missing")
+    assert driver.js("""(() => {
+        const picker=document.querySelector('#ln-writing-font');
+        const names=LotsFonts.list();
+        if (!names.includes('Courier New') || names.some(name=>![...picker.options].some(o=>o.value===name))) return false;
+        picker.value='Courier New';
+        picker.dispatchEvent(new Event('input',{bubbles:true}));
+        return getComputedStyle(document.querySelector('.lon-rich')).fontFamily.includes('Courier New');
+    })()"""), "Writing font was not applied"
+    driver.click('.ln-settings-panel [data-close]')
+    driver.click('#lots-app [data-action="settings"]')
+    driver.click('[data-page="writing"]')
+    assert driver.js("document.querySelector('#ln-writing-font').value==='Courier New'")
+    driver.js("(()=>{const picker=document.querySelector('#ln-writing-font'); picker.value='system'; picker.dispatchEvent(new Event('input',{bubbles:true}))})()")
     driver.click('.ln-settings-panel [data-close]')
     assert driver.js("""document.querySelector('#lots-app').dispatchEvent(
         new WheelEvent('wheel',{bubbles:true,cancelable:true,shiftKey:true,deltaX:80}))"""), "Shift horizontal scroll was intercepted"

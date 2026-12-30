@@ -115,7 +115,7 @@
             notes: notes.map(note => ({
                 id: note.id, title: note.encryption_applied ? 'Encrypted note' : note.title,
                 body: protectedBody(note) ? '' : note.body || '', notebookId: note.parent_id,
-                updatedAt: note.updated_time, createdAt: note.created_time, tags: noteTags.get(note.id) || [],
+                updatedAt: note.updated_time, editedAt: +note.user_updated_time || note.updated_time, createdAt: note.created_time, tags: noteTags.get(note.id) || [],
                 shareId: note.share_id || '', organization: window.LotsOrganization.fields(note),
                 conflict: !!note.is_conflict, conflictOriginalId: note.conflict_original_id || '', canManageConflict: canManageConflict(note, folderParents),
                 protected: protectedBody(note), joplinLocked: !!note.is_locked, deletedAt: note.deleted_time,

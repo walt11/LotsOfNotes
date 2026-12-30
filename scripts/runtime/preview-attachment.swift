@@ -1,5 +1,6 @@
 // Rasterize one local image or PDF page. Input and output are pipes. The
 // renderer cannot supply a filesystem path, and PDF actions are never opened.
+import CoreText
 import CoreGraphics
 import CoreImage
 import Foundation
@@ -7,6 +8,12 @@ import ImageIO
 import Darwin
 
 let arguments = CommandLine.arguments
+// List enabled system and user families without reading any attachment.
+if arguments.count == 2 && arguments[1] == "--font-families" {
+    let families = CTFontManagerCopyAvailableFontFamilyNames() as! [String]
+    FileHandle.standardOutput.write(try JSONEncoder().encode(families))
+    exit(0)
+}
 let inputLimit = 24 * 1024 * 1024
 func reject() -> Never { exit(1) }
 let exporting = arguments.count == 5 && arguments[1] == "image"

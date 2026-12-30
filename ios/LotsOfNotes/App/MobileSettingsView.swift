@@ -1,5 +1,63 @@
 import SwiftUI
 
+enum WritingFonts {
+    static let presets = ["System","Serif","Monospaced"]
+    static var families: [String] {
+        Array(Set(UIFont.familyNames)).filter { !$0.hasPrefix(".") && !presets.contains($0) }
+            .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+    }
+    static func preview(_ name: String, size: CGFloat) -> Font {
+        switch name {
+        case "System": return .system(size:size)
+        case "Serif": return .custom("Georgia",size:size)
+        case "Monospaced": return .system(size:size,design:.monospaced)
+        default: return Font(UIFont(descriptor:UIFontDescriptor(fontAttributes:[.family:name]),size:size))
+        }
+    }
+}
+
+private struct WritingFontPicker: View {
+    @Environment(\.dismiss) private var dismiss
+    @Binding var selection: String
+    @State private var search = ""
+    @State private var names = WritingFonts.families
+
+    // Keep the chosen family beside the defaults on reopen, even in a long catalog.
+    private var visibleFonts: [String] {
+        var result = WritingFonts.presets
+        if !result.contains(selection) && !selection.isEmpty { result.append(selection) }
+        result += names.filter { $0 != selection }
+        return search.isEmpty ? result : result.filter { $0.localizedCaseInsensitiveContains(search) }
+    }
+
+    var body: some View {
+        List(visibleFonts,id:\.self) { name in
+            Button {
+                selection = name
+                dismiss()
+            } label: {
+                HStack {
+                    VStack(alignment:.leading) {
+                        Text(name).foregroundStyle(.primary)
+                        if selection == name && !WritingFonts.presets.contains(name) && !names.contains(name) {
+                            Text("Unavailable on this device").font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    Spacer()
+                    Text("Aa").font(WritingFonts.preview(name,size:20)).accessibilityHidden(true)
+                    if selection == name { Image(systemName:"checkmark") }
+                }
+            }.accessibilityIdentifier("font." + name)
+            .accessibilityAddTraits(selection == name ? .isSelected : [])
+        }
+        .navigationTitle("Font")
+        .searchable(text:$search, prompt:"Search fonts")
+        .onReceive(NotificationCenter.default.publisher(for:UIApplication.didBecomeActiveNotification)) { _ in
+            names = WritingFonts.families
+        }
+    }
+}
+
 struct MobileSettingsView: View {
     @EnvironmentObject private var sync: JoplinSync
     @EnvironmentObject private var privacy: MobilePrivacy
@@ -79,14 +137,15 @@ struct MobileSettingsView: View {
                     }
                 }
                 Section("Writing") {
-                    Picker("Font", selection: $font) { ForEach(["System","Serif","Monospaced"], id: \.self) { Text($0) } }
+                    NavigationLink { WritingFontPicker(selection:$font) } label: { LabeledContent("Font",value:font) }
+                        .accessibilityIdentifier("settings.font").accessibilityValue(font)
                     Stepper("Text size · \(Int(size)) pt", value: $size, in: 12...30)
                     Picker("Line spacing", selection: $spacing) {
                         Text("Compact").tag(1.3); Text("Regular").tag(1.55); Text("Relaxed").tag(1.85)
                     }
                     Picker("Line width", selection: $lineWidth) { Text("Full").tag("Full"); Text("Comfortable").tag("Comfortable") }
                     Text("Field notes\nObservations from the trail")
-                        .font(.system(size:size,design:font == "Serif" ? .serif : font == "Monospaced" ? .monospaced : .default))
+                        .font(WritingFonts.preview(font,size:size))
                         .lineSpacing(max(0,(spacing - 1.2) * size))
                         .frame(maxWidth:lineWidth == "Full" ? .infinity : 300,alignment:.leading)
                     Button("Restore writing defaults") {

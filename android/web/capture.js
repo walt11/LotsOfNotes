@@ -49,6 +49,24 @@ function scanner(newNote = false) {
         handle = -1,
         load = 0;
     const bar = (...kids) => el('div', 'captureBar', ...kids);
+    let header, closed = false;
+    function present(...contents) {
+        modal(...contents);
+        header = sheet.firstElementChild;
+    }
+    const active = () => !closed && !locked && sheet.open &&
+        session === generation && sheet.firstElementChild === header;
+    function discard(ids) {
+        if (ids.length) native('discardScan', { ids }).catch(() => {});
+    }
+    function finishScan() {
+        // A previous dialog's close event can arrive after showModal().
+        if (active()) return;
+        closed = true;
+        sheet.removeEventListener('close', finishScan);
+        discard([...sources]);
+        sources.clear();
+    }
     function paint() {
         const { turns, gray, corners: p } = pages[at];
         const w = image.width,
@@ -107,6 +125,11 @@ function scanner(newNote = false) {
             const files = camera
                 ? [await native('camera', { scan: true })]
                 : await native('pick', { mime: 'image/*', scan: true });
+            if (!active()) {
+                discard((files || []).filter(Boolean).map(f => f.id));
+                finishScan();
+                return;
+            }
             for (const f of files || []) {
                 if (!f) continue;
                 sources.add(f.id);
@@ -120,7 +143,7 @@ function scanner(newNote = false) {
         } finally {
             reading = false;
         }
-        if (sheet.open && !locked) await show();
+        if (active()) await show();
     }
     async function save() {
         if (reading) return;
@@ -130,7 +153,7 @@ function scanner(newNote = false) {
             const pdf = await native('scanPdf', {
                 pages: pages.map((p) => ({ corners: [0, 0, 1, 0, 1, 1, 0, 1], ...p })),
             });
-            if (session !== generation || locked || !sheet.open) return;
+            if (!active()) return;
             close();
             await attach([pdf], newNote);
         } finally {
@@ -150,7 +173,7 @@ function scanner(newNote = false) {
             button('Choose photos', () => add(false)),
         );
         if (!page)
-            return modal(
+            return present(
                 'Scan document',
                 text('Add up to 12 pages. Images are processed on this device.'),
                 addBar,
@@ -173,7 +196,7 @@ function scanner(newNote = false) {
             at = Math.max(0, at - 1);
             return show();
         });
-        modal('Scan document', nav, text('Loading page…'), remove);
+        present('Scan document', nav, text('Loading page…'), remove);
         const img = new Image();
         try {
             img.src = (
@@ -181,14 +204,14 @@ function scanner(newNote = false) {
             ).dataUrl;
             await img.decode();
         } catch {
-            if (ticket === load && sheet.open) modal('Unsupported image', nav, card(remove));
+            if (ticket === load && active()) present('Unsupported image', nav, card(remove));
             return;
         }
-        if (ticket !== load || locked || !sheet.open) return;
+        if (ticket !== load || !active()) return;
         image = img;
         page.corners ??= scanBounds(img);
         paint();
-        modal(
+        present(
             'Scan document',
             nav,
             canvas,
@@ -220,13 +243,7 @@ function scanner(newNote = false) {
             card(button('Insert PDF', save)),
         );
     }
-    sheet.addEventListener(
-        'close',
-        () => {
-            if (sources.size) native('discardScan', { ids: [...sources] }).catch(() => {});
-        },
-        { once: true },
-    );
+    sheet.addEventListener('close', finishScan);
     return show();
 }
 function drawing(newNote = false) {

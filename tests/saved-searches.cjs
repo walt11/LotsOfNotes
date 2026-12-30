@@ -68,4 +68,10 @@ assert.equal(preferences.saved(reopened,'personal').length,1);
 preferences.remove(reopened,'personal',first.id);
 assert.deepEqual(preferences.saved(reopened,'personal'),[]);
 assert.equal(preferences.match(reopened,'work','Launch plan').id,other.id);
+// Sync bookkeeping can advance updatedAt without a user edit.
+const laterSync = {id:'a',updatedAt:30,editedAt:10};
+const laterEdit = {id:'b',updatedAt:20};
+assert.ok(preferences.comparator({field:'updated',direction:'desc'},new Set())(laterSync,laterEdit)>0);
+assert.ok(preferences.comparator({field:'updated',direction:'asc'},new Set())(laterSync,laterEdit)<0);
+assert.ok(preferences.comparator({field:'updated',direction:'desc'},new Set(['a']))(laterSync,laterEdit)<0);
 console.log('PASS: saved search lifecycle, existing local preferences, and independent notebook/tag sort and order across view switches and restart.');

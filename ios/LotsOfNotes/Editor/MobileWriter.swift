@@ -479,6 +479,7 @@ final class MobileWriter: NSObject, ObservableObject, WKNavigationDelegate, WKSc
             ready = true
             retries = 0
             needsReload = false
+            invoke("window.LotsFonts.set(arg)",argument:WritingFonts.families)
             invoke("phoneWriter.preferences(arg)",argument:preferenceValues)
             update(note: current, settings: preferenceValues as? [String:Any] ?? [:])
             replyHandler(nil,nil)

@@ -19,6 +19,9 @@ for file in tests/*.cjs; do
     esac
     check "$NODE" --disable-warning=ExperimentalWarning "$file"
 done
+check "$NODE" --test android/tests/model.cjs android/tests/backup-cipher.cjs android/tests/capture.cjs android/tests/navigation.cjs android/tests/search.cjs
+check osascript -l JavaScript tests/settings-browser.js
+check osascript -l JavaScript tests/desktop-browser.js
 check sh tests/ios-cover-image.sh
 for file in ios/Tests/run-*.sh; do check sh "$file"; done
 check osascript -l JavaScript ios/Tests/EditorWebKitChecks.js

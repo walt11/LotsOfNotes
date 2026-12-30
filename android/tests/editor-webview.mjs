@@ -40,8 +40,103 @@ try{
  const css=['app/editor.css','app/find-replace.css','app/attachments.css','app/table-editor.css','ios/LotsOfNotes/Editor/PhoneWriter.css'].map(f=>readFileSync(f,'utf8')).join('\n')
  await js(`document.head.innerHTML='<meta name="viewport" content="width=device-width,initial-scale=1"><style></style>';document.querySelector('style').textContent=${JSON.stringify(css)};document.body.innerHTML='<main id="lots-app"></main>';window.webkit={messageHandlers:{lotsWriter:{postMessage(){return Promise.resolve(null)}}}};true`)
  for(const f of [...files,'tests/checklist-return-browser.js']) await js(readFileSync(f,'utf8')+'\n;true')
+ for(const file of ['android/web/widgets.js','android/tests/widget-browser.js']) await js(readFileSync(file,'utf8')+'\n;true')
+ console.log(await js('checkWidgetTasks()'))
  for(const name of ['EditorBehavior','SectionMarkdown','ChecklistReturnBrowser','TableEditBrowser','EditorUndo','LinkEditing','VisualWriter','CodeBlockBrowser']) {
   try{console.log(name,await js('run'+name+'Regression('+(name==='EditorUndo')+')')||'PASS')}
   catch(e){console.error(name,e.message.slice(0,300));process.exitCode=1}
  }
+ // Exercise the APK's actual scripts with a memory-only bridge. No package
+ // installation or application data is needed for this test.
+ const asset = name => execFileSync('unzip',['-p','.build/android/LotsOfNotes.apk','assets/'+name],{encoding:'utf8',maxBuffer:8*1024*1024})
+ const html = asset('index.html')
+ const shell = html.split('<body>')[1]?.split('</body>')[0]
+ assert.ok(shell?.includes('id="lots-app"'))
+ await js(`window.frameTest=document.createElement('iframe');document.body.append(frameTest);
+    frameTest.contentDocument.body.innerHTML=${JSON.stringify(shell)};
+    window.injectTest=source=>{const d=frameTest.contentDocument,s=d.createElement('script');s.textContent=source;d.head.append(s);return true};
+    injectTest(\`window.saved={id:'settings'};
+      window.records=new Map([['settings',saved]]);
+      window.StoragePort={read:after=>JSON.stringify([...records.keys()].sort().filter(k=>k>after).map(k=>records.get(k))),commit:json=>{
+        for(const [key,value] of JSON.parse(json)) {
+            if(value==null) records.delete(key);
+            else records.set(key,JSON.parse(value));
+        }
+        window.saved=records.get('settings');
+        return true;
+      }};
+      window.Device={call(id,action){
+        if(action==='ready')window.didStart=true;
+        queueMicrotask(()=>mobile.reply(id,action==='fontFamilies'?['monospace','cursive','serif','sans-serif-condensed']:action==='tasks'?{}:true,null));
+      }};\`)`)
+ for(const [,file] of html.matchAll(/<script defer src="([^"]+)"/g))await js('injectTest('+JSON.stringify(asset(file))+')')
+ const result = await js(`(async()=>{
+    const w=frameTest.contentWindow,d=w.document;
+    for(let i=0;i<40&&!w.didStart;i++)await new Promise(r=>setTimeout(r,25));
+    if(!w.didStart)throw Error('Test startup: '+d.querySelector('#sheet').textContent.slice(0,160));
+    w.settings();
+    const picker=()=>d.querySelector('select[aria-label=Font]');
+    if(!picker() || picker().options.length<7)throw Error('Android settings font catalog');
+    picker().value='sans-serif-condensed';
+    picker().dispatchEvent(new w.Event('change',{bubbles:true}));
+    await new Promise(r=>setTimeout(r,100));
+    if(w.saved.font!=='sans-serif-condensed'||!w.getComputedStyle(d.querySelector('.sampleWriting')).fontFamily.includes(w.saved.font))
+        throw Error('Android writing sample and preference');
+    d.querySelector('#sheet').close();
+    w.settings();
+    if(picker().value!==w.saved.font)throw Error('Android reopened font preference');
+    const root=d.documentElement;
+    const fields={'Theme':'skin','Notebook tree':'tree','Brightness':'brightness','Accent':'accent',
+        'Font':'font','Text size':'size','Line spacing':'leading','Line width':'width','Keep downloaded files':'retention',
+        'Typewriter mode':'typewriter','Read first':'readFirst','Download attachments on open':'auto',
+        'Wi-Fi only for attachments':'wifiOnly','Background sync':'backgroundSync'};
+    let checked=0;
+    for(const [label,key] of Object.entries(fields)){
+        const control=()=>[...d.querySelectorAll('#sheet [aria-label]')].find(e=>e.getAttribute('aria-label')===label);
+        const values=control().options?[...control().options].map(o=>o.value):[true,false];
+        for(const value of values){
+            const el=control(), field=el.options?'value':'checked';
+            el[field]=value;
+            el.dispatchEvent(new w.Event('change',{bubbles:true}));
+            await new Promise(r=>setTimeout(r,5));
+            if(String(w.saved[key])!==String(value))throw Error(label+' did not save '+value);
+            const preview=d.querySelector('.sampleWriting').style;
+            if((key==='skin'||key==='tree') && root.dataset[key]!==value)throw Error(label+' stale style');
+            if(key==='brightness' && value!=='System' && root.classList.contains('night')!==(value==='Dark'))throw Error('Brightness');
+            if(key==='accent' && value!=='#1462ae' && root.style.getPropertyValue('--blue')!==value)throw Error('Accent');
+            if(key==='size' && preview.fontSize!==value+'px')throw Error('Size');
+            if(key==='leading' && preview.lineHeight!==value)throw Error('Spacing');
+            if(key==='width' && preview.width!==(value==='Full'?'100%':'85%'))throw Error('Width');
+            d.querySelector('#sheet').close();
+            w.settings();
+            if(control()[field]!==value)throw Error(label+' did not reopen '+value);
+            checked++;
+        }
+    }
+    d.querySelector('#sheet').close();
+    injectTest('window.fixture={lib,Library}');
+    const {lib,Library}=w.fixture;
+    const parent=await lib.notebook('Fieldwork'), book=await lib.notebook('Hills',parent.id);
+    const a=await lib.note(book.id,'Ridge','<p>Café</p>'), b=await lib.note(book.id,'Later','<p>Other</p>');
+    await lib.tag(a.id,'ideas');
+    await w.setOrg('pin.'+a.id,'1');
+    await w.setOrg('star.'+b.id,'1');
+    await w.go(book.id);
+    const list=()=>Array.from(d.querySelectorAll('#library .entry'));
+    if(list().length!==2||!list()[0].querySelector('.notePin')||!list()[0].textContent.includes('Ridge'))
+        throw Error('Pinned order in notebook');
+    await w.go('quick');
+    if(list().length!==1||!list()[0].textContent.includes('Later')||list()[0].querySelector('.notePin'))
+        throw Error('Quick Access filtering or unexpected pin');
+    await w.go('all','tag:ideas cafe');
+    if(list().length!==1||!list()[0].textContent.includes('Ridge'))throw Error('Combined search');
+    const reopened=new Library();
+    await reopened.init();
+    if(reopened.get(a.id).body!==a.body || reopened.ancestors(reopened.get(a.id)).length!==3 ||
+        reopened.tags(a.id)[0]?.title!=='ideas'||reopened.org['pin.'+a.id]!=='1'||reopened.org['star.'+b.id]!=='1' ||
+        reopened.prefs.width!==w.saved.width)throw Error('Fresh library lost a saved change');
+    frameTest.remove();
+    return 'PASS Android settings font selection, preview and reopening (memory bridge), '+checked+' preference choices, nested notebooks, pins, Quick Access, combined search and library reload';
+ })()`)
+ console.log(result)
 }finally{socket?.close();adb('forward','--remove','tcp:'+port)}

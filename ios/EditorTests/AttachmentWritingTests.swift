@@ -7,6 +7,13 @@ import XCTest
 /// These tests use the HTML, CSS and JavaScript from the built application.
 @MainActor
 final class AttachmentWritingTests: XCTestCase {
+    func testWritingFontCatalog() {
+        let expected = Set(UIFont.familyNames.filter { !$0.hasPrefix(".") })
+        XCTAssertTrue(expected.isSubset(of:Set(WritingFonts.presets + WritingFonts.families)))
+        XCTAssertGreaterThan(WritingFonts.families.count, 10)
+        XCTAssertEqual(Set(WritingFonts.families).count, WritingFonts.families.count)
+    }
+
     func testFindFieldEscapeRouting() {
         let field = NoteFindField.Field()
         var closed = 0
@@ -459,6 +466,12 @@ final class AttachmentWritingTests: XCTestCase {
             const span = content.querySelector('span');
             if (span?.textContent!=='Pack' || span.style.fontSize!=='22px' || span.style.fontFamily!=='Georgia')
                 throw Error('Font formatted the wrong text');
+            sel.selectAllChildren(span);
+            document.dispatchEvent(new Event('selectionchange'));
+            button.click();
+            const reopened = document.querySelector('.lon-font-dialog');
+            if (reopened.querySelector('select').value!=='Georgia') throw Error('Font selection missing');
+            reopened.querySelector('button').click();
             sel.collapse(content,content.childNodes.length);
             if (input('insertParagraph') || !heading.parentNode.contains(sel.anchorNode))
                 throw Error('First Return left the section');

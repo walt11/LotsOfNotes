@@ -5,6 +5,23 @@
 (() => {
   'use strict';
 
+  // Platform catalogs stay local. Store only the chosen family in notes.
+  let families = ['Arial','Avenir','Georgia','Helvetica Neue','Menlo','Palatino','Times New Roman','Verdana'];
+  const validFamily = name => typeof name === 'string' && /^[^\x00-\x1f\x7f]{1,160}$/.test(name) && !name.startsWith('.');
+  function familyCSS(name) {
+    const style = document.createElement('span').style;
+    if (/^[a-z][a-z0-9 -]*$/i.test(name)) style.fontFamily = name;
+    return style.fontFamily || '"' + name.replace(/["\\]/g,'\\$&') + '"';
+  }
+  window.LotsFonts = Object.freeze({
+    set(names) {
+      if (!Array.isArray(names)) return;
+      const list = [...new Set(names.filter(validFamily))].sort((a,b)=>a.localeCompare(b));
+      if (list.length) families = list;
+    },
+    list: () => families.slice(), css: familyCSS, valid: validFamily
+  });
+
   const ID = /^[a-f0-9]{32}$/i;
   const attachmentModes = new Set(['text', 'thumbnail', 'small', 'medium', 'large']);
   const attachmentStyles = new Set(['row','compact','full','preview','audio-button']);
@@ -108,8 +125,9 @@
       out.style.fontSize = s.fontSize;
     if (['pre', 'pre-wrap', 'pre-line'].includes(s.whiteSpace))
       out.style.whiteSpace = s.whiteSpace;
-    if (s.fontFamily && /^[a-z0-9,"' _-]{1,120}$/i.test(s.fontFamily))
-      out.style.fontFamily = s.fontFamily;
+    const family = s.fontFamily || (source.localName === 'font' && source.getAttribute('face'));
+    if (family && /^[\p{L}\p{M}\p{N},"' ._&()+-]{1,180}$/u.test(family))
+      out.style.fontFamily = family;
 
   }
 
@@ -212,7 +230,7 @@
   // Keep sibling body lines in one selection surface instead of separate
   // children of the browser's native disclosure. Never sync the view wrapper.
   const sectionBodies = new WeakSet();
-  function cleanTree(source, purpose, omissions, storageDocument) {
+  function cleanTree(source, purpose, omissions, storageDocument, taskSources) {
     const forDisplay = purpose === 'view';
     const owner = forDisplay ? document : storageDocument || document.implementation.createHTMLDocument('');
     const newFragment = () => owner.createDocumentFragment();
@@ -324,6 +342,7 @@
         }
         const input = owner.createElement('input');
         input.type = 'checkbox';
+        taskSources?.set(input,node);
         const checked = node.checked || node.hasAttribute('checked');
         input.toggleAttribute('checked', checked);
         if (forDisplay) {
@@ -419,6 +438,7 @@
           const state = importedTaskState(node);
           if (state !== null) {
             box = newChecklistBox();
+            taskSources?.set(box,node);
             box.checked = state;
             box.toggleAttribute('checked', state);
             out.prepend(box);
@@ -2209,20 +2229,8 @@
       updateBody();
       reflect();
     });
-    function applyFont(styles) {
-      restoreSelection();
-      const selection = getSelection();
-      if (!selection.rangeCount || !visual.contains(selection.getRangeAt(0).commonAncestorContainer)) return;
-      const range = selection.getRangeAt(0);
-      const excluded = 'pre,code,[contenteditable=false],[data-lon-formula],[data-lon-attachment-ui]';
-      if (range.collapsed) {
-        const node = range.startContainer;
-        if ((node.parentElement?.closest(excluded)) || node.closest?.(excluded)) return;
-        nextFont = {node,offset:range.startOffset,styles:{...(atFontCaret() && nextFont.styles),...styles}};
-        return;
-      }
-      // Format text runs separately so a selection can cross links, list
-      // items and paragraphs without flattening them or touching attachments.
+    const excluded = 'pre,code,[contenteditable=false],[data-lon-formula],[data-lon-attachment-ui]';
+    function fontRuns(range) {
       const runs = [];
       const root = range.commonAncestorContainer;
       const walker = document.createTreeWalker(root,NodeFilter.SHOW_TEXT);
@@ -2232,6 +2240,22 @@
         const to = node === range.endContainer ? range.endOffset : node.length;
         if (to > from) runs.push({node,from,to});
       }
+      return runs;
+    }
+    function applyFont(styles) {
+      restoreSelection();
+      const selection = getSelection();
+      if (!selection.rangeCount || !visual.contains(selection.getRangeAt(0).commonAncestorContainer)) return;
+      const range = selection.getRangeAt(0);
+      if (range.collapsed) {
+        const node = range.startContainer;
+        if ((node.parentElement?.closest(excluded)) || node.closest?.(excluded)) return;
+        nextFont = {node,offset:range.startOffset,styles:{...(atFontCaret() && nextFont.styles),...styles}};
+        return;
+      }
+      // Format text runs separately so a selection can cross links, list
+      // items and paragraphs without flattening them or touching attachments.
+      const runs = fontRuns(range);
       if (!runs.length) return;
       markBody();
       for (const run of runs) {
@@ -2262,14 +2286,24 @@
       const family = plain('select'), size = plain('input');
       const faceLabel = plain('label','','Font'), sizeLabel = plain('label','','Size (px)');
       const sample = plain('div','lon-font-sample','Aa  The quick brown fox');
-      const anchor = savedRange?.startContainer;
+      const runs = savedRange && !savedRange.collapsed ? fontRuns(savedRange) : [];
+      const anchor = runs[0]?.node || savedRange?.startContainer;
       const current = getComputedStyle(anchor?.nodeType === Node.ELEMENT_NODE ? anchor : anchor?.parentElement || visual);
-      family.append(new Option('Keep current',''));
-      for (const name of ['System','Arial','Avenir','Georgia','Helvetica Neue','Menlo','Palatino','Times New Roman','Verdana']) {
-        const option = new Option(name,name === 'System' ? '-apple-system' : name);
-        option.style.fontFamily = option.value;
+      const firstFamily = css => css.match(/^\s*(?:"([^"]+)"|'([^']+)'|([^,]+))/)?.slice(1).find(Boolean)?.trim() || '';
+      const key = name => /^(?:-apple-system|system-ui|BlinkMacSystemFont)$/i.test(name) ? 'system' : name.toLowerCase();
+      const active = firstFamily((atFontCaret() && nextFont.styles.fontFamily) || current.fontFamily);
+      const mixed = runs.some(({node})=>key(firstFamily(getComputedStyle(node.parentElement).fontFamily)) !== key(active));
+      family.append(new Option(mixed ? 'Mixed' : 'Keep current',''));
+      const names = new Map([['system','System']]);
+      for (const name of families) names.set(key(name),name);
+      if (!mixed && validFamily(active) && !names.has(key(active))) names.set(key(active),active);
+      for (const [id,name] of names) {
+        const option = new Option(name,id === 'system' ? '-apple-system' : name);
         family.append(option);
+        if (!mixed && id === key(active)) option.selected = true;
       }
+      // Preselection is informational. A size-only edit must preserve inheritance.
+      const initial = family.value;
       Object.assign(size,{type:'number',min:'8',max:'96',step:'1',placeholder:String(Math.round(parseFloat(current.fontSize)))});
       faceLabel.append(family);
       sizeLabel.append(size);
@@ -2278,13 +2312,13 @@
       cancel.onclick = () => {closeDialog();restoreSelection();};
       apply.type = 'submit';
       const choices = () => ({
-        ...(family.value && {fontFamily:family.value}),
+        ...(family.value && family.value !== initial && {fontFamily:family.value === '-apple-system' ? family.value : familyCSS(family.value)}),
         ...(size.value && {fontSize:size.value+'px'})
       });
       panel.oninput = () => {
-        sample.style.fontFamily = family.value || current.fontFamily;
+        sample.style.fontFamily = choices().fontFamily || current.fontFamily;
         sample.style.fontSize = size.value && size.validity.valid ? size.value+'px' : current.fontSize;
-        apply.disabled = !(family.value || size.value) || !size.validity.valid;
+        apply.disabled = !Object.keys(choices()).length || !size.validity.valid;
       };
       panel.onsubmit = event => {
         event.preventDefault();
@@ -4486,6 +4520,32 @@
     revealHeading,
     revealForFind(section) { revealed.add(section); section.open=true; },
     foldAfterFind(section) { if (revealed.delete(section)) section.open=false; },
+    // The visible checklist may include synthesized markers and omit hidden
+    // inputs. Map each marker directly to the original inert source element.
+    toggleTasks(html,changes) {
+      const template = document.createElement('template');
+      template.innerHTML = html;
+      const sources = new WeakMap();
+      const view = cleanTree(template.content,'view',undefined,undefined,sources);
+      const boxes = view.querySelectorAll('input[type=checkbox]');
+      let changed = false;
+      for (const [index,checked] of changes) {
+        const box = boxes[index], source = sources.get(box);
+        if (!source) throw Error('Checklist changed. Open the note to review it.');
+        if (box.checked === checked) continue;
+        changed = true;
+        if (source.localName === 'input') {
+          source.toggleAttribute('checked',checked);
+          source.closest('li')?.classList.toggle('checked',checked);
+        } else {
+          source.classList.toggle('checked',checked);
+          if (source.hasAttribute('data-list')) source.setAttribute('data-list',checked?'checked':'unchecked');
+          if (source.hasAttribute('data-checked') || source.parentElement?.hasAttribute('data-checked'))
+            source.setAttribute('data-checked',String(checked));
+        }
+      }
+      return changed ? template.innerHTML : html;
+    },
     previewFragment(html) {
       return cleanTree(inertHTML(html), 'view');
     }

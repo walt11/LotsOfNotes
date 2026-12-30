@@ -286,6 +286,8 @@ function run() {
             }
         }
         assert(surfaces.size===10,'Missing light or dark theme surfaces '+Array.from(surfaces));
+        phoneWriter.preferences({size:16,leading:1.5,font:'Courier New'});
+        assert(getComputedStyle(rich).fontFamily.includes('Courier New'),'Custom family ignored');
         phoneWriter.preferences({size:44,leading:1.3,font:'System',accent:'#864A92'});
         assert(getComputedStyle(rich).fontSize==='44px' && document.documentElement.style.getPropertyValue('--accent')==='#864A92',
             'Writer ignored Dynamic Type or accent');

@@ -284,6 +284,7 @@ class Library {
         }
     }
     index() {
+        this.tagLinks = null;
         this.org = Object.create(null);
         this.times = Object.create(null);
         for (const r of this.rows.values()) {
@@ -333,6 +334,7 @@ class Library {
             const old = this.get(item.id);
             if (item.remove) this.rows.delete(item.id);
             else this.rows.set(item.id, item);
+            if (item.type === 6 || old?.type === 6) this.tagLinks = null;
             changed ||= item.type === 2 || old?.type === 2;
         }
         if (changed) this.index();
@@ -464,10 +466,18 @@ class Library {
         this.db?.journal?.(id, '');
     }
     tags(id) {
-        return this.all(6)
-            .filter((t) => t.f.note_id === id && !t.removed)
-            .map((t) => this.get(t.f.tag_id))
-            .filter(Boolean);
+        // Searches and the sidebar read many notes in one frame. Build once
+        // per link revision and resolve the current tag on each lookup.
+        if (!this.tagLinks) {
+            const links = new Map();
+            for (const {f} of this.all(6)) {
+                if (!links.has(f.note_id)) links.set(f.note_id,new Set());
+                links.get(f.note_id).add(f.tag_id);
+            }
+            this.tagLinks = links;
+        }
+        return Array.from(this.tagLinks.get(id) || [], key=>this.get(key))
+            .filter(tag=>tag?.type === 5 && !tag.removed);
     }
     async tag(id, name) {
         name = name.trim().toLowerCase().replace(/^#/, '');

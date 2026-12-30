@@ -1278,8 +1278,10 @@ test('portable Android exports skip code examples and include the actual attachm
     const body = '~~~md\n![](:/'+example.id+')\n~~~~\n![](:/'+picture.id.toUpperCase()+')\n![](:/'+picture.id+')';
     const note = await db.note(folder.id,'Export',body,1);
     const reads = [];
+    let onRead, packed = 0;
     const native = async (method,data) => {
-        if (method === 'exists') { reads.push(data.id); return true; }
+        if (method === 'exists') { reads.push(data.id); await onRead?.(); return true; }
+        packed++;
         assert.equal(method,'pack');
         return data.pkg;
     };
@@ -1290,6 +1292,11 @@ test('portable Android exports skip code examples and include the actual attachm
     assert.deepEqual(reads,[picture.id]);
     assert.deepEqual(exported.files.map(f=>f.id),[picture.id]);
     assert.equal(exported.notes[0].source,body);
+    onRead = () => db.change(note.id,'Edited',body,1);
+    await assert.rejects(pack([note]), /changed/);
+    onRead = undefined;
+    await assert.rejects(pack([note]), /changed/);
+    assert.equal(packed,1);
 });
 
 test('per-note receipts survive saves and stay out of the Joplin item', async () => {
@@ -1592,4 +1599,26 @@ test('personal Inbox precedes manual order without moving nested, shared or tag 
     const rows = [make(2,'Z'),make(2,'Inbox',{parent_id:'nested'}),make(2,'Inbox',{share_id:'shared'}),
         make(5,'Inbox'),make(2,'A'),make(2,'Inbox')];
     assert.deepEqual([...rows].sort(inboxFirst),[rows.at(-1),...rows.slice(0,-1)]);
+});
+
+test('tag lookup refreshes on committed links and never shows removed or duplicate tags', async () => {
+    const db = new Library();
+    let success = true;
+    db.db = { commit: () => success };
+    const tag = make(5,'project');
+    const link = make(6,'',{note_id:'n',tag_id:tag.id});
+    const copy = make(6,'',{...link.f});
+    assert.deepEqual(db.tags('n'),[]);
+    await db.save(tag,link,copy);
+    assert.deepEqual(db.tags('n'),[tag]);
+    await db.save({...tag,removed:true});
+    assert.deepEqual(db.tags('n'),[]);
+    await db.save(tag,{...link,removed:true});
+    assert.deepEqual(db.tags('n'),[tag]);
+    success = false;
+    assert.throws(()=>db.save({id:copy.id,remove:true}),/Local save failed/);
+    assert.deepEqual(db.tags('n'),[tag]);
+    success = true;
+    await db.save({id:copy.id,remove:true});
+    assert.deepEqual(db.tags('n'),[]);
 });

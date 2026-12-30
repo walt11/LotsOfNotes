@@ -18,6 +18,7 @@ public final class LibraryJob extends JobService {
     static LibraryJob running;
     static int serial;
     final Handler main = new Handler(Looper.getMainLooper());
+    private Runnable timeout;
     JobParameters params;
     WebView worker;
     int token;
@@ -151,7 +152,8 @@ public final class LibraryJob extends JobService {
         params = p;
         token = ++serial;
         int expected = token;
-        main.postDelayed(() -> complete(expected, true), 110000);
+        timeout = () -> complete(expected, true);
+        main.postDelayed(timeout, 110000);
         if (a != null) {
             a.js("mobile.job(" + token + "," + (p.getJobId() == TASKS) + ")");
         } else {
@@ -175,7 +177,10 @@ public final class LibraryJob extends JobService {
     }
 
     private void release() {
-        main.removeCallbacksAndMessages(null);
+        // A different job may already have a retry acknowledgement queued.
+        // Its callback must survive cleanup. Worker replies check their token.
+        if (timeout != null) main.removeCallbacks(timeout);
+        timeout = null;
         if (worker != null) {
             worker.destroy();
             worker = null;

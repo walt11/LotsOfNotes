@@ -141,7 +141,7 @@
       const pin = Number(pinned.has(b.id)) - Number(pinned.has(a.id));
       if (pin) return pin;
       const difference = value.field === 'title' ? (a.title || 'Untitled').localeCompare(b.title || 'Untitled', undefined, {numeric:true})
-        : value.field === 'created' ? a.createdAt - b.createdAt : a.updatedAt - b.updatedAt;
+        : value.field === 'created' ? a.createdAt - b.createdAt : (a.editedAt || a.updatedAt) - (b.editedAt || b.updatedAt);
       return sign * difference || a.id.localeCompare(b.id);
     };
   }

@@ -1,4 +1,6 @@
 (async()=>{const c = readStockModels();await localClient(c);
+require('../app/portable-format.js');require('../app/portable.js');
+window.LotsPrivacy={status:()=>({appLocked:false}),canAccessNote:()=>true,canAccessFolder:()=>true,isProtected:()=>false,isNoteProtected:()=>false};
 
 const root = path.join(loaderDir,'UpNoteDemo'); fs.mkdirSync(root);
 fs.writeFileSync(path.join(root,"Alpha.html"), '<div class="shine-editor"><h1>Alpha</h1><ul data-checked="false"><li>Buy tea</li></ul><ul><li data-checked="true"><input type="checkbox" checked>Buy coffee</li></ul><a href="Beta.html#chapter">Backlink</a></div>');

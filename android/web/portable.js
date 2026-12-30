@@ -12,7 +12,23 @@ async function ensureLocal(r) {
         checked(await server('binary', { id: r.id, size: +r.f.size }));
     }
 }
+function verifySelection(rows) {
+    for (const r of rows) {
+        if (lib.get(r.id) !== r) throw Error('Selection changed. Reopen Export.');
+        if (r.type !== 1 || lib.trash(r) || lib.protected(r) || shared(r) || !lib.visible(r) || r.conflict)
+            throw Error('Only private, unprotected notes can be exported.');
+    }
+}
 async function pack(rows, password = "") {
+    verifySelection(rows);
+    const sources = new Set();
+    const verifySources = () => {
+        verifySelection(rows);
+        for (const item of sources) {
+            if (lib.get(item.id) !== item || lib.protected(item) || shared(item) || !lib.visible(item))
+                throw Error('A notebook or file changed. Reopen Export.');
+        }
+    };
     const pkg = { format: 'LotsOfNotes/1', books: [], notes: [], files: [], external: [] },
         external = new Set();
     const folders = new Set(),
@@ -32,6 +48,7 @@ async function pack(rows, password = "") {
                 throw Error('Notebook unavailable.');
             for (const b of lib.ancestors(book).reverse()) {
                 if (folders.has(b.id)) continue;
+                sources.add(b);
                 folders.add(b.id);
                 pkg.books.push({ id: b.id, title: b.title, parent: b.f.parent_id || '' });
             }
@@ -43,6 +60,7 @@ async function pack(rows, password = "") {
             if (!f) throw Error('Missing attachment or note. Sync and try again.');
             if (f.type !== 4 || files.has(id)) continue;
             if (shared(f) || +f.f.is_locked) throw Error('A file is protected or shared.');
+            sources.add(f);
             await ensureLocal(f);
             files.add(id);
             pkg.files.push({
@@ -82,11 +100,13 @@ async function pack(rows, password = "") {
     LotsPortableFormat.validate(pkg);
     // Exercise the real import mapping with fresh IDs, detached from the active
     // profile. Native code separately reopens and authenticates the finished ZIP.
+    verifySources();
     const check = new Library();
     check.db = { commit: () => true };
     await restoreRows({ ...pkg, files: pkg.files.map(f => ({ ...f, key: uid(), size: +lib.get(f.id).f.size })) }, check);
     if (check.all(1).length !== pkg.notes.length || check.all(4).length !== pkg.files.length ||
         check.all(1).some(n => !check.get(n.f.parent_id))) throw Error('Backup restore validation failed.');
+    verifySources();
     return native('pack', { pkg, password });
 }
 function exportCount(n, label) {
@@ -180,6 +200,7 @@ function portableExport(rows, markdownOnly = false, password) {
         async () => {
             const handle = markdownOnly ? await markdownArchive(rows) : await pack(rows, password);
             try {
+                verifySelection(rows);
                 if (!locked)
                     await native('save', { title: 'LotsOfNotes.zip', mime: 'application/zip', handle });
             } finally {

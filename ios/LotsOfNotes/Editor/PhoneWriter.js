@@ -354,7 +354,9 @@
                 style.setProperty('--active','color-mix(in srgb, var(--paper), var(--accent) 15%)');
                 style.setProperty('--hover','color-mix(in srgb, var(--paper), var(--accent) 8%)');
             }
-            style.setProperty('--writing-font',values.font==='Serif'?'Georgia,serif':values.font==='Monospaced'?'ui-monospace,monospace':'-apple-system,sans-serif');
+            style.setProperty('--writing-font',values.font==='Serif'?'Georgia,serif':values.font==='Monospaced'?'ui-monospace,monospace':
+                values.font && values.font !== 'System' && window.LotsFonts.valid(values.font) ?
+                    window.LotsFonts.css(values.font) : '-apple-system,sans-serif');
             style.setProperty('--writing-leading',String(Math.max(1,Math.min(2.5,values.leading))));
             style.setProperty('--writing-max',values.width==='Comfortable'?'680px':'none');
             autoDownload=values.auto!==false;window.dispatchEvent(new Event('lots-download-preference'));

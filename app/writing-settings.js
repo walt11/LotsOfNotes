@@ -18,7 +18,7 @@
       autoWidth:typeof stored.autoWidth === 'boolean' ? stored.autoWidth : !Number.isFinite(stored.lineLength),
       showTutorials:stored.showTutorials === true,
       horizontalScroll:stored.horizontalScroll === true,
-      font:Object.hasOwn(fonts, stored.font) ? stored.font : defaults.font,
+      font:(Object.hasOwn(fonts, stored.font) || window.LotsFonts?.valid(stored.font)) ? stored.font : defaults.font,
       size:Math.round(number(stored.size, 12, 26, defaults.size)),
       leading:number(stored.leading, 1, 2, defaults.leading),
       paragraph:number(stored.paragraph, 0, 1.2, defaults.paragraph),
@@ -43,7 +43,7 @@
     const style = root.style;
     style.setProperty('--writing-max', values.autoWidth || values.lineLength === 17 ? 'none' : (480 + 40 * values.lineLength) + 'px');
     style.setProperty('--writing-margin', values.autoWidth ? 'clamp(16px,3vw,32px)' : '12px');
-    style.setProperty('--writing-font', fonts[values.font]);
+    style.setProperty('--writing-font', Object.hasOwn(fonts,values.font) ? fonts[values.font] : window.LotsFonts.css(values.font));
     style.setProperty('--writing-size', values.size + 'px');
     style.setProperty('--writing-leading', String(values.leading));
     style.setProperty('--writing-paragraph', values.paragraph + 'em');
@@ -176,6 +176,18 @@
         paragraph.textContent = policy ? lines.join('\n') : 'Open the public version below to read the policy.';
         article.append(paragraph);
       }
+      const fontPicker = overlay.querySelector('#ln-writing-font');
+      function populateFonts() {
+        const selected = normalize(get()).font;
+        const names = window.LotsFonts?.list() || [];
+        while (fontPicker.options.length > 4) fontPicker.remove(4);
+        for (const name of names) fontPicker.append(new Option(name,name));
+        if (!Object.hasOwn(fonts,selected) && !names.includes(selected))
+          fontPicker.append(new Option(selected + ' (unavailable)',selected));
+        fontPicker.value = selected;
+      }
+      populateFonts();
+      window.addEventListener('lots-fonts-ready',populateFonts);
       openPanel = overlay;
       const peers = [...root.children].filter(child => child instanceof HTMLElement && !child.inert);
       peers.forEach(child => { child.inert = true; });
@@ -228,6 +240,7 @@
         clearUndo();
         window.removeEventListener('lots-privacy-change', close);
         releaseAccount();
+        window.removeEventListener('lots-fonts-ready',populateFonts);
         overlay.remove(); openPanel = null;
         peers.forEach(child => { child.inert = false; });
         if (previous?.isConnected) previous.focus({preventScroll:true});
@@ -287,7 +300,14 @@
           check.textContent = info.sparkle ? (info.waiting ? 'Finish Saving…' : info.available ? 'View Update…' : 'Check for Updates') : info.ready && info.busy ? 'Restarting…' : info.ready ? 'Restart and Update' : info.available && !info.busy ? 'Download Update' : 'Check for Updates';
           check.onclick = () => refreshUpdates(info.ready ? 'restart' : 'check');
           updateTimer = setTimeout(() => refreshUpdates(),info.busy ? 500 : 3000);
-        } catch { status.textContent = 'Unable to load or save update settings.'; }
+        } catch {
+          if (id !== request || !overlay.isConnected || category !== 'updates') return;
+          status.textContent = 'Unable to load or save update settings.';
+          for (const box of overlay.querySelectorAll('[data-update]')) box.disabled = true;
+          check.textContent = 'Retry';
+          check.disabled = false;
+          check.onclick = () => refreshUpdates();
+        }
       }
       for (const box of overlay.querySelectorAll('[data-update]'))
         box.onchange = () => refreshUpdates(box.dataset.update,box.checked);

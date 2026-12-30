@@ -300,6 +300,7 @@ struct NoteEditorView<LibraryActions: View>: View {
             Button { writer.find(search,backwards:false) } label: { Label("Next result",systemImage:"chevron.down").frame(minWidth:44,minHeight:44).contentShape(Rectangle()) }
                 .keyboardShortcut("g", modifiers: .command)
             Button(action: closeFind) { Label("Close find",systemImage:"xmark").frame(minWidth:44,minHeight:44).contentShape(Rectangle()) }
+                .keyboardShortcut(.cancelAction)
         }.labelStyle(.iconOnly).textFieldStyle(.roundedBorder).padding(.horizontal,12)
             .onChange(of: search) { _, query in writer.searchChanged(query) }
             .fixedSize(horizontal:false, vertical:true)
@@ -540,6 +541,10 @@ struct NoteFindField: UIViewRepresentable {
         view.borderStyle = .roundedRect; view.autocapitalizationType = .none
         view.font = .preferredFont(forTextStyle: .body); view.adjustsFontForContentSizeCategory = true
         view.autocorrectionType = .no; view.returnKeyType = .search; view.delegate = view
+        view.spellCheckingType = .no
+        view.smartDashesType = .no
+        view.smartQuotesType = .no
+        view.inlinePredictionType = .no
         view.addTarget(view, action: #selector(Field.editingChanged), for: .editingChanged)
         view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         return view

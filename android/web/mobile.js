@@ -265,7 +265,9 @@ const shortDate = (ms) =>
         : date(ms);
 async function go(scope, query = '') {
     if (busy) return toast('Finishing sync…');
+    const origin = current;
     await flush();
+    if (locked || origin !== current) return;
     stack.push({ ...current, scroll: library.scrollTop });
     current = { scope, query };
     render();
@@ -292,7 +294,9 @@ async function back() {
         return;
     }
     if (!stack.length) return native('home');
+    const origin = current;
     await flush();
+    if (locked || origin !== current) return;
     current = stack.pop();
     render();
     if (prefs.unreadable?.length || needsSync) scheduleSync();
@@ -459,9 +463,16 @@ function tree(nav = $('#nav'), library = $('#library')) {
     const plus = tool('plus', 'New notebook', () => newBook());
     plus.className = 'extra';
     row('shelf', 'shelf', 'Notebooks', null, 0, null, null, plus);
+    const descendants = new Map();
+    for (const book of folders) {
+        if (!shown(book)) continue;
+        const parent = book.f.parent_id || '';
+        if (!descendants.has(parent)) descendants.set(parent,[]);
+        descendants.get(parent).push(book);
+    }
     function children(parent, depth, branch) {
         const list = ordered(
-            folders.filter((r) => (r.f.parent_id || '') === parent && shown(r)),
+            descendants.get(parent) || [],
             'tree.' + (parent || prefs.space),
         );
         list.forEach((r, i) => {
@@ -480,7 +491,7 @@ function tree(nav = $('#nav'), library = $('#library')) {
                 nameOf(r),
                 all.filter((n) => members(n, r.id)).length,
                 depth,
-                folders.some((b) => b.f.parent_id === r.id) ? { open, fn: expand } : null,
+                descendants.has(r.id) ? { open, fn: expand } : null,
                 null,
                 null,
                 prefs.tree === 'color' ? tint : null,
@@ -492,8 +503,9 @@ function tree(nav = $('#nav'), library = $('#library')) {
     row('shared', 'shared', 'Shared Notebooks');
     row('tags', 'tags', 'Tags', null, 0, fold('showTags'), fold('showTags').fn);
     if (prefs.showTags) {
+        const usedTags = new Set(all.flatMap(n=>lib.tags(n.id)));
         const tags = ordered(
-            lib.all(5).filter((t) => shown(t) && all.some((n) => lib.tags(n.id).includes(t))),
+            lib.all(5).filter((t) => shown(t) && usedTags.has(t)),
             'labels.' + prefs.space,
         );
         if (!tags.length) library.append(text('No tags in this space'));
@@ -664,10 +676,16 @@ function sortKey() {
         (r?.type === 2 ? 'book:' + r.id : r?.type === 5 ? 'tag:' + prefs.space + ':' + r.id : 'default')
     );
 }
+function editedAt(row) {
+    return +row.f.user_updated_time || +row.f.updated_time;
+}
 function results(id=current.scope, raw=current.query, countOnly=false) {
-    const query = (raw || '').toLowerCase(), r = lib.get(id);
+    const {words, keys} = LotsSearches.parse(raw);
+    const tags = words.filter(w=>w.startsWith('tag:')).map(w=>w.slice(4).replaceAll('%20',' '));
+    const terms = words.filter(w=>!w.startsWith('tag:'));
+    const r = lib.get(id);
     let rows = notes();
-    if (query.includes('is:conflict'))
+    if (keys.has('is:conflict'))
         rows = lib.all(1).filter((n) => n.conflict && lib.visible(n) && lib.space(n) === prefs.space);
     if (id === 'trash')
         rows = [...lib.all(2), ...lib.all(1)].filter(
@@ -679,39 +697,43 @@ function results(id=current.scope, raw=current.query, countOnly=false) {
     if (id === 'quick') rows = rows.filter(starred);
     if (r?.type === 2) rows = rows.filter((n) => members(n, id));
     if (r?.type === 5) rows = rows.filter((n) => lib.tags(n.id).includes(r));
-    if (query)
-        rows = rows.filter((n) => {
-            const words = (
-                n.title +
-                ' ' +
-                plain(n) +
-                ' ' +
-                links(n)
-                    .map((id) => lib.get(id))
-                    .filter((item) => item?.type === 4 && (item.f.share_id || '') === (n.f.share_id || ''))
-                    .map(nameOf)
-                    .join(' ') +
-                ' ' +
-                lib
-                    .tags(n.id)
-                    .map((t) => '#' + t.title)
-                    .join(' ')
-            ).toLowerCase();
-            return query
-                .split(/\s+/)
-                .every((term) => (Object.hasOwn(filters, term) ? filters[term][1](n) :
-                  term.startsWith('tag:') ? lib.tags(n.id).some(t=>t.title.toLowerCase()===term.slice(4).replaceAll('%20',' ')) : words.includes(term)));
+    if (words.length || keys.size) {
+        const categorized = new Set();
+        if (keys.has('is:uncategorized')) {
+            for (const [key,value] of Object.entries(lib.org)) {
+                if (value == null || !key.startsWith('member.')) continue;
+                const [,noteID,bookID] = key.split('.');
+                const book = lib.get(bookID);
+                if (book?.type === 2 && !book.removed && !+book.f.deleted_time &&
+                    bookID !== lib.get(noteID)?.f.parent_id) categorized.add(noteID);
+            }
+        }
+        rows = rows.filter(n => {
+            if (categorized.has(n.id)) return false;
+            for (const key of keys) if (!filters[key][1](n)) return false;
+            if (!words.length) return true;
+            const names = lib.tags(n.id).map(t=>t.title);
+            if (!tags.every(tag=>names.some(name=>name.toLowerCase().normalize('NFD').replace(/\p{M}+/gu,'')===tag))) return false;
+            if (!terms.length) return true;
+            const filenames = links(n).map(id=>lib.get(id))
+                .filter(item=>item?.type===4 && (item.f.share_id || '')===(n.f.share_id || ''))
+                .map(nameOf);
+            return LotsSearches.includes(terms,[n.title,plain(n),...filenames,...names.map(name=>'#'+name)]);
         });
+    }
     if (countOnly) return rows;
     const [key, dir] = (lib.org[sortKey()] || lib.org['sort.default'] || 'updated:desc').split(':');
     const manual = (lib.org['order.' + id] || '').split(',');
-    const index = (n) => (manual.includes(n.id) ? manual.indexOf(n.id) : Infinity);
+    const ranks = new Map(manual.map((id,index)=>[id,index]));
+    const index = n => ranks.get(n.id) ?? Infinity;
+    const customSort = lib.org[sortKey()];
     return rows.sort(
         (a, b) =>
             Number(pinned(b)) - Number(pinned(a)) ||
-            (!lib.org[sortKey()] && index(a) - index(b)) ||
+            (!customSort && index(a) - index(b)) ||
             (dir === 'asc' ? 1 : -1) *
-                (key === 'title' ? a.title.localeCompare(b.title) : +a.f[key + '_time'] - b.f[key + '_time']),
+                (key === 'title' ? a.title.localeCompare(b.title,undefined,{numeric:true}) :
+                    key === 'updated' ? editedAt(a) - editedAt(b) : +a.f[key + '_time'] - +b.f[key + '_time']) || a.id.localeCompare(b.id),
     );
 }
 function list(nav = $('#nav'), library = $('#library')) {
@@ -781,6 +803,7 @@ function list(nav = $('#nav'), library = $('#library')) {
             );
         }
         const rows = results();
+        const {words} = LotsSearches.parse(current.query);
         if (!rows.length && !content.childElementCount)
             content.append(
                 empty(current.query ? 'No results' : id === 'trash' ? 'Trash is empty' : 'No notes', 'note'),
@@ -789,14 +812,14 @@ function list(nav = $('#nav'), library = $('#library')) {
             const book = id === n.f.parent_id ? '' : lib.get(n.f.parent_id)?.title;
             const preview =
                 !prefs.compact && n.type === 1
-                    ? el('div', 'preview', [book, plain(n).slice(0, 180)].filter(Boolean).join(' · '))
+                    ? el('div', 'preview', [book, words.length ? LotsSearches.excerpt(words,plain(n),lib.tags(n.id).map(t=>t.title)) : plain(n).slice(0,180)].filter(Boolean).join(' · '))
                     : null;
             const pin = pinIcon(n);
             const line = el(
                 'div',
                 'line',
                 el('strong', '', pin, noteLabel(n)),
-                el('small', '', shortDate(n.f.updated_time)),
+                el('small', '', shortDate(editedAt(n))),
             );
             const entry = button(
                 (pinned(n) ? 'Pinned, ' : '') + nameOf(n),
@@ -952,21 +975,39 @@ async function privateDestination() {
         ) || (await lib.notebook('Inbox'))
     ).id;
 }
+let creating = false;
 async function create(kind = '', title = '', body = '', format = 2) {
     if (busy) throw Error('Finish syncing first.');
     if (body && lib.get(current.scope) && shared(lib.get(current.scope)) && body.includes(':/'))
         throw Error('Choose a private notebook for a template containing links or files.');
     if (kind === 'check') body = '<ul class="joplin-checklist"><li><input type="checkbox"> </li></ul>';
-    const r = await lib.note(await destination(), title, body, format);
-    if (lib.get(current.scope)?.type === 5) await lib.tag(r.id, lib.get(current.scope).title);
-    await openNote(r);
-    if (!body && !title) requestAnimationFrame(() => $('.lon-title')?.focus());
+    if (locked || creating) throw Error('Wait for the current action to finish.');
+    const origin = current, space = prefs.space;
+    const stillHere = () => !locked && !busy && origin === current && space === prefs.space;
+    creating = true;
+    try {
+        const parent = await destination();
+        if (!stillHere()) throw Error('Destination changed. Choose a notebook again.');
+        const r = await lib.note(parent, title, body, format);
+        const tag = lib.get(origin.scope);
+        if (tag?.type === 5) await lib.tag(r.id, tag.title);
+        if (!stillHere()) throw Error('The new note was saved. Open it to continue.');
+        await openNote(r);
+        if (current.note !== r.id || locked) throw Error('The new note was saved. Open it to continue.');
+        if (!body && !title) requestAnimationFrame(() => {
+            if (!locked && current.note === r.id) $('.lon-title')?.focus();
+        });
+    } finally {
+        creating = false;
+    }
 }
 async function openNote(r, anchor = '') {
     if (busy) return toast('Finishing sync…');
     if (!lib.visible(r)) return toast('Note unavailable');
     if (r.conflict) return conflict(r);
+    const origin = current;
     await flush();
+    if (locked || origin !== current) return;
     stack.push({ ...current, scroll: library.scrollTop });
     current = {
         scope: current.scope === 'home' ? 'all' : current.scope,
@@ -1350,7 +1391,7 @@ function information() {
                 '\nCreated ' +
                 date(r.f.created_time) +
                 '\nUpdated ' +
-                date(r.f.updated_time),
+                date(editedAt(r)),
         ),
         card(button('Tags · ' + lib.tags(r.id).map(nameOf).join(', '), () => tags(r))),
         data.outline.length ? el('h3', '', 'Outline') : null,
@@ -1980,7 +2021,7 @@ function settings() {
     );
     function preview() {
         writing.style.fontFamily =
-            { Serif: 'Georgia,serif', Monospaced: 'monospace' }[prefs.font] || 'system-ui';
+            document.documentElement.style.getPropertyValue('--writing-font') || 'system-ui';
         writing.style.fontSize = prefs.size + 'px';
         writing.style.lineHeight = String(prefs.leading);
         writing.style.width = prefs.width === 'Full' ? '100%' : '85%';
@@ -2086,7 +2127,7 @@ function settings() {
         ),
         group('Writing'),
         card(
-            setting('font', 'Font', options('System', 'Serif', 'Monospaced')),
+            setting('font', 'Font', options('System', 'Serif', 'Monospaced', ...window.LotsFonts.list(), prefs.font)),
             setting(
                 'size',
                 'Text size',
@@ -2953,6 +2994,7 @@ async function incomingAction(raw) {
             throw Error('Choose an available private notebook.');
         return book.id;
     }
+    const origin = current, space = prefs.space;
     const parent = destination(),
         title = field(notebook ? 'Notebook name' : 'Title', name),
         body = field('Text', param('text'), 'textarea');
@@ -2965,6 +3007,8 @@ async function incomingAction(raw) {
             button('Create', async () => {
                 if (locked || busy || destination() !== parent) throw Error('Review the destination again.');
                 await flush();
+                if (locked || busy || origin !== current || space !== prefs.space || destination() !== parent)
+                    throw Error('Review the destination again.');
                 if (notebook) {
                     const book = await lib.notebook(title.value, parent);
                     close();
@@ -2974,7 +3018,10 @@ async function incomingAction(raw) {
                     .split(/\r?\n/)
                     .map((s) => el('p', '', s).outerHTML)
                     .join('');
-                const row = await lib.note(parent || (await privateDestination()), title.value, html, 2);
+                const target = parent || (await privateDestination());
+                if (locked || busy || origin !== current || space !== prefs.space || destination() !== parent)
+                    throw Error('Review the destination again.');
+                const row = await lib.note(target, title.value, html, 2);
                 close();
                 await openNote(row);
             }),
@@ -3000,7 +3047,9 @@ async function link(url) {
     if (url === 'lotsofnotes://capture/quick-access') return go('quick');
     if (url === 'lotsofnotes://capture/all') return go('all');
     if (/^lotsofnotes:\/\/capture\/(new|checklist|photos|camera|drawing|scan)$/.test(url)) {
+        const origin = current;
         await flush();
+        if (locked || busy || current !== origin) return;
         const r = lib.get(current.scope);
         if (r?.type !== 2 || shared(r) || lib.protected(r) || !lib.writable(r)) {
             stack = [];
@@ -3088,6 +3137,7 @@ matchMedia('(prefers-color-scheme: dark)').onchange = appearance;
         await runJob(+jobArgs[1], jobArgs[2] === '5102');
         return;
     }
+    window.LotsFonts.set(await native('fontFamilies').catch(() => ['sans-serif','serif','monospace','cursive']));
     let timer;
     lib.onSave = (items) => {
         if (lib.recordingAttempt) return;
@@ -3263,23 +3313,9 @@ async function server(action, data = {}) {
 server.identity = () => requestServer('identity');
 server.unlocked = () => !!keyring;
 
-function pendingTasks(r) {
-    const tasks = [];
-    if (+r.f.is_todo && !+r.f.todo_completed) tasks.push({ index: -1, text: nameOf(r) });
-    if (+r.f.markup_language === 2) {
-        const doc = new DOMParser().parseFromString(r.body, 'text/html');
-        doc.querySelectorAll('input[type=checkbox]').forEach((c, index) => {
-            if (!c.checked) tasks.push({ index, text: c.closest('li')?.textContent.trim() || 'Task' });
-        });
-    } else {
-        markdownTasks(r.body, (index, checked, label) => {
-            if (!checked) tasks.push({ index, text: label || 'Task' });
-        });
-    }
-    return tasks;
-}
 async function finishTask(r, index) {
     if (r !== lib.get(r.id) || !lib.writable(r)) throw Error('The task changed or is read-only.');
+    if (lib.draft(r)) throw Error('Review the Markdown draft before changing tasks.');
     if (index === -1) await lib.save(edit(r, {}, { todo_completed: String(Date.now()) }));
     else {
         const body = toggleBody(r, new Map([[index, true]]));
@@ -3316,9 +3352,13 @@ function saveSearch(key, search) {
     return setOrg(key, JSON.stringify(search));
 }
 function savedScope(saved) {
-    if (!saved) return 'all';
-    if (identifier.test(saved) && lib.visible(lib.get(saved)) && [2, 5].includes(lib.get(saved).type))
-        return saved;
+    if (saved == null || saved === '') return 'all';
+    if (typeof saved !== 'string') return null;
+    if (identifier.test(saved)) {
+        const row = lib.get(saved);
+        if (row?.type === 2) return books().find(b => b.id === saved)?.id;
+        return row?.type === 5 && lib.visible(row) ? saved : null;
+    }
     if (saved.startsWith('book:')) return books().find((b) => b.id === saved.slice(5))?.id;
     if (saved.startsWith('tag:')) return lib.all(5).find((t) => t.title === saved.slice(4))?.id;
     return Object.hasOwn(scopeTitles, saved) ? saved : null;
@@ -3328,8 +3368,8 @@ const filters = {
     'is:task': ['Open tasks', (r) => pendingTasks(r).length > 0],
     'is:conflict': ['Conflicts', (r) => !!r.conflict],
     'is:pending': ['Waiting to upload', (r) => !!r.dirty],
-    'is:uncategorized': ['Inbox only', (r) => lib.get(r.f.parent_id)?.title === 'Inbox'],
-    'is:today': ['Today', (r) => date(r.f.updated_time) === date(Date.now())],
+    'is:uncategorized': ['Inbox only', (r) => { const home = lib.get(r.f.parent_id); return !!home && personalInbox(home); }],
+    'is:today': ['Today', (r) => date(editedAt(r)) === date(Date.now())],
     'is:untagged': ['Untagged', (r) => lib.tags(r.id).length === 0],
     'is:pinned': ['Pinned', pinned],
     'is:starred': ['Quick Access', starred],
@@ -3341,10 +3381,7 @@ function searchFilters() {
         Object.entries(filters).map(([k, [title]]) => [
             title,
             () => {
-                const terms = new Set(current.query.split(/\s+/).filter(Boolean));
-                if (terms.has(k)) terms.delete(k);
-                else terms.add(k);
-                current.query = [...terms].join(' ');
+                current.query = LotsSearches.toggle(current.query,k);
                 render();
             },
         ]),

@@ -34,10 +34,12 @@ function run() {
   const styles = names=>names.map(n=>'<style>'+read(n+'.css').replace(/@import[^;]+;/g,'')+'</style>').join('');
   const settings=check('<!doctype html>'+styles(['editor','style','account','writing-settings'])+
       '<main id="lots-app"><button id="invoker">Settings</button></main>',
-      ['account.js','writing-settings.js'],async function(){
+      ['account.js','editor.js','writing-settings.js'],async function(){
     const root=q('#lots-app'), trigger=q('#invoker');trigger.focus();
     let prefs, updates=0;
     const values={get:()=>prefs,save:v=>prefs=v,hasDraft:()=>false,onAccountChange:()=>updates++};
+    let requests = [];
+    values.updates=()=>new Promise((resolve,reject)=>requests.push({resolve,reject}));
     const settings=LotsWritingSettings.mount(root,values);
     settings.open();
     const panel=q('.ln-settings-panel'), page=name=>q('[data-page="'+name+'"]').click();
@@ -47,6 +49,23 @@ function run() {
     };
     const settle=()=>new Promise(r=>setTimeout(r,30));
     assert(trigger.inert && root.dataset.measure==='automatic','default Focus measure');
+    LotsFonts.set(['Courier New','Zapfino','Courier New','.Hidden']);
+    window.dispatchEvent(new Event('lots-fonts-ready'));
+    assert(q('#ln-writing-font').options.length===6,'enabled families and presets');
+    change('font','Courier New');
+    assert(prefs.font==='Courier New' && root.style.getPropertyValue('--writing-font').includes('Courier New'),'custom writing family');
+    page('updates');
+    requests[0].reject(Error('offline'));
+    await settle();
+    assert(!q('[data-check]').disabled && q('[data-check]').textContent==='Retry','updates recover after initial failure');
+    q('[data-check]').click();
+    page('writing');page('updates');
+    requests[2].resolve({enabled:true,version:'1',build:1,message:'Up to date'});
+    await settle();
+    requests[1].reject(Error('old request'));
+    await settle();
+    assert(q('[data-update-status]').textContent==='Up to date','stale update error ignored');
+    page('writing');
     change('lineLength','3');
     assert(root.style.getPropertyValue('--writing-max')==='600px','custom width');
     change('lineLength','17');change('font','serif');page('appearance');change('appearance','dark');change('theme','sage');
@@ -89,6 +108,23 @@ function run() {
     assert(q('[aria-current=page]').dataset.page==='backups','recovery links to backups');
     page('writing');q('[data-reset]').click();
     assert(prefs.autoWidth&&prefs.font==='system'&&prefs.theme==='sage'&&prefs.skin==='blueprint'&&prefs.tree==='color','reset leaves appearance alone');
+    // Change each writing and appearance preference through the real control,
+    // discard the panel and reconstruct it from the saved preferences.
+    for(const original of Array.from(root.querySelectorAll('[data-pref]'))) {
+      const key=original.dataset.pref;
+      const field=original.type==='checkbox'?'checked':'value';
+      const input=()=>q('[data-pref="'+key+'"]');
+      const choices=original.options ? Array.from(original.options,o=>o.value) :
+        field==='checked' ? [true,false] : [original.min,original.max];
+      for(const value of choices){
+        input()[field]=value;
+        input().dispatchEvent(new Event('input',{bubbles:true}));
+        assert(String(prefs[key])===String(value),'save '+key+' '+value);
+        q('[data-close]').click();
+        settings.open();
+        assert(input()[field]===value,'reopen '+key+' '+value);
+      }
+    }
     page('sync');await settle();
     window.dispatchEvent(new Event('lots-privacy-change'));
     assert(!q('.ln-settings-panel')&&!q('input[type=password]'),'privacy cleanup');
