@@ -23,6 +23,9 @@
     --blue: #56aaff;
     color-scheme: dark;
 }
+:root.night :is(#lots-app, .tree .label svg) {
+    --accent: var(--blue);
+}
 body {
     display: flex;
     flex-direction: column;
@@ -662,7 +665,11 @@ body.split #rail .title {
     max-width: 90px;
 }
 body.split #column .title {
-    max-width: 120px;
+    max-width: 100%;
+    justify-self: center;
+}
+body.split #column .listNav {
+    grid-template-columns: auto minmax(0, 1fr) auto;
 }
 body.split #rail .tree .label {
     min-width: 0;

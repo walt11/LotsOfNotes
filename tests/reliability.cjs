@@ -64,3 +64,22 @@ test('a failed upgrade pauses before Joplin loads and retains last good build',a
   await new Promise(r=>setImmediate(r));
   assert.ok(exit&&buttons.includes('Find previous release'));
 });
+test('a crash does not block the next launch, and a running app keeps its lock',async t=>{
+  const root=await folder(t),file=path.join(root,'launch-health.json'),lock=path.join(root,'profile','lock');
+  const version={version:'1.1.13',build:64},host={};
+  const exists=()=>fs.stat(lock).then(()=>true,()=>false);
+  await fs.mkdir(path.dirname(lock));
+  // A profile from an earlier version names no owner. Leave its lock to Joplin.
+  await fs.writeFile(lock,'');
+  startup(root,version,host).healthy();
+  assert.ok(await exists());
+  assert.equal(JSON.parse(await fs.readFile(file)).owner,process.pid);
+  // Another copy starts while the owner runs, then a third after that copy has quit.
+  await fs.writeFile(file,JSON.stringify({owner:process.ppid,good:version}));
+  startup(root,version,host);
+  assert.ok(await exists());
+  assert.equal(JSON.parse(await fs.readFile(file)).owner,process.ppid);
+  await fs.writeFile(file,JSON.stringify({owner:999999,good:version}));
+  startup(root,version,host);
+  assert.ok(!await exists());
+});

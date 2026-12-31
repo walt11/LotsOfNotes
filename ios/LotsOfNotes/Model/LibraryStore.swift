@@ -21,11 +21,13 @@ import Foundation
   // library on the main actor between keyboard events. Full refreshes (including
   // locks and sync) still publish immediately through the other @Published fields.
   // Cache only the current readable projection. Never persist search text.
-  // Replacing rows (including a lock or account change) invalidates all entries.
+  // Hiding a note (including a lock or account change) drops its entry. A save
+  // or sync keeps the others, so searching stays quick while notes change.
   private final class SearchEntry {
-    let body, text: String
+    let title, body, text: String
     let markup: Int
     init(_ note: LibraryNote, _ text: String) {
+      title = note.title
       body = note.body
       markup = note.markupLanguage
       self.text = text
@@ -33,16 +35,22 @@ import Foundation
   }
   private let searchText = NSCache<NSString, SearchEntry>()
   private(set) var notes: [LibraryNote] = [] {
-    didSet { searchText.removeAllObjects() }
+    didSet {
+      guard !applicationLocked, !notes.isEmpty else { searchText.removeAllObjects(); return }
+      let kept = Set(notes.lazy.filter { $0.deletedAt == 0 && !$0.locked }.map(\.id))
+      for note in oldValue where !kept.contains(note.id) { searchText.removeObject(forKey: note.id as NSString) }
+    }
   }
   func searchBody(_ note: LibraryNote, render: () -> String) -> String {
     let key = note.id as NSString
     guard !applicationLocked, note.deletedAt == 0, !note.locked else { return render() }
-    if let hit = searchText.object(forKey: key), hit.markup == note.markupLanguage, hit.body == note.body {
+    if let hit = searchText.object(forKey: key), hit.markup == note.markupLanguage,
+      hit.title == note.title, hit.body == note.body {
       return hit.text
     }
     let text = render()
-    let size = text.utf8.count + note.body.utf8.count
+    // The body shares its storage with the library. Count only the new text.
+    let size = text.utf8.count
     if size <= 256 * 1024 { searchText.setObject(SearchEntry(note, text), forKey: key, cost: size) }
     return text
   }
@@ -113,7 +121,7 @@ import Foundation
         ofItemAtPath: resourceDirectory.path)
     #endif
     database = try LibraryDatabase(url: directory.appendingPathComponent("library.sqlite3"))
-    searchText.totalCostLimit = 12 * 1024 * 1024
+    searchText.totalCostLimit = 24 * 1024 * 1024
     searchText.countLimit = 15000
     data = try database.load()
     refresh()
@@ -325,6 +333,7 @@ import Foundation
       next.items[item.id] = item
     }
     if item.fields["is_conflict"] == "1" { return }
+    if !deleted { publishParent(of:item, in:&next) }
     for (token, change) in next.pending where change.item.id == item.id && !issued.contains(token) && change.attemptedUpload != true {
       next.pending.removeValue(forKey: token)
     }
@@ -337,9 +346,20 @@ import Foundation
       token: Self.id(), item: item, deleted: deleted, baseUpdatedAt: baseline ?? 0, baseDigest: baseDigest)
     if let priorChange { change.baseNote = priorChange.baseNote }
     else if baseDigest != nil, let prior { change.baseNote = NoteMergeBase(prior) }
+    if let priorChange { change.baseFields = priorChange.baseFields }
+    else if baseDigest != nil, let prior { change.baseFields = NoteFieldBase(prior) }
     if let priorChange { change.baseFolder = priorChange.baseFolder }
     else if baseDigest != nil { change.baseFolder = prior?.editableFolderFields }
     next.pending[change.token] = change
+  }
+  /// The notebook for recovered drafts stays on this device while it holds only
+  /// drafts. A real note placed there needs it on the server too, or the note
+  /// has no notebook on other devices.
+  func publishParent(of item: JoplinSyncItem, in state: inout LibraryState) {
+    guard item.type == 1 || item.type == 2, let parent = state.items[item.libraryParent], parent.type == 2,
+      parent.libraryShare.isEmpty, !parent.hiddenByEncryption, state.baseline[parent.id] == nil,
+      !state.pending.values.contains(where: { $0.item.id == parent.id }) else { return }
+    enqueue(parent, in:&state, touch:false)
   }
   static func ancestors(_ id: String, in state: LibraryState) -> [JoplinSyncItem]? {
     var current = id

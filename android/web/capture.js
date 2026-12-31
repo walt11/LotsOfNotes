@@ -38,7 +38,7 @@ function validCrop(p) {
     });
 }
 function scanner(newNote = false) {
-    const session = generation,
+    const target = current.note,
         pages = [],
         canvas = el('canvas'),
         ctx = canvas.getContext('2d'),
@@ -55,7 +55,7 @@ function scanner(newNote = false) {
         header = sheet.firstElementChild;
     }
     const active = () => !closed && !locked && sheet.open &&
-        session === generation && sheet.firstElementChild === header;
+        target === current.note && sheet.firstElementChild === header;
     function discard(ids) {
         if (ids.length) native('discardScan', { ids }).catch(() => {});
     }
@@ -147,15 +147,15 @@ function scanner(newNote = false) {
     }
     async function save() {
         if (reading) return;
-        if (session !== generation || locked) throw Error('Return to the original note before scanning.');
+        if (target !== current.note || locked) throw Error('Return to the original note before scanning.');
         reading = true;
         try {
             const pdf = await native('scanPdf', {
                 pages: pages.map((p) => ({ corners: [0, 0, 1, 0, 1, 1, 0, 1], ...p })),
             });
-            if (!active()) return;
+            if (!active()) return release([pdf]);
             close();
-            await attach([pdf], newNote);
+            await attach([pdf], newNote, target);
         } finally {
             reading = false;
         }
@@ -249,7 +249,7 @@ function scanner(newNote = false) {
 function drawing(newNote = false) {
     const canvas = el('canvas'),
         ctx = canvas.getContext('2d'),
-        session = generation;
+        target = current.note;
     canvas.width = canvas.height = 1080;
     const width = field('Stroke width', '6', 'range'),
         color = field('Ink color', '#1459a6', 'color');
@@ -339,10 +339,16 @@ function drawing(newNote = false) {
         card(
             button('Insert drawing', async () => {
                 if (!strokes.length) return toast('Draw something first');
-                const png = canvas.toDataURL().split(',')[1];
+                // Ink on a clear background is unreadable in a dark note.
+                const paper = el('canvas'),
+                    page = paper.getContext('2d');
+                paper.width = paper.height = 1080;
+                page.fillStyle = '#fff';
+                page.fillRect(0, 0, 1080, 1080);
+                page.drawImage(canvas, 0, 0);
+                const item = await native('drawing', { png: paper.toDataURL().split(',')[1] });
                 close();
-                const item = await native('drawing', { png });
-                if (session === generation && !locked) await attach([item], newNote);
+                await attach([item], newNote, target);
             }),
         ),
     );
@@ -399,6 +405,7 @@ function showCapture(item) {
                             await lib.configure({
                                 inboxQueue: prefs.inboxQueue.filter((c) => c.id !== item.id),
                             });
+                            release(item.files);
                             captureInbox();
                         },
                     ),

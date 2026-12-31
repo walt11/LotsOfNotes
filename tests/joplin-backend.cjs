@@ -193,6 +193,28 @@ async function verifyEditor(api, core) {
     assert.deepEqual(opened, ['settings', 'invitations']);
     const top = await api.createNotebook('Home');
     const folder = await api.createNotebook('Recipes', top);
+    // Background batches share the connection. One that fails must not erase a note
+    // saved at the same time, which the editor already shows as saved.
+    const db = core.Note.db();
+    const batch = db.transactionExecBatch([...Array(300).fill('UPDATE version SET version = version'), 'INSERT INTO no_such_table VALUES (1)']);
+    const saving = api.createNote(top, 'Written during a failing batch', '<p>Keep me</p>');
+    await assert.rejects(batch, /no_such_table/);
+    const survivor = await saving;
+    assert.equal((await core.Note.load(survivor))?.title, 'Written during a failing batch', 'A failed background batch erased a saved note');
+    await assert.rejects(db.transactionExecBatch(['INSERT INTO no_such_table VALUES (1)']), /no_such_table/);
+    await core.Note.batchDelete([survivor], {toTrash:false, sourceDescription:'test'});
+    // A plugin can register a setting while the save waits for the keychain. Saving
+    // that setting again must replace it, not fail and roll the save back.
+    const Setting = core.Setting, own = {};
+    for (const key of ['cache_','keys','isSecureKey','keyStorage','valueToString']) own[key] = Object.getOwnPropertyDescriptor(Setting, key);
+    Object.assign(Setting, {cache_:[{key:'late.setting',value:'on'}], keys:() => ['known'], isSecureKey:() => false, keyStorage:() => 1, valueToString:(key,value) => value});
+    try {
+        for (let n = 0; n < 2; n++) await db.transactionExecBatch((await Setting.getFileValuesAndDbUpdateQueries()).queries);
+        assert.deepEqual((await db.selectAll("SELECT value FROM settings WHERE key = 'late.setting'")).map(row => row.value), ['on']);
+        await db.exec("DELETE FROM settings WHERE key = 'late.setting'");
+    } finally {
+        for (const [key, value] of Object.entries(own)) if (value) Object.defineProperty(Setting, key, value); else delete Setting[key];
+    }
     const richBody = '<h2>Dinner</h2><p>Bring <strong>tomatoes</strong>.</p>';
     const id = await api.createNote(folder, 'Pasta', richBody);
     // Existing libraries and journals may contain Markdown. Browsing and title edits

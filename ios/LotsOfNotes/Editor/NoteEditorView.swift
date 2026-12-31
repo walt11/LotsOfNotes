@@ -53,9 +53,10 @@ struct NoteEditorView<LibraryActions: View>: View {
     @State private var pickerSearch = ""
     @State private var beganCapture = false
     @AppStorage("downloadAttachmentsOnNoteOpen") private var autoDownload = true
-    @AppStorage("editorFontSize") private var fontSize = 16.0
-    @AppStorage("editorFontStyle") private var fontStyle = "System"
-    @AppStorage("editorLineHeight") private var leading = 1.55
+    @AppStorage("editorFontSize") private var fontSize = WritingFonts.defaultSize
+    @AppStorage("editorFontStyle") private var fontStyle = WritingFonts.defaultFamily
+    @AppStorage("editorLineHeight") private var leading = WritingFonts.defaultLeading
+    @AppStorage("editorParagraphSpacing") private var paragraphSpacing = WritingFonts.defaultParagraph
     @AppStorage("editorLineWidth") private var width = "Full"
     @AppStorage("workspaceTheme") var workspaceTheme = WorkspaceTheme.classic
     @AppStorage("appAccent") private var accent = "Ocean"
@@ -80,7 +81,7 @@ struct NoteEditorView<LibraryActions: View>: View {
     }
     private var writingPreferences: [String: Any] {
         let color = MobileAccent.rgb(accent, dark:scheme == .dark, increasedContrast:contrast == .increased)
-        return ["skin":workspaceTheme.rawValue, "auto":autoDownload, "size":fontSize * Double(textScale), "font":fontStyle, "leading":leading,
+        return ["skin":workspaceTheme.rawValue, "auto":autoDownload, "size":fontSize * Double(textScale), "font":fontStyle, "leading":leading, "paragraph":paragraphSpacing,
                 "width":width, "accent":String(format:"#%06X", color), "isDark":scheme == .dark]
     }
 
@@ -247,6 +248,12 @@ struct NoteEditorView<LibraryActions: View>: View {
             }
             Button("Focus mode",systemImage:"arrow.up.left.and.arrow.down.right") { focus = true; finding = false }
                 .keyboardShortcut("f", modifiers: [.command, .shift])
+            Menu("Zoom", systemImage:"plus.magnifyingglass") {
+                Button("Fit tables", systemImage:"arrow.left.and.right") { writer.zoomNote("fit") }
+                Button("Zoom out", systemImage:"minus.magnifyingglass") { writer.zoomNote("out") }
+                Button("Zoom in", systemImage:"plus.magnifyingglass") { writer.zoomNote("in") }
+                Button("Actual size (100%)", systemImage:"arrow.counterclockwise") { writer.zoomNote("reset") }
+            }
             Menu("Export",systemImage:"square.and.arrow.up") {
                 if note.editorReadOnlyInfo == nil && !note.locked {
                     Button("Publish to web…",systemImage:"globe") { confirmPublication = true }

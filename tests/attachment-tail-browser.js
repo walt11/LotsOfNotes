@@ -130,6 +130,28 @@ async function runAttachmentTailBrowserRegression() {
         choose('compact');
         assert(rich.querySelector('.lon-file').dataset.layout==='compact' && !changes.length && editor.snapshot().body===doc,'Read-only layout changed source');
         const photo = '<img src=":/' + photoId + '" alt="On the trail">';
+        // Zoom changes display geometry. It must never rewrite a nested image's saved width.
+        const nestedPhoto='<details open><summary>Photos</summary><div><p>'+
+            photo.replace('<img ','<img data-lon-attachment-mode="small" data-lon-percent="50" ')+'</p></div></details>';
+        await open(nestedPhoto);
+        const nestedChip=rich.querySelector('details [data-lon-image]');
+        for(let i=0;i<100 && nestedChip?.style.width!=='50%';i++)
+            await new Promise(resolve=>setTimeout(resolve,10));
+        const handle=nestedChip?.querySelector('.lon-photo-resize');
+        assert(handle && nestedChip.dataset.lonPercent==='50','Nested photo did not load');
+        const page=host.querySelector('.lon-page');
+        page.style.zoom='1.5';
+        assert(editor.snapshot().body===nestedPhoto && !changes.length,'Zoom changed the saved note');
+        const span=nestedChip.getBoundingClientRect().width;
+        const layout=[span,nestedChip.offsetWidth,nestedChip.parentElement.clientWidth,nestedChip.style.width];
+        handle.setPointerCapture=()=>{};
+        const drag={pointerId:1,button:0,clientX:0,preventDefault(){},stopPropagation(){}};
+        handle.onpointerdown(drag);
+        handle.onpointermove({...drag,clientX:span/2});
+        handle.onpointerup({...drag,type:'pointerup'});
+        delete handle.setPointerCapture;
+        page.style.removeProperty('zoom');
+        assert(editor.snapshot().body.includes('data-lon-percent="75"'),'Zoomed resize lost its percentage '+layout+' to '+nestedChip.dataset.lonPercent);
         const pair = '<p>Before' + photo + 'Between' + photo + 'After</p>';
         await open(pair);
         async function photoAction(label) {
@@ -162,6 +184,12 @@ async function runAttachmentTailBrowserRegression() {
         markup.querySelector('[aria-label="Undo stroke"]').click();
         assert(markup.querySelector('[aria-label="Save"]').disabled,'Markup undo left a change');
         draw();
+        // Switching apps for a moment must not throw away an unfinished drawing.
+        Object.defineProperty(document,'hidden',{configurable:true,value:true});
+        document.dispatchEvent(new Event('visibilitychange'));
+        delete document.hidden;
+        document.dispatchEvent(new Event('visibilitychange'));
+        assert(markup.isConnected && markup.open,'Leaving the app discarded photo markup');
         markup.querySelector('[aria-label="Save"]').click();
         await new Promise(resolve=>setTimeout(resolve,25));
         const marked=editor.snapshot().body;

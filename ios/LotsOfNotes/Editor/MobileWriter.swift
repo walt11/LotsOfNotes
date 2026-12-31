@@ -61,7 +61,7 @@ private final class WriterKeyboardWebView: WKWebView {
 }
 
 @MainActor
-final class MobileWriter: NSObject, ObservableObject, WKNavigationDelegate, WKScriptMessageHandlerWithReply {
+final class MobileWriter: NSObject, ObservableObject, WKNavigationDelegate, WKScriptMessageHandlerWithReply, UIGestureRecognizerDelegate {
     @Published private(set) var needsReload = false
     private var retries = 0
     var videoURL: URL?
@@ -214,9 +214,11 @@ final class MobileWriter: NSObject, ObservableObject, WKNavigationDelegate, WKSc
         return ["duration":sound.duration,"time":sound.currentTime,"playing":sound.isPlaying] as [String:Any]
     }
 
+    /// True while sync replaces the text of the note being recorded into.
+    private var keepsRecording = false
     private(set) var session = "" {
         didSet {
-            if oldValue != session { recoveryID = nil; closeSound(); discardRecording() }
+            if oldValue != session { recoveryID = nil; closeSound(); if !keepsRecording { discardRecording() } }
             if let request = photoRequest, session != request.generation { finishPhoto(request,framing:nil) }
         }
     }
@@ -295,6 +297,11 @@ final class MobileWriter: NSObject, ObservableObject, WKNavigationDelegate, WKSc
             self.keyboardActions.send(action)
         }
         view.scrollView.isScrollEnabled = false
+        // Scale only the document. The viewport and formatting controls stay at 1×.
+        let pinch = UIPinchGestureRecognizer(target:self, action:#selector(pinchNote(_:)))
+        pinch.delegate = self
+        view.isMultipleTouchEnabled = true
+        view.addGestureRecognizer(pinch)
         view.scrollView.keyboardDismissMode = .interactive
         view.navigationDelegate = self
         view.isOpaque = false
@@ -390,6 +397,8 @@ final class MobileWriter: NSObject, ObservableObject, WKNavigationDelegate, WKSc
             loaded = note
             return
         }
+        keepsRecording = recorder != nil && note.id == loaded?.id && note.editorReadOnlyInfo == nil
+        defer { keepsRecording = false }
         retired = loaded.map { Retired(generation: session, note: $0, newest: newestWrite, copyID: recoveryID) }
         loaded = note
         session = UUID().uuidString
@@ -890,6 +899,26 @@ final class MobileWriter: NSObject, ObservableObject, WKNavigationDelegate, WKSc
                   self.permitted, self.findRequest == request else { return }
             self.findResult = result ?? "Search unavailable"
         }
+    }
+
+    // WebKit's own touch recognizers can start before the second finger lands.
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                           shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+        gestureRecognizer is UIPinchGestureRecognizer
+    }
+
+    @objc private func pinchNote(_ gesture: UIPinchGestureRecognizer) {
+        guard permitted, ready, let web, gesture.view === web else { return }
+        let start = gesture.state == .began
+        guard start || gesture.state == .changed || gesture.state == .ended else { return }
+        let point = gesture.location(in:web)
+        invoke("phoneWriter.zoom(arg)", argument:["session":session, "action":start ? "start" : "pinch",
+            "x":point.x, "y":point.y, "scale":gesture.scale])
+    }
+
+    func zoomNote(_ action: String) {
+        guard ready, permitted else { return }
+        invoke("phoneWriter.zoom(arg)", argument:["session":session, "action":action])
     }
 
     func showDetails() {

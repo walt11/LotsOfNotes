@@ -30,19 +30,19 @@
   field-sizing:content;display:block;resize:none;overflow:hidden;min-width:0;min-height:1lh;
   overflow-wrap:anywhere;white-space:pre-wrap;word-break:normal;
   width:100%; box-sizing:border-box; border:0; background:transparent; color:inherit;
-  margin:0; padding:0; outline:0; font:685 1.55em/1.22 var(--writing-font,-apple-system,BlinkMacSystemFont,sans-serif);
-  font-size:calc(var(--writing-size,16px) * 1.72);
+  margin:0; padding:0; outline:0; font:685 1.55em/1.22 var(--writing-font,Arial,sans-serif);
+  font-size:calc(var(--writing-size,14px) * 1.72);
   letter-spacing:-.038em; border-radius:0;
 }
 #lots-app .lon-editor .lon-title:focus-visible {outline:0;}
 .lon-editor .lon-title::placeholder {color:var(--le-muted);opacity:.75;}
-.lon-editor .lon-rich {font:400 var(--writing-size,16px)/var(--writing-leading,1.5) var(--writing-font,-apple-system,BlinkMacSystemFont,sans-serif); min-height:210px; cursor:text; outline:0; white-space:normal; overflow-wrap:anywhere;}
+.lon-editor .lon-rich {font:400 var(--writing-size,14px)/var(--writing-leading,1) var(--writing-font,Arial,sans-serif); min-height:210px; cursor:text; outline:0; white-space:normal; overflow-wrap:anywhere;}
 /* Chromium wraps later lines in divs. Override the host's default typeface
    for those wrappers, inline runs and links while keeping explicit fonts. */
 .lon-desktop .lon-rich :is(div,span,a) {font-family:inherit;}
 .lon-desktop .lon-rich {tab-size:4;}
 .lon-editor .lon-rich:empty::before {content:'Start writing…';color:var(--le-muted);opacity:.77;pointer-events:none;}
-.lon-editor .lon-rich p {margin:0 0 var(--writing-paragraph,.55em);}
+.lon-editor .lon-rich p {margin:0 0 var(--writing-paragraph,.5em);}
 .lon-editor .lon-rich h1,.lon-editor .lon-rich h2,.lon-editor .lon-rich h3,.lon-editor .lon-rich h4 {font-family:inherit;color:inherit;letter-spacing:-.027em;line-height:1.3;margin:.7em 0 .36em;font-weight:650;}
 .lon-editor .lon-rich h1 {font-size:1.63em;}
 .lon-editor .lon-rich h2 {font-size:1.35em;}
@@ -56,13 +56,15 @@
 .lon-editor .lon-rich {--lon-task-box:15px;}
 .lon-editor .lon-rich li.lon-task-row {
   list-style:none; position:relative; padding-inline-start:calc(var(--lon-task-box) + .5em);
+  /* Tight line spacing must not let the boxes of two tasks touch. */
+  padding-block:max(0px,(var(--lon-task-box) + 4px - 1lh) / 2);
 }
 .lon-editor .lon-rich li.lon-task-row[dir] {text-align:start;}
 .lon-editor .lon-rich input[type=checkbox] {width:var(--lon-task-box);height:var(--lon-task-box);vertical-align:-2px;margin:0 .55em 0 0;accent-color:var(--le-accent);}
 /* The marker has its own gutter. An empty task and its first typed character
    share the same native line box, including when the text wraps. */
 .lon-editor .lon-rich input.lon-task-marker {
-  position:absolute; inset-inline-start:0; inset-block-start:calc((1lh - var(--lon-task-box)) / 2);
+  position:absolute; inset-inline-start:0; inset-block-start:max(2px,(1lh - var(--lon-task-box)) / 2);
   margin:0; font:inherit;
 }
 .lon-editor .lon-rich li:has(> input:checked) {color:var(--le-muted);text-decoration:line-through;}
@@ -70,7 +72,8 @@
 .lon-editor .lon-rich .lon-media {display:inline-flex;max-width:100%;align-items:center;border-radius:5px;color:var(--le-muted);font-size:.91em;line-height:1.65;background:var(--hover,#f4f6f8);vertical-align:middle;cursor:pointer;}
 .lon-editor .lon-rich .lon-media:not(:has(img)) {padding:1px 9px;}
 .lon-editor .lon-media img {max-width:100%;height:auto;max-height:60vh;object-fit:contain;border-radius:5px;}
-.lon-editor .lon-rich table {border-collapse:collapse; max-width:100%; width:fit-content; margin:1em 0;
+/* Keep words whole and let a wide table scroll. The cell limit still folds long links. */
+.lon-editor .lon-rich table {border-collapse:collapse; max-width:100%; width:fit-content; margin:1em 0; overflow-wrap:break-word;
   display:block; overflow-x:auto; overscroll-behavior-inline:contain; scrollbar-width:thin;
   /* The covers scroll with the cells and expose an edge shadow only where
      there is more content. Leave the table, row and cell DOM intact. */
@@ -80,7 +83,7 @@
     linear-gradient(to right,#29486844,transparent) left center / 11px 100% scroll,
     linear-gradient(to left,#29486844,transparent) right center / 11px 100% scroll;
   background-repeat:no-repeat;}
-.lon-editor .lon-rich td,.lon-editor .lon-rich th {border:1px solid var(--le-line);padding:5px 10px; min-width:54px;text-align:start;vertical-align:top;}
+.lon-editor .lon-rich td,.lon-editor .lon-rich th {border:1px solid var(--le-line);padding:5px 10px; min-width:54px;max-width:max(16em,45vw);text-align:start;vertical-align:top;}
 .lon-editor .lon-rich th {background:var(--hover,#f4f6f8);}
 .lon-editor .lon-rich code {font:.89em/1.5 ui-monospace,Menlo,monospace;background:var(--hover,#f4f6f8);padding:.06em .26em;border-radius:4px;}
 .lon-editor .lon-rich pre {white-space:pre-wrap;overflow-wrap:anywhere;tab-size:4;background:var(--hover,#f4f6f8);padding:12px 16px;border-radius:7px;font:.9em/1.6 ui-monospace,Menlo,monospace;}
@@ -267,7 +270,7 @@
 .lon-editor .lon-rich details > summary:dir(rtl)::before {translate:50% -50%; rotate:90deg;}
 .lon-editor .lon-rich details[open] > summary::before {rotate:0deg;}
 .lon-editor .lon-rich :is(h1,h2,h3,h4,h5,h6) > details {
-  font-size:var(--writing-size,16px); line-height:var(--writing-leading,1.5); font-weight:400; letter-spacing:normal;
+  font-size:var(--writing-size,14px); line-height:var(--writing-leading,1); font-weight:400; letter-spacing:normal;
 }
 .lon-editor .lon-rich[contenteditable=false] details > summary {cursor:pointer;}
 .lon-editor .lon-rich details[open] > summary {margin-block-end:.65em;}
@@ -362,11 +365,11 @@
 #lots-app[data-skin=studio] .lon-tools button:not(:hover):not([aria-pressed=true]) {background:var(--sheet);box-shadow:inset 0 0 0 2px var(--header)}
 #lots-app[data-skin=terminal] .lon-heading {align-items:baseline;border-bottom:1px dashed var(--mark);padding-bottom:8px}
 #lots-app[data-skin=terminal] .lon-heading::before {content:">";color:var(--mark);font:bold 1.35em var(--type)}
-#lots-app[data-skin=terminal] .lon-title {font-size:calc(var(--writing-size,16px)*1.24);letter-spacing:0}
+#lots-app[data-skin=terminal] .lon-title {font-size:calc(var(--writing-size,14px)*1.24);letter-spacing:0}
 #lots-app[data-skin=terminal] .lon-page {padding-top:12px}
 #lots-app[data-skin=terminal] .lon-tools button {border-inline-end:1px solid var(--rule)}
 #lots-app[data-skin=editorial] .lon-heading {border-block:4px solid var(--ink);border-bottom-width:1px;padding-block:14px;margin-bottom:22px}
-#lots-app[data-skin=editorial] .lon-title {font-size:calc(var(--writing-size,16px)*2.1);letter-spacing:-.045em;text-align:center}
+#lots-app[data-skin=editorial] .lon-title {font-size:calc(var(--writing-size,14px)*2.1);letter-spacing:-.045em;text-align:center}
 #lots-app[data-skin=editorial] .lon-rich blockquote {border:0;border-block:1px solid var(--mark);padding:14px;font-style:italic;font-size:1.15em;text-align:center}
 #lots-app[data-skin=editorial] .lon-format-bar {border-block:1px solid var(--ink)}
 #lots-app[data-skin=blueprint] .lon-page-scroll {background-image:var(--pattern);background-size:22px 22px;background-attachment:local}

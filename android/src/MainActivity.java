@@ -431,6 +431,11 @@ public final class MainActivity extends Activity {
                             ).delete();
                             reply(id, true, null);
                             return;
+                        case "release":
+                            JSONArray unused = data.getJSONArray("ids");
+                            for (int n = 0; n < unused.length(); n++) file(unused.getString(n)).delete();
+                            reply(id, true, null);
+                            return;
                         case "drawing":
                             byte[] png = Base64.decode(data.getString("png"), Base64.DEFAULT);
                             String key = randomId();
@@ -597,6 +602,8 @@ public final class MainActivity extends Activity {
                     int flags =
                         View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
                     getWindow().getDecorView().setSystemUiVisibility(data.optBoolean("dark") ? 0 : flags);
+                    // The app draws its own bar background. The system scrim keeps the old theme.
+                    getWindow().setNavigationBarContrastEnforced(false);
                     getWindow()
                         .getDecorView()
                         .setBackgroundColor(data.optBoolean("dark") ? Color.BLACK : Color.WHITE);

@@ -245,4 +245,26 @@ async function runDesktopLibraryRegression(ui, assert) {
   api.snapshot=originalSnapshot;
   assert(reads>=2 && $('[data-tag="Fieldwork"]') &&
     state.notes.find(note=>note.id===edited.id).body===changedBody,'autosave dropped a tag refresh or restored a stale body');
+
+  // A background check that starts while a new note is loading must not leave the
+  // earlier note open with its title selected for typing.
+  const createNote=api.createNote;
+  findNote(ids(5)); selectView('book','b4'); window.titleFocused='';
+  api.createNote=async(notebookId,title)=>{
+    notes.push({id:'fresh',title,body:'',markupLanguage:1,tags:[],notebookId,updatedAt:1,createdAt:1});
+    return 'fresh';
+  };
+  let overtaken, calls=0;
+  api.snapshot=async()=>{
+    if(++calls===1) overtaken=refresh();
+    await new Promise(done=>setTimeout(done,calls===1?5:40));
+    return originalSnapshot();
+  };
+  await act('new-note'); await overtaken;
+  assert(calls===2 && state.selected==='fresh' && window.titleFocused==='fresh','an overtaken refresh lost the new note: '+[calls,state.selected,window.titleFocused]);
+  // Opening another note in the meantime still wins.
+  calls=0; findNote(ids(5));
+  const late=refresh('fresh'); findNote(ids(6)); await late; await overtaken;
+  assert(state.selected===ids(6),'a late refresh replaced the note opened by the user');
+  Object.assign(api,{snapshot:originalSnapshot,createNote});
 }

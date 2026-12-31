@@ -47,6 +47,16 @@ import Foundation
         try expect(rows.count == 2, "Expected two native keys")
         revised["masterKeys"] = Array(rows.reversed())
         try expect(ring.matches(info: revised), "Reordering a keyring must be harmless")
+        // Joplin writes these after it first encrypts with a key or adds a sharing key.
+        var used = rows
+        used[0]["hasBeenUsed"] = true
+        used[0]["updated_time"] = 1_800_000_000_000
+        revised["masterKeys"] = used
+        revised["activeMasterKeyId"] = ["value": (info["activeMasterKeyId"] as! [String: Any])["value"]!, "updatedTime": 2]
+        revised["noteLockKey"] = NSNull()
+        revised["ppk"] = ["value": ["id": "fixture"], "updatedTime": 3]
+        try expect(ring.matches(info: revised), "Bookkeeping by another Joplin app locked encrypted sync")
+        revised = info
         revised["activeMasterKeyId"] = ["value": rows[1]["id"]!]
         try expect(!ring.matches(info: revised), "Rotation must invalidate a cached keyring")
         revised = info

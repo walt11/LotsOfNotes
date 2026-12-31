@@ -192,11 +192,11 @@ extension LibraryStore {
   static func finishConfirmedMerges(in state: inout LibraryState) {
     guard let pending = state.settings.pendingMerges, !pending.isEmpty else { return }
     for (id,merge) in pending {
-      guard let result = state.items[id], result.syncDigest == merge.mergedDigest,
-            let current = state.items[merge.currentID], current.syncDigest == merge.currentDigest,
-            var draft = state.items[merge.draftID], draft.syncDigest == merge.draftDigest,
+      guard let result = state.items[id], result.hasDigest(merge.mergedDigest),
+            let current = state.items[merge.currentID], current.hasDigest(merge.currentDigest),
+            var draft = state.items[merge.draftID], draft.hasDigest(merge.draftDigest),
             draft.fields["is_conflict"] == "1",
-            merge.files.allSatisfy({ state.items[$0.key]?.syncDigest == $0.value }) else {
+            merge.files.allSatisfy({ state.items[$0.key]?.hasDigest($0.value) == true }) else {
         // Changed while in flight. Keep the draft for the next review.
         state.settings.pendingMerges?.removeValue(forKey:id)
         continue
@@ -226,7 +226,7 @@ private enum MergeHTML {
     "p", "div", "span", "br", "hr", "h1", "h2", "h3", "h4", "h5", "h6", "strong", "b", "em", "i",
     "u", "s",
     "del", "sub", "sup", "mark", "ins", "code", "pre", "blockquote", "ol", "ul", "li", "table",
-    "colgroup", "col", "thead", "tbody", "tfoot", "tr", "td", "th",
+    "caption", "colgroup", "col", "dl", "dt", "dd", "thead", "tbody", "tfoot", "tr", "td", "th",
     "a", "img", "input", "details", "summary", "font", "figure", "figcaption", "small", "label",
     "kbd", "abbr",
   ])
@@ -318,8 +318,8 @@ private enum MergeHTML {
         if let id = src["id"], !id.isEmpty { keep["id"] = anchorPrefix + id }
         if let anchor = src["data-lon-anchor"] { keep["data-lon-anchor"] = anchorPrefix + anchor }
         for key in [
-          "data-lon-formula", "data-lon-display", "data-lon-attachment-mode", "data-lon-framing", "data-lon-attachment-style", "data-is-checklist",
-          "data-joplin-language", "title",
+          "data-lon-formula", "data-lon-display", "data-lon-attachment-mode", "data-lon-framing", "data-lon-ink", "data-lon-percent", "data-lon-attachment-style",
+          "data-page-break", "data-is-checklist", "data-joplin-language", "title", "dir", "lang",
         ] {
           if let value = src[key] { keep[key] = value }
         }
@@ -329,6 +329,7 @@ private enum MergeHTML {
               "joplin-checklist", "joplin-checkbox", "checked", "unchecked", "highlight",
               "joplin-source",
             ].contains($0)
+              || $0.range(of: #"^language-[A-Za-z0-9_+#-]{1,30}$"#, options: .regularExpression) != nil
           }
           if !safe.isEmpty { keep["class"] = safe.joined(separator: " ") }
         }
@@ -338,12 +339,22 @@ private enum MergeHTML {
         if tag == "details", src["open"] != nil { keep["open"] = "open" }
         if let css = src["style"] {
           let clean = css.split(separator: ";").compactMap { declaration -> String? in
-            let pair = declaration.split(separator: ":", maxSplits: 1).map {
-              $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            var pair = declaration.split(separator: ":", maxSplits: 1).map {
+              $0.trimmingCharacters(in: .whitespacesAndNewlines)
             }
-            guard pair.count == 2,
+            guard pair.count == 2 else { return nil }
+            pair[0] = pair[0].lowercased()
+            // Font names and the hyphen list marker are quoted strings.
+            if pair[0] == "font-family" {
+              return pair[1].range(
+                of: #"^[\p{L}\p{M}\p{N},"' ._&+-]{1,180}$"#, options: .regularExpression) != nil
+                ? pair.joined(separator: ":") : nil
+            }
+            if pair[0] == "list-style-type", pair[1] == "\"- \"" { return pair.joined(separator: ":") }
+            pair[1] = pair[1].lowercased()
+            guard
               [
-                "font-size", "font-weight", "font-style", "font-family", "text-decoration",
+                "font-size", "font-weight", "font-style", "text-decoration",
                 "text-align", "color",
                 "background-color", "vertical-align", "white-space", "list-style-type",
                 "margin-left", "padding-left",

@@ -24,6 +24,11 @@
 #lots-app .ln-settings-panel h2 {margin:0;font:630 17px/1.3 -apple-system,sans-serif;letter-spacing:-.02em;color:var(--ink);}
 #lots-app .ln-settings-panel h3 {grid-column:1/-1;margin:0;font:630 16px/1.3 -apple-system,sans-serif;color:var(--ink);}
 #lots-app .ln-settings-panel h4 {font-size:14px;margin:25px 0 0;}
+/* Pages without the field grid stack headings, buttons and text. Keep each group apart. */
+#lots-app .ln-settings-panel [data-section]:not(.ln-settings-fields) > .ln-button ~ h3 {margin-top:24px;}
+#lots-app .ln-settings-panel [data-section]:not(.ln-settings-fields) > h3 + .ln-button {margin-top:8px;}
+#lots-app .ln-settings-panel [data-section]:not(.ln-settings-fields) > :is(.ln-button,.ln-auto-width) + p {margin-top:10px;}
+#lots-app .ln-settings-panel [data-section="updates"] > .ln-auto-width {display:flex;align-items:center;gap:6px;margin-top:8px;}
 #lots-app .ln-settings-inside {display:flex;align-items:stretch;flex:1;min-height:0;}
 #lots-app .ln-settings-inside nav {flex:0 0 150px;overflow:auto;display:flex;flex-direction:column;align-items:stretch;gap:3px;padding:16px 9px;background:var(--rail);border-right:1px solid var(--rule);}
 #lots-app .ln-settings-inside nav button {text-align:left;padding:8px 12px;font-size:13px;border-radius:6px;}

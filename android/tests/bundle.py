@@ -30,6 +30,8 @@ with ZipFile(sys.argv[1]) as apk:
     for path in paths:
         if path.name in ('shell.html','privacy-policy.txt'): continue
         assert apk.read('assets/' + path.name) == path.read_bytes(), path
+    used = set(re.findall(r"'covers/' \+ key \+ '([.]\w+)'", apk.read('assets/mobile.js').decode()))
+    assert used == {Path(n).suffix for n in assets if n.startswith('covers/')}, used
     for cover in Path('app/covers').glob('*.webp'):
         assert apk.read('assets/covers/' + cover.name) == cover.read_bytes(), cover
     print('Verified Android assets, iOS writer, shared editor, licenses and notebook covers.')

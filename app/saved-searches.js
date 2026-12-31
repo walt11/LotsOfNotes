@@ -25,14 +25,17 @@
     const kept = tokens.filter(t => t.toLowerCase() !== key);
     return (tokens.length === kept.length ? [...tokens, key] : kept).join(' ');
   }
-  function includes(words, fields) {
+  // Pass long text already folded. Folding every note again on each keystroke
+  // took most of the search time in a large library.
+  function includes(words, fields, folded = '') {
     if (!words.length) return true;
-    const haystack = fields.map(scan);
-    return words.every(word => haystack.some(field => field.includes(word)));
+    let haystack;
+    return words.every(word => folded.includes(word) ||
+      (haystack ??= fields.map(scan)).some(field => field.includes(word)));
   }
   // Keep the matching word visible even in the narrow, single-line preview.
-  function excerpt(words, body, tags) {
-    const text = scan(body);
+  function excerpt(words, body, tags, folded) {
+    const text = folded ?? scan(body);
     let start = -1;
     for (const word of words) {
       const hit = text.indexOf(word);
@@ -147,5 +150,5 @@
   }
 
   window.LotsSearches = Object.freeze({saved, match, put, remove, sort, setSort, resetSort, hasSort, comparator,
-    filters, parse, toggle, includes, excerpt, location, shortcut});
+    filters, parse, scan, toggle, includes, excerpt, location, shortcut});
 })();

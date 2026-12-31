@@ -34,7 +34,8 @@ extension LibraryStore: JoplinSyncStore {
     var row = try writableNote(id)
     row.fields["updated_time"] = String(max(Self.now(), row.libraryUpdated + 1))
     let fresh = LibrarySyncChange(token: Self.id(), item: row, deleted: false,
-      baseUpdatedAt: change.baseUpdatedAt, baseDigest: change.baseDigest, baseFolder: change.baseFolder)
+      baseUpdatedAt: change.baseUpdatedAt, baseDigest: change.baseDigest, baseFolder: change.baseFolder,
+      baseNote: change.baseNote, baseFields: change.baseFields)
     try transaction(local:false) { state in
       state.pending.removeValue(forKey:change.token)
       state.items[id] = row
@@ -58,7 +59,7 @@ extension LibraryStore: JoplinSyncStore {
           server.id == row.id, server.type == 1, !server.hiddenByEncryption,
           server.libraryDeleted == 0, server.fields["is_locked"] != "1",
           server.libraryParent == row.libraryParent, server.libraryShare == row.libraryShare,
-          server.libraryUpdated == change.baseUpdatedAt, server.syncDigest == change.baseDigest,
+          server.libraryUpdated == change.baseUpdatedAt, server.hasDigest(change.baseDigest),
           data.settings.sourceDrafts?[row.id] == nil,
           data.settings.pendingMerges?[row.id] == nil,
           !data.pending.values.contains(where: { $0.item.id == row.id && $0.item.matchesRemote(server) })
@@ -193,6 +194,7 @@ extension LibraryStore: JoplinSyncStore {
         other.baseUpdatedAt = version
         other.baseDigest = change.deleted ? nil : change.item.syncDigest
         other.baseNote = change.deleted ? nil : NoteMergeBase(change.item)
+        other.baseFields = change.deleted ? nil : NoteFieldBase(change.item)
         other.baseFolder = change.deleted ? nil : change.item.editableFolderFields
         state.pending[token] = other
       }
@@ -238,10 +240,21 @@ extension LibraryStore: JoplinSyncStore {
         return advanced
       }
     }
-    guard let base = change.baseNote, change.baseDigest != nil, change.baseUpdatedAt > 0 else { return nil }
-    if let advanced = base.advancing(local:change.item, over:server) { return advanced }
-    guard pending.count == 1, change.attemptedUpload != true else { return nil }
-    return base.merge(local:change.item, server:server)
+    guard change.baseDigest != nil, change.baseUpdatedAt > 0 else { return nil }
+    if let base = change.baseNote {
+      if let advanced = base.advancing(local:change.item, over:server) { return advanced }
+      if pending.count == 1, change.attemptedUpload != true,
+        let merged = base.merge(local:change.item, server:server) { return merged }
+    }
+    // An earlier edit may already be on the server. It is the common ancestor
+    // when the server still has it, and an unknown influence when it does not.
+    let sent = pending.filter { $0.attemptedUpload == true && $0.token != change.token }
+    if let landed = sent.filter({ !$0.deleted }).max(by:{ $0.item.libraryUpdated < $1.item.libraryUpdated }) {
+      guard let base = NoteFieldBase(landed.item), base.matches(server) else { return nil }
+      return base.merge(local:change.item, server:server)
+    }
+    guard sent.isEmpty else { return nil }
+    return change.baseFields?.merge(local:change.item, server:server)
   }
 
   private func apply(_ item: JoplinSyncItem, to state: inout LibraryState, concurrent: Bool = false,
@@ -263,10 +276,10 @@ extension LibraryStore: JoplinSyncStore {
       // A timestamp alone cannot distinguish a replay from a competing write.
       if item.libraryUpdated < change.baseUpdatedAt ||
           (item.libraryUpdated == change.baseUpdatedAt && !concurrent
-            && item.syncDigest == change.baseDigest) { return }
+            && item.hasDigest(change.baseDigest)) { return }
       if !preserveCopy, item.type == 1, !change.deleted, change.retriesPaused != true,
         state.items[item.id] == change.item,
-        state.settings.sourceDrafts?[item.id] == nil, !isProtected(noteID:item.id),
+        state.settings.sourceDrafts?[item.id] == nil,
         !change.item.hiddenByEncryption, !item.hiddenByEncryption,
         max(item.libraryUpdated,change.item.libraryUpdated) < Int64.max,
         var merged = Self.combineNote(change,server:item,pending:changes) {
@@ -275,18 +288,20 @@ extension LibraryStore: JoplinSyncStore {
         // A queued snapshot can contain older, superseded edits. A fresh
         // token prevents a delayed completion from clearing the newer crop.
         for old in changes { state.pending.removeValue(forKey:old.token) }
+        Self.retainProtection(onMove:item, in:&state)
         state.items[item.id] = item
         state.baseline[item.id] = item.libraryUpdated
         if merged == item {
           state.settings.changedFields?.removeValue(forKey:item.id)
-          state.record(item.id,"Upload confirmed")
+          let landed = NoteFieldBase(change.item)?.matches(item) == true
+          state.record(item.id,landed ? "Upload confirmed" : "Kept the server version")
           return
         }
         let time = max(Self.now(),item.libraryUpdated + 1,change.item.libraryUpdated + 1)
         merged.fields["updated_time"] = String(time)
         merged.fields["user_updated_time"] = String(time)
         enqueue(merged,in:&state,touch:false)
-        state.record(item.id,contentChanged ? "Combined independent title and text edits" : "Kept local edits after a metadata refresh")
+        state.record(item.id,contentChanged ? "Combined changes from this device and the server" : "Kept local changes after a server refresh")
         return
       }
       if item.type == 2, !change.deleted,
@@ -396,6 +411,13 @@ extension LibraryStore: JoplinSyncStore {
     conflict(draft,in:&state,protected:protect,checkpoint:false)
     return true
   }
+  // The person already sent this note to Trash and wrote nothing the server has
+  // not seen. A removal elsewhere finishes that request. It needs no copy.
+  private static func isDiscarded(_ row: JoplinSyncItem, in state: LibraryState) -> Bool {
+    guard row.type == 1, row.libraryDeleted > 0, row.fields["is_conflict"] != "1" else { return false }
+    let changes = state.pending.values.filter { $0.item.id == row.id }
+    return !changes.isEmpty && changes.allSatisfy { !$0.deleted && $0.baseUpdatedAt > 0 && $0.baseFields?.hasSameText(as:row) == true }
+  }
   private func rescueSource(_ row: JoplinSyncItem, in state: inout LibraryState,
       folderID: String? = nil, protected: Bool = false) {
     guard row.type == 1, row.libraryShare.isEmpty, !row.hiddenByEncryption,
@@ -435,9 +457,10 @@ extension LibraryStore: JoplinSyncStore {
         guard !row.hiddenByEncryption, row.type == 1 else { continue }
         let locked = chain.contains(where: { state.settings.locks.contains($0.id) || $0.hiddenByEncryption })
         guard row.libraryShare.isEmpty, chain.allSatisfy({ $0.libraryShare.isEmpty }) else {
-          if unsent.contains(row.id) { conflict(row,in:&state,protected:locked) }
+          if unsent.contains(row.id), !Self.isDiscarded(row,in:state) { conflict(row,in:&state,protected:locked) }
           continue
         }
+        if Self.isDiscarded(row,in:state), state.settings.sourceDrafts?[row.id] == nil { continue }
         if recovery == nil {
           let folder = Self.newRow(2,title:"Recovered drafts")
           state.items[folder.id] = folder
@@ -458,7 +481,7 @@ extension LibraryStore: JoplinSyncStore {
       }
     }
     if let row = state.items[id] {
-      if !pending.isEmpty { conflict(row, in: &state) }
+      if !pending.isEmpty, !Self.isDiscarded(row,in:state) { conflict(row, in: &state) }
       rescueSource(row,in:&state)
       Self.revision(row, in: &state)
     }
@@ -473,10 +496,79 @@ extension LibraryStore: JoplinSyncStore {
   }
   func applyConcurrentRemote(_ item: JoplinSyncItem) throws {
     // Two different bodies can have the same millisecond timestamp.
-    try transaction(local: false) { try apply(item, to: &$0, concurrent: true) }
+    try transaction(local: false) {
+      try apply(item, to: &$0, concurrent: true)
+      if item.type == 2 { breakLoops(in: &$0) }
+    }
   }
   func applyRemote(_ item: JoplinSyncItem) throws {
-    try transaction(local: false) { try apply(item, to: &$0) }
+    try transaction(local: false) {
+      try apply(item, to: &$0)
+      if item.type == 2 { breakLoops(in: &$0) }
+    }
+  }
+  // Another device can nest a notebook inside one that was moved here. Neither
+  // would be reachable. Undo the move that has not been sent.
+  private func breakLoops(in state: inout LibraryState) {
+    func loops(_ id: String) -> Bool {
+      var seen = Set<String>(), next = id
+      while let row = state.items[next], row.type == 2 {
+        guard seen.insert(next).inserted else { return true }
+        next = row.libraryParent
+      }
+      return false
+    }
+    let moved = (state.settings.changedFields ?? [:]).filter { $0.value.contains("parent_id") }.keys.sorted()
+    for id in moved where loops(id) {
+      guard var row = state.items[id],
+        let change = state.pending.values.first(where: { $0.item.id == id && !$0.deleted }) else { continue }
+      state.settings.changedFields?[id]?.remove("parent_id")
+      row.fields["parent_id"] = change.baseFolder?["parent_id"] ?? ""
+      state.items[id] = row
+      if loops(id) { row.fields["parent_id"] = "" }
+      enqueue(row, in: &state)
+    }
+  }
+  /// Two devices, one of them Joplin itself, can upload crossed moves. Nothing
+  /// in the loop is reachable then. Every client moves the same notebook to
+  /// the top level, so repairs on several devices agree. Call this only after
+  /// a complete download, because a loop can close and open between pages.
+  func repairNotebookLoops() throws {
+    // Earlier builds sent notes from a notebook that existed only here.
+    let hidden = data.items.values.filter { item in
+      guard item.type == 1 || item.type == 2, item.fields["is_conflict"] != "1", item.libraryShare.isEmpty,
+        data.baseline[item.id] != nil, let parent = data.items[item.libraryParent], parent.type == 2 else { return false }
+      return parent.libraryShare.isEmpty && !parent.hiddenByEncryption && data.baseline[parent.id] == nil
+        && !data.pending.values.contains { $0.item.id == parent.id }
+    }
+    if !hidden.isEmpty { try transaction { state in for item in hidden { publishParent(of:item, in:&state) } } }
+    let books = data.items.values.filter { $0.type == 2 && !$0.libraryParent.isEmpty }
+    let parents = Dictionary(books.map { ($0.id, $0.libraryParent) }) { first, _ in first }
+    var settled = Set<String>(), chosen = [String]()
+    for book in books where !settled.contains(book.id) {
+      var path = [String](), next = book.id
+      while let parent = parents[next], !settled.contains(next), !path.contains(next) {
+        path.append(next)
+        next = parent
+      }
+      if let start = path.firstIndex(of: next) {
+        // Moving out of a shared notebook would end its sharing.
+        let loop = path[start...]
+        if loop.allSatisfy({ data.items[$0]!.libraryShare.isEmpty && data.items[$0]!.fields["is_shared"] != "1" &&
+            !data.items[$0]!.hiddenByEncryption }), let first = loop.min() { chosen.append(first) }
+      }
+      settled.formUnion(path)
+    }
+    guard !chosen.isEmpty else { return }
+    try transaction { state in
+      for id in chosen {
+        guard var row = state.items[id] else { continue }
+        row.fields["parent_id"] = ""
+        state.settings.changedFields = (state.settings.changedFields ?? [:])
+        state.settings.changedFields?[id,default:[]].insert("parent_id")
+        enqueue(row, in: &state)
+      }
+    }
   }
   func applyRemoteDeletion(id: String, type: Int) throws {
     try transaction(local: false) { try remove(id: id, type: type, from: &$0) }
@@ -498,6 +590,7 @@ extension LibraryStore: JoplinSyncStore {
         case .remove(let id): try remove(id: id, type: 0, from: &state)
         }
       }
+      breakLoops(in: &state)
       state.settings.cursors[account] = cursor
       state.settings.rescanRemaining = remaining
     }

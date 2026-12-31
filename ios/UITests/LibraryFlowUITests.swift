@@ -187,6 +187,36 @@ final class LibraryFlowUITests: XCTestCase {
         XCTAssertTrue(choice.waitForExistence(timeout:6))
         XCTAssertTrue(choice.isSelected)
         app.buttons["font.System"].firstMatch.tap()
+        XCTAssertTrue(picker.waitForExistence(timeout:8))
+        XCTAssertEqual(picker.value as? String, "System")
+        let reset = app.buttons["Restore writing defaults"].firstMatch
+        for _ in 0..<3 where !reset.isHittable { app.swipeUp() }
+        XCTAssertTrue(reset.isHittable)
+        reset.tap()
+        for _ in 0..<3 where !picker.isHittable { app.swipeDown() }
+        XCTAssertEqual(picker.value as? String, "Arial")
+    }
+
+    @MainActor func testTabletShowsListBesideNote() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad, "Needs an iPad")
+        defer { XCUIDevice.shared.orientation = .portrait }
+        XCUIDevice.shared.orientation = .portrait
+        let app = newLibrary()
+        let compose = app.buttons["library.newNote"]
+        XCTAssertTrue(compose.waitForExistence(timeout: 20))
+        XCTAssertTrue(compose.isHittable)
+        compose.tap()
+        let title = app.webViews.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Note title")).firstMatch
+        XCTAssertTrue(title.waitForExistence(timeout: 25))
+        title.tap()
+        typeTitle("Field journal", into: title)
+        let row = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Field journal")).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 15))
+        XCTAssertTrue(row.isHittable)
+        XCTAssertLessThan(row.frame.maxX, title.frame.minX)
+        XCUIDevice.shared.orientation = .landscapeLeft
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        XCTAssertTrue(row.isHittable)
     }
 
     @MainActor func testWorkspaceThemes() {
@@ -798,6 +828,34 @@ final class LibraryFlowUITests: XCTestCase {
         // the keyboard responder chain may never receive modified presses.
         try XCTSkipUnless(GCKeyboard.coalesced != nil, "Connect a hardware keyboard to test physical key routing.")
         checkFindAndFocus(shortcuts: true)
+    }
+
+    @MainActor
+    func testNoteZoom() async throws {
+        let app = newLibrary()
+        let compose = app.buttons["library.newNote"]
+        XCTAssertTrue(compose.waitForExistence(timeout: 15))
+        compose.tap()
+        let body = app.webViews.descendants(matching: .any)
+            .matching(NSPredicate(format: "label == %@", "Note contents")).firstMatch
+        XCTAssertTrue(body.waitForExistence(timeout: 15))
+        let original = body.frame.height
+        let toolbarHeight = app.buttons["Find"].frame.height
+        app.webViews.firstMatch.pinch(withScale: 0.6, velocity: -1)
+        for _ in 0..<20 {
+            if body.frame.height < original * 0.9 { break }
+            try await Task.sleep(nanoseconds: 150_000_000)
+        }
+        XCTAssertLessThan(body.frame.height, original * 0.9)
+        XCTAssertEqual(app.buttons["Find"].frame.height, toolbarHeight, accuracy: 1)
+        app.buttons["library.noteActions"].tap()
+        app.buttons["Zoom"].tap()
+        app.buttons["Actual size (100%)"].tap()
+        for _ in 0..<20 {
+            if abs(body.frame.height - original) <= 2 { break }
+            try await Task.sleep(nanoseconds: 150_000_000)
+        }
+        XCTAssertEqual(body.frame.height, original, accuracy: 2)
     }
 
     @MainActor

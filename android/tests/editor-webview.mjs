@@ -41,6 +41,9 @@ try{
  await js(`document.head.innerHTML='<meta name="viewport" content="width=device-width,initial-scale=1"><style></style>';document.querySelector('style').textContent=${JSON.stringify(css)};document.body.innerHTML='<main id="lots-app"></main>';window.webkit={messageHandlers:{lotsWriter:{postMessage(){return Promise.resolve(null)}}}};true`)
  for(const f of [...files,'tests/checklist-return-browser.js']) await js(readFileSync(f,'utf8')+'\n;true')
  for(const file of ['android/web/widgets.js','android/tests/widget-browser.js']) await js(readFileSync(file,'utf8')+'\n;true')
+ // The app resizes above the keyboard. This shell lets it cover the page, and
+ // menus close when their button is covered. Keep the keyboard down.
+ await js("document.addEventListener('focusin',e=>{if('inputMode' in e.target)e.target.inputMode='none'},true);true")
  console.log(await js('checkWidgetTasks()'))
  for(const name of ['EditorBehavior','SectionMarkdown','ChecklistReturnBrowser','TableEditBrowser','EditorUndo','LinkEditing','VisualWriter','CodeBlockBrowser']) {
   try{console.log(name,await js('run'+name+'Regression('+(name==='EditorUndo')+')')||'PASS')}
@@ -77,6 +80,9 @@ try{
     w.settings();
     const picker=()=>d.querySelector('select[aria-label=Font]');
     if(!picker() || picker().options.length<7)throw Error('Android settings font catalog');
+    if(picker().value!=='Arial'||d.querySelector('.sampleWriting').style.fontSize!=='14px'||
+       d.querySelector('.sampleWriting').style.lineHeight!=='1'||d.querySelector('.sampleWriting').lastElementChild.style.marginTop!=='0.5em')
+       throw Error('Android writing defaults');
     picker().value='sans-serif-condensed';
     picker().dispatchEvent(new w.Event('change',{bubbles:true}));
     await new Promise(r=>setTimeout(r,100));
@@ -87,7 +93,7 @@ try{
     if(picker().value!==w.saved.font)throw Error('Android reopened font preference');
     const root=d.documentElement;
     const fields={'Theme':'skin','Notebook tree':'tree','Brightness':'brightness','Accent':'accent',
-        'Font':'font','Text size':'size','Line spacing':'leading','Line width':'width','Keep downloaded files':'retention',
+        'Font':'font','Text size':'size','Line spacing':'leading','Paragraph spacing':'paragraph','Line width':'width','Keep downloaded files':'retention',
         'Typewriter mode':'typewriter','Read first':'readFirst','Download attachments on open':'auto',
         'Wi-Fi only for attachments':'wifiOnly','Background sync':'backgroundSync'};
     let checked=0;
@@ -103,9 +109,14 @@ try{
             const preview=d.querySelector('.sampleWriting').style;
             if((key==='skin'||key==='tree') && root.dataset[key]!==value)throw Error(label+' stale style');
             if(key==='brightness' && value!=='System' && root.classList.contains('night')!==(value==='Dark'))throw Error('Brightness');
-            if(key==='accent' && value!=='#1462ae' && root.style.getPropertyValue('--blue')!==value)throw Error('Accent');
+            if(key==='accent') {
+                // Dark paper needs a lighter shade of the same color.
+                const blue=root.style.getPropertyValue('--blue'), night=root.classList.contains('night');
+                if(night ? blue===value || value!=='#1462ae' && !blue.includes(value) : blue!==value)throw Error('Accent '+value+' '+blue);
+            }
             if(key==='size' && preview.fontSize!==value+'px')throw Error('Size');
             if(key==='leading' && preview.lineHeight!==value)throw Error('Spacing');
+            if(key==='paragraph' && d.querySelector('.sampleWriting').lastElementChild.style.marginTop!==value+'em')throw Error('Paragraph spacing');
             if(key==='width' && preview.width!==(value==='Full'?'100%':'85%'))throw Error('Width');
             d.querySelector('#sheet').close();
             w.settings();
@@ -113,9 +124,18 @@ try{
             checked++;
         }
     }
+    const previous=w.saved;
+    const restore=[...d.querySelectorAll('#sheet button')].find(el=>el.textContent==='Restore writing defaults');
+    restore.click();
+    await new Promise(r=>setTimeout(r,60));
+    if(w.saved.font!=='Arial'||w.saved.size!==14||w.saved.leading!==1||w.saved.paragraph!==0.5||
+       w.saved.skin!==previous.skin||picker().value!=='Arial')throw Error('Writing reset failed');
+    d.querySelector('.undoDefaults button').click();
+    await new Promise(r=>setTimeout(r,60));
+    if(['font','size','leading','paragraph','width'].some(k=>w.saved[k]!==previous[k]))throw Error('Undo writing reset');
     d.querySelector('#sheet').close();
-    injectTest('window.fixture={lib,Library}');
-    const {lib,Library}=w.fixture;
+    injectTest('window.fixture={lib,Library,make}');
+    const {lib,Library,make}=w.fixture;
     const parent=await lib.notebook('Fieldwork'), book=await lib.notebook('Hills',parent.id);
     const a=await lib.note(book.id,'Ridge','<p>Café</p>'), b=await lib.note(book.id,'Later','<p>Other</p>');
     await lib.tag(a.id,'ideas');
@@ -135,8 +155,15 @@ try{
     if(reopened.get(a.id).body!==a.body || reopened.ancestors(reopened.get(a.id)).length!==3 ||
         reopened.tags(a.id)[0]?.title!=='ideas'||reopened.org['pin.'+a.id]!=='1'||reopened.org['star.'+b.id]!=='1' ||
         reopened.prefs.width!==w.saved.width)throw Error('Fresh library lost a saved change');
+    const INK='[[0,3,100,100,200,200]]';
+    const image=make(4,'Scan.png',{mime:'image/png',file_extension:'png'},'','c'.repeat(32));
+    await lib.save(image);
+    const photo=await lib.note(book.id,'Photo','<p><img src=":/'+image.id+'" alt="Scan" data-lon-framing="1,0,0,500000,500000" data-lon-ink="'+INK+'" data-lon-percent="40"></p>');
+    const {sections}=w.mergeSections([photo,a]);
+    for(const part of ['src=":/'+image.id+'"','alt="Scan"','data-lon-framing="1,0,0,500000,500000"','data-lon-ink="'+INK+'"','data-lon-percent="40"'])
+      if(!sections[0].includes(part))throw Error('Merging notes dropped '+part+' '+sections[0]);
     frameTest.remove();
-    return 'PASS Android settings font selection, preview and reopening (memory bridge), '+checked+' preference choices, nested notebooks, pins, Quick Access, combined search and library reload';
+    return 'PASS Android settings font selection, preview and reopening (memory bridge), '+checked+' preference choices, restore and undo, nested notebooks, a merge that keeps photo edits, pins, Quick Access, combined search and library reload';
  })()`)
  console.log(result)
 }finally{socket?.close();adb('forward','--remove','tcp:'+port)}

@@ -267,6 +267,16 @@ struct LibraryCatalog {
         let filters = parsed.filters
         let tags = parsed.words.filter { $0.lowercased().hasPrefix("tag:") }.map { String($0.dropFirst(4)).replacingOccurrences(of:"%20",with:" ") }
         let words = parsed.words.filter { !$0.lowercased().hasPrefix("tag:") }
+        let folded = words.map(MobileNoteText.folded)
+        var titles: [String]?, matches = [String:Bool]()
+        func named(_ word: String) -> Bool {
+            if let known = matches[word] { return known }
+            let all = titles ?? store.data.items.values.filter { $0.type == 4 }.map(\.title)
+            titles = all
+            let found = all.contains { $0.localizedStandardContains(word) }
+            matches[word] = found
+            return found
+        }
         return candidates.filter { note in
             if filters.contains(.uncategorized) {
                 guard let home = byID[note.notebookID], home.title == "Inbox", home.parentID == nil,
@@ -284,11 +294,17 @@ struct LibraryCatalog {
             let files = filters.contains(.attachment) ? filenames(note) : nil
             if files?.isEmpty == true { return false }
             if words.isEmpty { return true }
-            let body = store.searchBody(note) { MobileNoteText.plain(note.body, markup: note.markupLanguage) }
-            let searchable = ([note.title, body] +
-                note.tagIDs.compactMap { tagNames[$0] }).joined(separator: " ")
-            let missing = words.filter { searchable.range(of:$0, options:[.diacriticInsensitive,.caseInsensitive], locale:.current) == nil }
+            let text = store.searchBody(note) {
+                MobileNoteText.folded(note.title + "\n" + MobileNoteText.plain(note.body, markup: note.markupLanguage))
+            }
+            let missing = zip(words, folded).filter { word, folded in
+                !MobileNoteText.contains(folded, in: text) && !note.tagIDs.contains {
+                    tagNames[$0]?.range(of:word, options:[.diacriticInsensitive,.caseInsensitive], locale:.current) != nil
+                }
+            }.map(\.0)
             guard !missing.isEmpty else { return true }
+            // Finding a file's name inside a note parses it. Check first that such a file exists.
+            guard missing.allSatisfy(named) else { return false }
             let names = files ?? filenames(note)
             return missing.allSatisfy { word in names.contains { $0.localizedStandardContains(word) } }
         }.sorted { a, b in
@@ -431,7 +447,6 @@ struct LibraryCatalog {
 
 enum MobileNoteText {
     private static let hidden = try! NSRegularExpression(pattern: #"(?is)<(script|style|head)\b[^>]*>.*?</\1\s*>"#)
-    private static let tags = try! NSRegularExpression(pattern: #"(?is)<!--.*?(?:-->|$)|</?[a-z][\w:-]*(?:[^<>\"\x27]|\"[^\"]*\"|\x27[^\x27]*\x27)*>"#)
     private static let links = try! NSRegularExpression(pattern: #"!?(?:\[([^\]]*)\])\([^)]*\)"#)
     private static let markdownPhoto = try! NSRegularExpression(pattern: #"!\[(?:\\.|[^\]\\])*\]\((?:\\.|[^)\\])*\)"#)
     private static let markdownPrefix = try! NSRegularExpression(pattern: #"(?m)^\s{0,3}(?:#{1,6}\s+|[-*+]\s+|>\s?|\d+\.\s+)"#)
@@ -598,7 +613,48 @@ enum MobileNoteText {
         }
         return rows.sorted { $0.id < $1.id }
     }
-    @MainActor static func hasToDo(_ note: LibraryNote) -> Bool { !pending(note).isEmpty }
+    @MainActor static func hasToDo(_ note: LibraryNote) -> Bool {
+        note.nativeTask || (mayHaveTasks(note.body) && !pending(note).isEmpty)
+    }
+
+    /// Every open task spells out one of these. Skip parsing the other notes.
+    private static let taskWords = ["check", "data-list", "task", "[ ]"].map { Array($0.utf8) }
+    private static let hiddenWords = ["<script", "<style", "<head"].map { Array($0.utf8) }
+    static func mayHaveTasks(_ body: String) -> Bool { mentions(taskWords, in: body) }
+
+    /// Setting one bit lowercases ASCII letters. Other bytes may match too
+    /// often, never too rarely, and the full parser decides afterwards.
+    private static func mentions(_ words: [[UInt8]], in body: String) -> Bool {
+        var body = body
+        return body.withUTF8 { text in
+            var starts = [Bool](repeating: false, count: 256)
+            for word in words { starts[Int(word[0] | 0x20)] = true }
+            return starts.withUnsafeBufferPointer { starts in
+                for i in 0..<text.count where starts[Int(text[i] | 0x20)] {
+                    for word in words where i + word.count <= text.count {
+                        if word.indices.allSatisfy({ text[i + $0] | 0x20 == word[$0] | 0x20 }) { return true }
+                    }
+                }
+                return false
+            }
+        }
+    }
+
+    /// Search ignores case and accents. Fold once, then compare plain bytes.
+    static func folded(_ text: String) -> String {
+        var value = text.folding(options:[.caseInsensitive,.diacriticInsensitive], locale:.current)
+        value.makeContiguousUTF8()
+        return value
+    }
+    static func contains(_ word: String, in text: String) -> Bool {
+        var word = word, text = text
+        return text.withUTF8 { text in
+            word.withUTF8 { word in
+                guard let start = text.baseAddress, let first = word.baseAddress else { return false }
+                return memmem(start, text.count, first, word.count) != nil
+            }
+        }
+    }
 
     @MainActor static func complete(_ task: TaskRow, in note: LibraryNote, store: LibraryStore) throws {
         guard let current = store.note(id:note.id), current.updatedAt == note.updatedAt,
@@ -618,16 +674,74 @@ enum MobileNoteText {
         func replace(_ expr: NSRegularExpression, _ s: String, with replacement: String) -> String {
             expr.stringByReplacingMatches(in: s, range: NSRange(s.startIndex..., in: s), withTemplate: replacement)
         }
-        var text = replace(hidden, value, with: "")
-        text = replace(tags, text, with: " ")
+        // Most notes have no such element. The pattern would scan each tag.
+        let hides = mentions(hiddenWords, in: value)
+        var text = hides ? replace(hidden, value, with: "") : value
+        text = withoutTags(text)
         if markup == 1 {
             text = replace(markdownPrefix, replace(links, text, with: "$1"), with: "")
             for mark in ["**", "__", "`", "~~"] { text = text.replacingOccurrences(of: mark, with: "") }
         }
-        return decodeEntities(text).split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        return collapsed(decodeEntities(text))
+    }
+
+    /// Replaces each comment and complete tag with a space. A quoted value can
+    /// contain an angle bracket. An unfinished tag stays visible as text.
+    static func withoutTags(_ value: String) -> String {
+        var value = value
+        return value.withUTF8 { text in
+            let count = text.count
+            func end(_ start: Int) -> Int? {
+                var i = start + 1
+                if i + 2 < count, text[i] == 0x21, text[i + 1] == 0x2D, text[i + 2] == 0x2D {
+                    i += 3
+                    while i + 2 < count {
+                        if text[i] == 0x2D, text[i + 1] == 0x2D, text[i + 2] == 0x3E { return i + 3 }
+                        i += 1
+                    }
+                    return count
+                }
+                if i < count, text[i] == 0x2F { i += 1 }
+                guard i < count, (0x61...0x7A).contains(text[i] | 0x20) else { return nil }
+                while i < count {
+                    let byte = text[i]
+                    i += 1
+                    if byte == 0x3E { return i }
+                    if byte == 0x3C { return nil }
+                    if byte == 0x22 || byte == 0x27 {
+                        while i < count, text[i] != byte { i += 1 }
+                        guard i < count else { return nil }
+                        i += 1
+                    }
+                }
+                return nil
+            }
+            var output = [UInt8]()
+            output.reserveCapacity(count)
+            var i = 0
+            while i < count {
+                if text[i] == 0x3C, let next = end(i) { output.append(0x20); i = next }
+                else { output.append(text[i]); i += 1 }
+            }
+            return String(decoding: output, as: UTF8.self)
+        }
+    }
+
+    private static func collapsed(_ text: String) -> String {
+        var output = String.UnicodeScalarView(), gap = false
+        for scalar in text.unicodeScalars {
+            if scalar.isASCII ? scalar.value == 0x20 || (0x09...0x0D).contains(scalar.value) : scalar.properties.isWhitespace {
+                gap = !output.isEmpty
+            } else {
+                if gap { output.append(" "); gap = false }
+                output.append(scalar)
+            }
+        }
+        return String(output)
     }
 
     private static func decodeEntities(_ text: String) -> String {
+        guard text.utf8.contains(0x26) else { return text }
         let raw = text as NSString
         let decoded = NSMutableString(string: text)
         for match in entities.matches(in: text, range: NSRange(location: 0, length: raw.length)).reversed() {

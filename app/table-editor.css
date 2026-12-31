@@ -29,6 +29,7 @@
 
 .lon-editor .lon-rich.lon-column-edge :is(td,th) {cursor:col-resize;}
 .lon-editor .lon-rich table:has(> colgroup > col[width]) {overflow-wrap:anywhere;}
+.lon-editor .lon-rich table:has(> colgroup > col[width]) :is(td,th) {max-width:none;}
 .lon-editor [data-lon-column-grip] {
   position:fixed; z-index:5; width:16px; height:26px; transform:translate(-50%,-50%);
   display:grid; place-items:center; cursor:col-resize; touch-action:none;

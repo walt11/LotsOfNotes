@@ -39,7 +39,18 @@ test('sync identity lives only in the profile and fails closed on reset, account
     values['sync.userId']='other';
     await assert.rejects(makeGuard().begin(settings,true),/identity changed/);
     values['sync.userId']='synthetic-account';
+    // Joplin clears the user ID after a failed sign-in or an offline start.
+    values['sync.userId']='';
+    const later=makeGuard();
+    later.preflight(settings,{});
+    await assert.rejects(later.begin(settings,true),/Could not confirm/);
+    values['sync.userId']='synthetic-account';
+    later.preflight(settings,{});
+    await later.begin(settings,true);
+    values['sync.userId']='';
     values['sync.9.path']='https://other.test/server';
+    assert.throws(()=>later.preflight(settings,{}),/identity changed/);
+    values['sync.userId']='synthetic-account';
     await assert.rejects(begin(),/identity changed/);
     fs.writeFileSync(file,'{');
     await assert.rejects(begin(),/read sync identity/);

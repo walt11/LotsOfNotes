@@ -370,7 +370,7 @@
       if (!active || sel.isCollapsed || cellOf(sel.anchorNode) === cellOf(sel.focusNode)) return;
       const grid = layout(active.closest('table'));
       rememberCells(grid);
-      const area = rectangle(grid);
+      const area = rectangle(grid,true);
       if (!area || area.cells.size < 2) return;
       for (const cell of area.cells) {
         cell.setAttribute('data-lon-selected-cell','');
@@ -438,14 +438,16 @@
     }
     // Resolve endpoints against the logical grid, including existing spans.
     // Never merge part of another cell or join a header with a body row.
+    // Clearing and shading may cross from the header into the body.
     let corners;
-    function rectangle(grid) {
+    function rectangle(grid, across = false) {
       if (!grid || !corners?.every(Boolean)) return null;
       const [a,b] = corners.map(({x,y})=>grid.slots[y]?.[x]);
       if (!a || !b) return null;
       const left = Math.min(a.x,b.x), right = Math.max(a.x+a.w,b.x+b.w);
       const top = Math.min(a.y,b.y), bottom = Math.max(a.y+a.h,b.y+b.h);
-      if (right-left>999 || bottom-top>999 || grid.rows[top].parentNode!==grid.rows[bottom-1].parentNode) return null;
+      if (right-left>999 || bottom-top>999 ||
+          (!across && grid.rows[top].parentNode!==grid.rows[bottom-1].parentNode)) return null;
       const cells = new Set();
       for (let y=top;y<bottom;y++) for (let x=left;x<right;x++) {
         const item = grid.slots[y][x];
@@ -470,7 +472,7 @@
     }
     function permitted(action, grid, at, nextBody = false) {
       if (action === 'merge') return rectangle(grid)?.cells.size>1;
-      if (action === 'background') return !!rectangle(grid);
+      if (action === 'background') return !!rectangle(grid,true);
       if (action === 'copy-table') return !!copyTable;
       if (action === 'reset-widths') return !!active?.closest('table')?.querySelector(':scope > colgroup > col[width]');
       if (action === 'delete-table') return true;
@@ -549,7 +551,7 @@
         return true;
       }
       if (action.startsWith('paint-')) {
-        const shade = action.slice(6), area = rectangle(layout(table));
+        const shade = action.slice(6), area = rectangle(layout(table),true);
         if (!area || !Object.hasOwn(backgrounds,shade)) return false;
         beforeChange();
         for (const cell of area.cells) cell.style.backgroundColor=backgrounds[shade];
@@ -707,7 +709,7 @@
       const grid = layout(first.closest('table'));
       activate(last);
       rememberCells(grid);
-      const area = rectangle(grid);
+      const area = rectangle(grid,true);
       // A linear browser delete can erase unrelated cells at the ends of rows.
       event.preventDefault();
       if (!area || area.cells.size < 2) return;

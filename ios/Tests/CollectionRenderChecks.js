@@ -36,7 +36,7 @@ function run() {
     const rich='<h2 id="part">Title</h2><a href="#part">Jump</a><ol start="4"><li value="8">Eight</li></ol><img src=":/'+photo+'"><a href=":/'+photo+'">image.jpeg</a>';
     js('document.querySelector("main").replaceChildren()');
     js('(function(input,markdown,heading){'+fragment('prepare')+'})('+JSON.stringify(rich)+',false,"Portable")');
-    js('(function(key,dataURL,originalURL){'+fragment('fill')+'})("'+photo+'","data:image/png;base64,AA==","data:image/jpeg;base64,AQ==")');
+    js('(async function(key,dataURL,originalURL){'+fragment('fill')+'})("'+photo+'","data:image/png;base64,AA==","data:image/jpeg;base64,AQ==")');
     const portable=js('document.querySelector("main").innerHTML');
     for (const part of ['href="#part"', 'start="4"','value="8"','src="data:image/png;base64,AA=="','href="data:image/jpeg;base64,AQ=="'])
         if(!portable.includes(part))throw Error('Export dropped '+part);

@@ -40,7 +40,8 @@ server.grants = async () => {
                 grants.add(r.share.id);
         }
     } catch {
-        return new Set();
+        // Unknown, not revoked. Shared notes stay editable and wait to upload.
+        return null;
     }
     return grants;
 };

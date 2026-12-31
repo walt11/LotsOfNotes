@@ -18,6 +18,7 @@
             const active = Boolean(core.store.getState().syncStarted);
             if (active === syncing) return;
             syncing = active;
+            if (!active) repairNotebooks().catch(() => {});
             window.dispatchEvent(new CustomEvent('lots-sync-state', {detail: active}));
         });
         const start = () => {
@@ -27,6 +28,7 @@
             const profile = core.Setting.value('profileDir');
             if (typeof profile === 'string' && profile) window.lotsDraftNamespace = profile;
             markReady();
+            repairNotebooks().catch(() => {});
             return true;
         };
         if (!start()) {
@@ -138,6 +140,29 @@
         if (parentId) await editableFolder(parentId);
         const result = await core.Folder.save({ title: name, parent_id: parentId || '' }, { userSideValidation: true });
         return result.id;
+    }
+
+    // Joplin accepts crossed moves from two devices. Nothing in that loop is
+    // reachable afterwards. Every client moves the same notebook to the top
+    // level, so repairs on several devices agree.
+    async function repairNotebooks() {
+        await ready;
+        const books = new Map((await core.Folder.all({includeDeleted:true})).map(f => [f.id,f]));
+        const settled = new Set();
+        for (const start of books.keys()) {
+            const path = [];
+            let id = start;
+            for (; books.has(id) && !settled.has(id) && !path.includes(id); id = books.get(id).parent_id) path.push(id);
+            const index = path.indexOf(id);
+            for (const visited of path) settled.add(visited);
+            if (index < 0) continue;
+            const loop = path.slice(index).map(key => books.get(key));
+            // Moving out of a shared notebook would end its sharing.
+            if (loop.some(f => f.share_id || f.is_shared || f.encryption_applied)) continue;
+            const first = loop.map(f => f.id).sort()[0];
+            const current = await core.Folder.load(first);
+            if (current?.parent_id === books.get(first).parent_id) await core.Folder.save({id:first,parent_id:''});
+        }
     }
 
     async function moveNotebook(id, parentId, expectedParent) {
@@ -1564,7 +1589,7 @@
         notebookTrashIssues,
         trashNotebook: (id, beforeMove) => setNotebookTrash(id, false, beforeMove),
         restoreNotebook: id => setNotebookTrash(id, true),
-        ready, snapshot, createNotebook, renameNotebook, createNote, chooseMarkdownFiles, saveNote, trashNote, restoreNote, emptyTrash,
+        ready, snapshot, createNotebook, renameNotebook, repairNotebooks, createNote, chooseMarkdownFiles, saveNote, trashNote, restoreNote, emptyTrash,
         shareNotebook, invitations, settings, sync, pickAttachment, pickRichAttachment, resourceURL, openResource, openExternal,
         mediaRange, mediaPosition, voice:(action,id)=>window.LotsMedia.voice(action,id,pickDroppedAttachment),
         attachmentInfo, previewAttachment, downloadAttachment, saveAttachment, viewAttachments,

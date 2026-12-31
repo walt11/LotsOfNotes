@@ -38,4 +38,23 @@ def patch_renderer(bundle: bytes) -> bytes:
             }),
             pathToFileURL:Qe('url').pathToFileURL
         }, window.dispatchEvent(new Event('lots-runtime-ready')))"""
-    return bundle.replace(anchor, inject)
+    bundle = bundle.replace(anchor, inject)
+    # A batch with one statement, such as saving a note, skips the lock and can land
+    # inside another batch's transaction. If that batch fails, its rollback erases the
+    # note after the save was reported. Make every batch take its turn.
+    unlocked = (b"async transactionExecBatch(t){if(t.length<=0)return;"
+                b"if(t.length===1){let r=this.wrapQuery(t[0]);await this.exec(r.sql,r.params);return}"
+                b"let n=await this.batchTransactionMutex_.acquire();try{")
+    if bundle.count(unlocked) != 1:
+        raise ValueError("Could not locate the Joplin batch writer")
+    bundle = bundle.replace(unlocked, b"async transactionExecBatch(t){if(t.length<=0)return;"
+                b"let n=await this.batchTransactionMutex_.acquire();"
+                b"if(t.length===1)try{let r=this.wrapQuery(t[0]);await this.exec(r.sql,r.params);return}finally{n()}"
+                b"try{")
+    # A setting registered while a save waits for the keychain is missing from its
+    # list of rows to replace. The save then fails on a duplicate row.
+    insert = b"r.push(SPa.default.insertQuery(this.tableName(),{key:a.key,value:s}))}return{valuesForFile:n,queries:r}"
+    if bundle.count(insert) != 1:
+        raise ValueError("Could not locate the Joplin settings writer")
+    return bundle.replace(insert, b"(t.includes(a.key)||r.push({sql:'DELETE FROM settings WHERE key = ?',params:[a.key]})," +
+                          insert.replace(b"}return", b")}return"))

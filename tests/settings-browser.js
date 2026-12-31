@@ -49,9 +49,11 @@ function run() {
     };
     const settle=()=>new Promise(r=>setTimeout(r,30));
     assert(trigger.inert && root.dataset.measure==='automatic','default Focus measure');
+    assert(q('#ln-writing-font').value==='Arial' && root.style.getPropertyValue('--writing-size')==='14px' &&
+      root.style.getPropertyValue('--writing-leading')==='1' && root.style.getPropertyValue('--writing-paragraph')==='0.5em','writing defaults');
     LotsFonts.set(['Courier New','Zapfino','Courier New','.Hidden']);
     window.dispatchEvent(new Event('lots-fonts-ready'));
-    assert(q('#ln-writing-font').options.length===6,'enabled families and presets');
+    assert(q('#ln-writing-font').options.length===7,'enabled families and presets');
     change('font','Courier New');
     assert(prefs.font==='Courier New' && root.style.getPropertyValue('--writing-font').includes('Courier New'),'custom writing family');
     page('updates');
@@ -107,7 +109,7 @@ function run() {
     page('recovery');q('[data-route=backups]').click();
     assert(q('[aria-current=page]').dataset.page==='backups','recovery links to backups');
     page('writing');q('[data-reset]').click();
-    assert(prefs.autoWidth&&prefs.font==='system'&&prefs.theme==='sage'&&prefs.skin==='blueprint'&&prefs.tree==='color','reset leaves appearance alone');
+    assert(prefs.autoWidth&&prefs.font==='Arial'&&prefs.size===14&&prefs.leading===1&&prefs.paragraph===0.5&&prefs.theme==='sage'&&prefs.skin==='blueprint'&&prefs.tree==='color','reset leaves appearance alone');
     // Change each writing and appearance preference through the real control,
     // discard the panel and reconstruct it from the saved preferences.
     for(const original of Array.from(root.querySelectorAll('[data-pref]'))) {
@@ -154,7 +156,7 @@ function run() {
     rich.focus();
     getSelection().collapse(rich.querySelector('p'),1);
     receiveNote({action:'writer:paste-markdown'});
-    await new Promise(resolve=>setTimeout(resolve,120));
+    for(let i=0;i<60&&!saved.at(-1)?.includes('Fresh paste');i++) await new Promise(resolve=>setTimeout(resolve,50));
     assert(saved.at(-1)?.includes('Fresh paste') && rich.querySelector('strong')?.textContent==='Fresh paste' &&
            rich.textContent.split('Budget').length===2,'detached paste parses new Markdown');
     receiveNote({action:'writer:h3'});

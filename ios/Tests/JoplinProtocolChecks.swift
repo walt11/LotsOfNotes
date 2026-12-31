@@ -11,6 +11,16 @@
   private let resourceID = String(repeating: "c", count: 32)
   private let otherID = String(repeating: "d", count: 32)
   private let token = "fixture-only"
+  // Complete between consecutive state reads, as a network callback can.
+  private final class FinishingTransfer: JoplinTransferProgress {
+    private var reads = 0
+    var state: URLSessionTask.State {
+      reads += 1
+      return reads == 1 ? .running : .completed
+    }
+    var countOfBytesSent: Int64 { 11 }
+    var countOfBytesReceived: Int64 { 23 }
+  }
   private final class ProtocolFixture: URLProtocol {
     static var content: [String: Data] = [:], requests: [(String, String)] = []
     static var encrypted = false, permission = 1, invited = false, revoked = false,
@@ -352,6 +362,20 @@
 
   @main private struct JoplinProtocolChecks {
     @MainActor static func main() async throws {
+      do {
+        let meter = JoplinTransferMeter()
+        weak var previous: FinishingTransfer?
+        do {
+          let task = FinishingTransfer()
+          previous = task
+          meter.add(task)
+          try require(meter.bytes == 34, "lost bytes while a transfer finished")
+        }
+        meter.add(FinishingTransfer())
+        try require(previous == nil, "old preview retained without a timer")
+        try require(meter.bytes == 68 && meter.bytes == 68, "incorrect completed transfer totals")
+        print("PASS: transfer completion during measurement and preview cleanup")
+      }
       do {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at:url) }

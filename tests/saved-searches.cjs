@@ -68,10 +68,25 @@ assert.equal(preferences.saved(reopened,'personal').length,1);
 preferences.remove(reopened,'personal',first.id);
 assert.deepEqual(preferences.saved(reopened,'personal'),[]);
 assert.equal(preferences.match(reopened,'work','Launch plan').id,other.id);
+// Folded note text gives the same result as folding it for each search.
+for (const [text,words,expected] of [['Crème  BRÛLÉE recipe',['brulee'],true],['Crème brûlée',['brulee','title'],true],
+    ['Crème brûlée',['brulee','absent'],false],['',['title'],true],['',[],true]]) {
+  const fields=['A Title',undefined];
+  assert.equal(preferences.includes(words,fields,preferences.scan(text)),expected);
+  assert.equal(preferences.includes(words,[...fields,text]),expected);
+}
 // Sync bookkeeping can advance updatedAt without a user edit.
 const laterSync = {id:'a',updatedAt:30,editedAt:10};
 const laterEdit = {id:'b',updatedAt:20};
 assert.ok(preferences.comparator({field:'updated',direction:'desc'},new Set())(laterSync,laterEdit)>0);
 assert.ok(preferences.comparator({field:'updated',direction:'asc'},new Set())(laterSync,laterEdit)<0);
 assert.ok(preferences.comparator({field:'updated',direction:'desc'},new Set(['a']))(laterSync,laterEdit)<0);
+// A filter without a drawn symbol appears in the menu as a solid square.
+{
+  const fs = require('node:fs'), path = require('node:path'), app = path.join(__dirname,'../app');
+  const drawn = new Set([...fs.readFileSync(app+'/symbols.css','utf8').matchAll(/\.ln-i-([\w-]+)/g)].map(m=>m[1]));
+  const menu = fs.readFileSync(app+'/app.js','utf8').match(/case 'filters'[\s\S]*?const symbols = \{([\s\S]*?)\};/)[1];
+  const symbols = Object.fromEntries([...menu.matchAll(/'([\w:]+)':'([\w-]+)'/g)].map(m=>[m[1],m[2]]));
+  for (const key of Object.keys(preferences.filters)) assert.ok(drawn.has(symbols[key]),'No symbol for '+key);
+}
 console.log('PASS: saved search lifecycle, existing local preferences, and independent notebook/tag sort and order across view switches and restart.');

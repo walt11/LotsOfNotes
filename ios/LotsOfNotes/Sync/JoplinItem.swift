@@ -18,10 +18,41 @@ struct JoplinSyncItem: Codable, Equatable, Sendable {
     JoplinWire.dates.contains(key) && value.isEmpty ? "0" : value
   }
 
+  // Joplin Server rewrites number fields when it saves an edit: a blank becomes
+  // 0 or 0.00000000 and a missing field appears with its default. Compare the
+  // numbers, or a successful upload looks like a competing change.
+  private static let numbers: Set<String> = JoplinWire.dates.union([
+    "deleted_time", "is_conflict", "is_shared", "is_read_only", "is_locked", "is_todo", "todo_due",
+    "todo_completed", "order", "latitude", "longitude", "altitude", "size",
+    "encryption_applied", "encryption_blob_encrypted", "blob_updated_time",
+    "ocr_status", "ocr_driver_id",
+  ])
+  /// Blank for every spelling of a field's default value.
+  static func comparable(_ key: String, _ value: String) -> String {
+    if key == "markup_language" { return value.isEmpty ? "1" : value }
+    guard numbers.contains(key), !value.isEmpty else { return value }
+    guard value.contains(".") else { return value == "0" ? "" : value }
+    var short = value[...]
+    while short.last == "0" { short.removeLast() }
+    if short.last == "." { short.removeLast() }
+    return short == "0" || short == "-0" ? "" : String(short)
+  }
+
   // A version is the acknowledged item, not just its millisecond clock. Hash the
   // decoded content, so a fresh encryption nonce or a local role update is benign.
   // Prefix every component with its byte length to avoid delimiter ambiguity.
-  var syncDigest: String {
+  var syncDigest: String { Self.current + digest(legacy: false) }
+  private static let current = "2:"
+  /// Compares a saved digest, including one an earlier build stored for an edit
+  /// that was still waiting when the app was updated.
+  func hasDigest(_ saved: String?) -> Bool {
+    guard let saved else { return false }
+    return saved == (saved.hasPrefix(Self.current) ? syncDigest : digest(legacy: true))
+  }
+  fileprivate func digest(like saved: Data) -> Data {
+    Data((saved.starts(with: Data(Self.current.utf8)) ? syncDigest : digest(legacy: true)).utf8)
+  }
+  private func digest(legacy: Bool) -> String {
     var hash = SHA256()
     func append(_ text: String) {
       var size = UInt64(text.utf8.count).bigEndian
@@ -34,8 +65,11 @@ struct JoplinSyncItem: Codable, Equatable, Sendable {
     append(title)
     append(wireBody)
     for key in fields.keys.sorted() where key != "is_read_only" {
+      let raw = fields[key] ?? ""
+      let value = legacy ? Self.wireValue(key, raw) : Self.comparable(key, raw)
+      if !legacy && value.isEmpty { continue }
       append(key)
-      append(Self.wireValue(key, fields[key] ?? ""))
+      append(value)
     }
     return Data(hash.finalize()).base64EncodedString()
   }
@@ -46,16 +80,17 @@ struct JoplinSyncItem: Codable, Equatable, Sendable {
     id == remote.id && type == remote.type && title == remote.title && wireBody == remote.wireBody &&
       fields.allSatisfy { key, value in
         if key == "is_read_only" { return true }
-        guard let received = remote.fields[key] else { return value.isEmpty }
-        return Self.wireValue(key, received) == Self.wireValue(key, value)
+        return Self.comparable(key, remote.fields[key] ?? "") == Self.comparable(key, value)
       }
   }
 }
 
 struct NoteMergeBase: Codable, Sendable, Equatable {
   let title, body, metadata: Data
-  init?(_ item:JoplinSyncItem) {
-    guard item.type == 1, item.fields["deleted_time"] ?? "0" == "0",
+  init?(_ item:JoplinSyncItem) { self.init(item, like:nil) }
+  /// Uses the digest format of `saved`, which an earlier build may have stored.
+  private init?(_ item:JoplinSyncItem, like saved:Data?) {
+    guard item.type == 1, item.libraryDeleted == 0,
       (item.fields["share_id"] ?? "").isEmpty, item.fields["is_conflict"] != "1",
       item.fields["is_read_only"] != "1", item.fields["encryption_applied"] != "1" else { return nil }
     title = Data(SHA256.hash(data:Data(item.title.utf8)))
@@ -65,16 +100,16 @@ struct NoteMergeBase: Codable, Sendable, Equatable {
     comparable.body = ""
     comparable.fields.removeValue(forKey:"updated_time")
     comparable.fields.removeValue(forKey:"user_updated_time")
-    metadata = Data(comparable.syncDigest.utf8)
+    metadata = saved.map { comparable.digest(like:$0) } ?? Data(comparable.syncDigest.utf8)
   }
   // A refreshed attachment index belongs to the server's copy of the
   // same body. Ignore it only when the base title, body and every other
   // non-clock field match. Keep strict digests for conditional writes.
   func advancing(local:JoplinSyncItem, over server:JoplinSyncItem) -> JoplinSyncItem? {
-    guard let lhs = NoteMergeBase(local), lhs.metadata == metadata else { return nil }
+    guard let lhs = NoteMergeBase(local,like:metadata), lhs.metadata == metadata else { return nil }
     var comparable = server
     comparable.fields["extracted_resource_ids"] = local.fields["extracted_resource_ids"]
-    guard NoteMergeBase(comparable) == self else { return nil }
+    guard NoteMergeBase(comparable,like:metadata) == self else { return nil }
     var result = server
     result.title = local.title
     result.body = local.body
@@ -82,7 +117,7 @@ struct NoteMergeBase: Codable, Sendable, Equatable {
   }
 
   func merge(local:JoplinSyncItem, server:JoplinSyncItem) -> JoplinSyncItem? {
-    guard let lhs = NoteMergeBase(local), let rhs = NoteMergeBase(server),
+    guard let lhs = NoteMergeBase(local,like:metadata), let rhs = NoteMergeBase(server,like:metadata),
       metadata == lhs.metadata, metadata == rhs.metadata else { return nil }
     var merged = server
     if lhs.title != title, rhs.title == title, lhs.body == body, rhs.body != body {
@@ -91,6 +126,83 @@ struct NoteMergeBase: Codable, Sendable, Equatable {
       merged.body = local.body
     } else { return nil }
     return merged
+  }
+}
+
+// The last acknowledged note, by field. Moving a note, or sending it to Trash,
+// says nothing about its text. Comparing fields against this base separates a
+// competing edit from a server that only refreshed a clock or an index.
+struct NoteFieldBase: Codable, Sendable, Equatable {
+  let title, body: Data
+  let fields: [String:String]
+
+  private static let ignored: Set<String> = ["updated_time", "user_updated_time", "sync_time",
+    "extracted_resource_ids", "is_read_only"]
+  // Access and encryption are never merged. A difference needs a review.
+  private static let boundary: Set<String> = ["share_id", "is_locked", "is_conflict",
+    "encryption_applied", "encryption_cipher_text"]
+  private static func value(_ key:String, _ fields:[String:String]) -> String {
+    let value = JoplinSyncItem.comparable(key, fields[key] ?? "")
+    // Two devices never pick the same instant. Only being in Trash matters.
+    if key == "deleted_time", !value.isEmpty { return "trash" }
+    return value
+  }
+  private static func hash(_ item:JoplinSyncItem) -> (title:Data, body:Data) {
+    let text = value("markup_language",item.fields) + "\n" +
+      item.body.replacingOccurrences(of:"\r\n",with:"\n")
+    return (Data(SHA256.hash(data:Data(item.title.utf8))), Data(SHA256.hash(data:Data(text.utf8))))
+  }
+
+  init?(_ item:JoplinSyncItem) {
+    guard item.type == 1, item.fields["encryption_applied"] != "1", item.fields["is_conflict"] != "1" else { return nil }
+    (title,body) = Self.hash(item)
+    fields = item.fields.filter { !Self.ignored.contains($0.key) }
+  }
+  /// True when the note has no writing beyond the acknowledged version.
+  func hasSameText(as item:JoplinSyncItem) -> Bool { Self.hash(item) == (title,body) }
+  func matches(_ item:JoplinSyncItem) -> Bool {
+    hasSameText(as:item) && Set(fields.keys).union(item.fields.keys).allSatisfy {
+      Self.ignored.contains($0) || Self.value($0,fields) == Self.value($0,item.fields)
+    }
+  }
+
+  /// Applies local changes to the server version. Nil means both sides changed
+  /// something that only the person who wrote it can reconcile.
+  func merge(local:JoplinSyncItem, server:JoplinSyncItem) -> JoplinSyncItem? {
+    guard local.id == server.id, local.type == 1, server.type == 1 else { return nil }
+    let mine = Self.hash(local), theirs = Self.hash(server)
+    let writing = mine != (title,body), rewritten = theirs != (title,body)
+    var result = server
+    if mine.title != title, mine.title != theirs.title {
+      guard theirs.title == title else { return nil }
+      result.title = local.title
+    }
+    if mine.body != body, mine.body != theirs.body {
+      guard theirs.body == body else { return nil }
+      result.body = local.body
+      result.fields["markup_language"] = local.fields["markup_language"] ?? "1"
+    }
+    for key in Set(fields.keys).union(local.fields.keys).union(server.fields.keys)
+        where !Self.ignored.contains(key) && key != "markup_language" {
+      let before = Self.value(key,fields), ours = Self.value(key,local.fields), other = Self.value(key,server.fields)
+      if Self.boundary.contains(key) {
+        guard ours == before, other == before else { return nil }
+        continue
+      }
+      if key == "deleted_time" {
+        // Never hide writing in Trash that the other device could not see.
+        if ours != before, other.isEmpty, !ours.isEmpty, rewritten { return nil }
+        if other != before, !other.isEmpty, ours.isEmpty, writing { return nil }
+        if !ours.isEmpty, !other.isEmpty { continue }
+      }
+      if ours == before || ours == other { continue }
+      // Two different destinations. The note can only be in one place and
+      // nothing written is lost by leaving it where the server has it.
+      if other != before, key == "parent_id" { continue }
+      guard other == before else { return nil }
+      result.fields[key] = local.fields[key] ?? "0"
+    }
+    return result
   }
 }
 
@@ -125,9 +237,11 @@ enum JoplinDeltaMutation: Sendable {
   func canFetchResource(id: String) -> Bool
   func heldSyncItemIDs() -> Set<String>
   func eraseLibrary() throws
+  func repairNotebookLoops() throws
 }
 
 extension JoplinSyncStore {
+  func repairNotebookLoops() throws {}
   func markUploadAttempt(_ change: LibrarySyncChange) throws {}
   func reconcileAttempt(_ remote: JoplinSyncItem, for change: LibrarySyncChange) throws -> LibrarySyncChange { change }
   func heldSyncItemIDs() -> Set<String> { [] }

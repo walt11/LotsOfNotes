@@ -48,7 +48,50 @@ enum JoplinKeychain {
   }
 }
 
+protocol JoplinTransferProgress: AnyObject {
+  var state: URLSessionTask.State { get }
+  var countOfBytesSent: Int64 { get }
+  var countOfBytesReceived: Int64 { get }
+}
+extension URLSessionTask: JoplinTransferProgress {}
+
+/// Counts bytes in both directions, so a slow file transfer can be told apart
+/// from a server that stopped responding.
+final class JoplinTransferMeter: @unchecked Sendable {
+  private let lock = NSLock()
+  private var tasks: [JoplinTransferProgress] = []
+  private var finished: Int64 = 0
+  func add(_ task: JoplinTransferProgress) {
+    lock.withLock {
+      // Attachment previews also run outside sync, without a polling timer.
+      collectFinished()
+      tasks.append(task)
+    }
+  }
+  var bytes: Int64 {
+    lock.withLock {
+      collectFinished()
+      return tasks.reduce(finished) { $0 + Self.moved($1) }
+    }
+  }
+  private func collectFinished() {
+    // Check each state once. A task completing between two checks could
+    // otherwise be discarded before its bytes were counted.
+    tasks.removeAll { task in
+      guard task.state == .completed else { return false }
+      finished += Self.moved(task)
+      return true
+    }
+  }
+  private static func moved(_ task: JoplinTransferProgress) -> Int64 {
+    task.countOfBytesSent + task.countOfBytesReceived
+  }
+}
+
 private final class JoplinRedirectPolicy: NSObject, URLSessionTaskDelegate {
+  let meter: JoplinTransferMeter?
+  init(meter: JoplinTransferMeter? = nil) { self.meter = meter }
+  func urlSession(_ session: URLSession, didCreateTask task: URLSessionTask) { meter?.add(task) }
   func urlSession(
     _ session: URLSession, task: URLSessionTask,
     willPerformHTTPRedirection response: HTTPURLResponse,
@@ -63,6 +106,7 @@ final class JoplinServer {
   typealias Object = [String: Any]
   let network: URLSession
   private let settings: UserDefaults
+  let meter = JoplinTransferMeter()
   init(network: URLSession? = nil, settings: UserDefaults = .standard) {
     self.settings = settings
     let config = URLSessionConfiguration.ephemeral
@@ -70,7 +114,9 @@ final class JoplinServer {
     config.urlCredentialStorage = nil
     config.urlCache = nil
     config.timeoutIntervalForRequest = 40
-    config.timeoutIntervalForResource = 600
+    // An idle connection ends after the request timeout. A large attachment on
+    // a slow connection keeps moving and needs far longer than a note.
+    config.timeoutIntervalForResource = 6 * 3600
     self.network =
       network
       ?? URLSession(configuration: config, delegate: JoplinRedirectPolicy(), delegateQueue: nil)
@@ -369,7 +415,7 @@ final class JoplinServer {
   func download(_ name: String, _ session: JoplinCredentials) async throws -> URL {
     let r = try binaryRequest("GET",name:name,session:session)
     let temporary: URL, response: URLResponse
-    do { (temporary,response) = try await network.download(for:r) }
+    do { (temporary,response) = try await network.download(for:r,delegate:JoplinRedirectPolicy(meter:meter)) }
     catch { throw binaryFailure(error,request:r) }
     do { try check(response, body: Data()) } catch {
       try? FileManager.default.removeItem(at: temporary)
@@ -380,8 +426,16 @@ final class JoplinServer {
   func upload(_ file: URL, name: String, session: JoplinCredentials, shareID: String) async throws {
     let r = try binaryRequest("PUT",name:name,session:session,shareID:shareID)
     do {
-      let (body, response) = try await network.upload(for: r, fromFile: file)
+      let (body, response) = try await network.upload(for: r, fromFile: file, delegate: JoplinRedirectPolicy(meter: meter))
       try check(response, body: body, writingItem:true)
     } catch { throw binaryFailure(error,request:r) }
   }
+}
+
+/// A one-way flag shared with a system callback queue.
+final class LockedFlag: @unchecked Sendable {
+  private let lock = NSLock()
+  private var value = false
+  func set() { lock.withLock { value = true } }
+  var isSet: Bool { lock.withLock { value } }
 }

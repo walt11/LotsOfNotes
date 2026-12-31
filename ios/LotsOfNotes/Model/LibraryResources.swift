@@ -6,7 +6,7 @@ import UniformTypeIdentifiers
 @MainActor enum NoteReferences {
   // Tokenize complete quoted attribute values so text in alt/title cannot grant a file.
   static let tokens = try! NSRegularExpression(
-    pattern: #"(?is)<!--.*?(?:-->|$)|</?[a-z][\w:-]*(?:[^<>"']|"[^"]*"|'[^']*')*>"#)
+    pattern: #"(?is)<!--.*?(?:-->|$)|</?[a-z][\w:-]*+(?:[^<>"']++|"[^"]*+"|'[^']*+')*+>"#)
   static let tag = try! NSRegularExpression(pattern: #"(?i)^<(/?)([a-z][\w:-]*)"#)
   static let attributes = try! NSRegularExpression(
     pattern: #"(?is)\s+([\w:-]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'<>]+)))?"#)
@@ -129,15 +129,33 @@ extension LibraryStore {
       return old.ids
     }
     let ids = NoteReferences.ids(item)
-    if referenceCache.count >= 32 { referenceCache.removeAll(keepingCapacity: true) }
+    // Bodies share their storage with the library. Only the IDs take space.
+    if referenceCache.count >= 8192 { referenceCache.removeAll(keepingCapacity: true) }
     referenceCache[item.id] = (item.body, language, ids)
     return ids
+  }
+  /// Every reference spells out the ID. Skip parsing the notes without it.
+  static func mentions(_ id: String, in item: JoplinSyncItem) -> Bool {
+    let id = Array(id.utf8).map { $0 | 0x20 }
+    var body = item.body
+    return body.withUTF8 { text in
+      guard id.count > 1, text.count >= id.count, let start = text.baseAddress else { return false }
+      // An ID is hexadecimal. Setting this bit lowercases letters and keeps digits.
+      let last = text.count - id.count
+      var i = 0
+      while i <= last {
+        if start[i] | 0x20 == id[0], start[i + 1] | 0x20 == id[1],
+          id.indices.allSatisfy({ start[i + $0] | 0x20 == id[$0] }) { return true }
+        i += 1
+      }
+      return false
+    }
   }
   func backlinks(noteID: String) -> [LibraryNote] {
     guard canRead(noteID: noteID) else { return [] }
     return notes.filter {
       $0.id != noteID && $0.deletedAt == 0
-        && data.items[$0.id].map { resourceIDs(in: $0).contains(noteID) } == true
+        && data.items[$0.id].map { Self.mentions(noteID, in: $0) && resourceIDs(in: $0).contains(noteID) } == true
     }
   }
   static func resourceRow(_ url: URL, name: String, id: String, share: String) throws

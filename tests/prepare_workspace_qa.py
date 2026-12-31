@@ -91,9 +91,12 @@ MONITOR = r"""
           ]) {
             log.pending = file; save();
             const test = fs.readFileSync(path.join(testRoot, file),'utf8');
-            log.checks.push(await contents.executeJavaScript(test + '\n' + fn,true));
+            // One failing suite must not hide the results of the others.
+            try { log.checks.push(file + ': ' + await contents.executeJavaScript(test + '\n' + fn,true)); }
+            catch (error) { (log.failures ||= []).push(file + ': ' + String(error?.stack || error)); }
           }
           delete log.pending;
+          if (log.failures) throw Error(log.failures.length + ' suites failed');
         }
         log.status = !writingOnly && phase === 1 ? 'relaunching' : 'passed';
         save();
@@ -126,7 +129,7 @@ def main():
                  'code-block-browser.js', 'edit-in-place-browser.js', 'attachment-tail-browser.js', 'text-color-browser.js', 'checklist-return-browser.js', 'table-edit-browser.js', 'select-spacing-browser.js', 'attachments-browser.js', 'files-in-notes-browser.js',
                  'auto-sync-browser.js', 'workspace-writing-input.cjs']:
         shutil.copyfile(ROOT / 'tests' / name, profile / name)
-    for folder in ['app', 'scripts', 'assets']:
+    for folder in ['app', 'scripts', 'assets', 'ios/LotsOfNotes/Editor/Vendor']:
         shutil.copytree(ROOT / folder, destination / folder, ignore=shutil.ignore_patterns('__pycache__'))
     # Run the export fixture in Chromium's renderer realm. A node:vm context
     # has a separate microtask queue and cannot reliably await native DOM work.

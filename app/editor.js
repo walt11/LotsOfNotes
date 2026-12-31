@@ -1794,11 +1794,10 @@
     function open(value, opts = {}) {
       if (!value)
         return clear();
+      const sameNote = note?.id === value.id;
       replacePanel?.close(false);
-      cancelDrawing();
       stopReading();
       syntax?.clear();
-      window.LotsMedia?.cancel();
       attachments?.clear();
       document.addEventListener('selectionchange', selectionChanged);
       const generation = ++rev;
@@ -1815,6 +1814,11 @@
       language = Number(value.markupLanguage ?? value.markup_language ?? 1);
       guarded = Boolean(opts.readOnly || value.readOnly || value.is_read_only || value.trashed ||
           value.is_locked || value.encryption_applied || value.is_conflict || ![1, 2].includes(language));
+      // Sync can replace the open note. An unfinished recording or drawing still belongs to it.
+      if (!sameNote || guarded) {
+        cancelDrawing();
+        window.LotsMedia?.cancel();
+      }
       loaded = false;
       notice.hidden = true;
       root.hidden = false;
@@ -3348,8 +3352,8 @@
         return;
       }
       if (action === 'voice') {
-        const source=note.id, generation=rev;
-        window.LotsMedia.record(root,source,()=>note?.id===source && rev===generation && editable && !guarded,insertAttachment,status);
+        const source=note.id;
+        window.LotsMedia.record(root,source,()=>note?.id===source && !guarded,insertAttachment,status);
         return;
       }
       if (action === 'attach' || action === 'image') {

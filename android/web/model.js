@@ -189,6 +189,7 @@ function noteEvent(previous, action, time=Date.now()) {
         activity.shift();
     return [{time,action},...activity.slice(0,39)];
 }
+const writingDefaults = Object.freeze({ font:'Arial', size:14, leading:1, paragraph:0.5, width:'Comfortable' });
 class Library {
     rows = new Map();
     prefs = {
@@ -199,10 +200,7 @@ class Library {
         locked: [],
         skin: 'classic',
         tree: 'classic',
-        font: 'System',
-        size: 16,
-        leading: 1.55,
-        width: 'Comfortable',
+        ...writingDefaults,
         brightness: 'System',
         accent: '#1462ae',
         auto: true,
@@ -395,6 +393,35 @@ class Library {
     space(r) {
         return this.org['place.' + this.ancestors(r).at(-1)?.id] || 'personal';
     }
+    // Two devices can each nest a notebook inside the other one.
+    loops(row) {
+        const seen = new Set([row.id]);
+        for (let id = row.f.parent_id; id; id = this.get(id)?.f.parent_id) {
+            if (seen.has(id)) return true;
+            seen.add(id);
+        }
+        return false;
+    }
+    // Two devices, one of them Joplin itself, can upload crossed moves. Nothing
+    // in the loop is reachable then. Every client moves the same notebook to
+    // the top level, so repairs on several devices agree.
+    async repairLoops() {
+        const settled = new Set(), changes = [];
+        for (const book of this.rows.values()) {
+            if (book.type !== 2 || book.removed) continue;
+            const path = [];
+            let id = book.id;
+            for (; this.get(id)?.type === 2 && !settled.has(id) && !path.includes(id); id = this.get(id).f.parent_id) path.push(id);
+            const start = path.indexOf(id);
+            path.forEach((v) => settled.add(v));
+            if (start < 0) continue;
+            const loop = path.slice(start).map((v) => this.get(v));
+            // Moving out of a shared notebook would end its sharing.
+            if (loop.some((r) => r.f.share_id || +r.f.is_shared || +r.f.encryption_applied)) continue;
+            changes.push(edit(loop.reduce((a, b) => (a.id < b.id ? a : b)), {}, { parent_id: '' }));
+        }
+        if (changes.length) await this.save(...changes);
+    }
     protected(r) {
         return this.ancestors(r).some((i) => this.prefs.locked.includes(i.id));
     }
@@ -444,6 +471,21 @@ class Library {
         if (r.f.share_id) r.writableShare = true;
         await this.save(r);
         return r;
+    }
+    // A copy of a protected note is protected from its first save. A saved version can be copied instead.
+    async duplicate(id, version) {
+        const source = this.get(id);
+        if (!this.visible(source) || !this.writable(source)) throw Error('This note cannot be copied.');
+        const copy = make(1, version ? version.title : source.title + ' copy', {
+            parent_id: source.f.parent_id,
+            markup_language: String(version?.format || source.f.markup_language || 1),
+            share_id: this.get(source.f.parent_id)?.f.share_id || '',
+        }, version ? version.body : source.body);
+        if (copy.f.share_id) copy.writableShare = true;
+        const changes = this.protected(source) ? { locked: [...this.prefs.locked, copy.id] } : {};
+        await this.save(copy, { ...this.prefs, ...changes });
+        Object.assign(this.prefs, changes);
+        return copy;
     }
     async change(id, title, body, format, checkpoint = false) {
         const r = this.get(id);
@@ -808,6 +850,15 @@ class Library {
                 unreadable.set(id, e.message);
             }
         }
+        // Another device can nest a notebook inside one that was moved here.
+        // Neither would be reachable. Undo the move that has not been sent.
+        for (const { id } of [...view.rows.values()].filter((r) => r.type === 2 && r.dirty)) {
+            const row = view.get(id);
+            if (!row?.dirty || row.removed || !view.loops(row)) continue;
+            const home = row.ancestor?.f.parent_id || '';
+            const undone = (parent_id) => ({ ...row, f: { ...row.f, parent_id } });
+            view.stage(view.loops(undone(home)) ? undone('') : undone(home));
+        }
         const settings = { ...checkpoint };
         if (view.prefs.locked.length !== this.prefs.locked.length) settings.locked = view.prefs.locked;
         if (cursor !== undefined) {
@@ -827,7 +878,8 @@ class Library {
         if (incoming && local && incoming.type !== local.type)
             throw Error('Concurrent changes to the item type. Local data was kept.');
         if (incoming && ![1, 2, 4, 5, 6].includes(incoming.type)) return;
-        if (incoming?.f.share_id) incoming.writableShare = !!this.grants?.has(incoming.f.share_id);
+        if (incoming?.f.share_id)
+            incoming.writableShare = this.grants ? this.grants.has(incoming.f.share_id) : !!local?.writableShare;
         if (!incoming && (!local || local.localTrash)) return;
         if (incoming && sameBase(local, baseline, digest)) {
             if (local.base !== baseline || !local.baseDigest)
@@ -839,7 +891,10 @@ class Library {
         const trash = reconcileTrash(local, incoming, baseline, digest);
         if (trash && !this.editing?.(id)) return this.stage(trash);
         const rebased = reconcileNote(local, { incoming, baseline, digest }, this.editing?.(id));
-        if (rebased) return this.stage(rebased);
+        if (rebased && !(rebased.type === 2 && this.loops(rebased))) {
+            if (local.type === 1 && this.protected(local) && !this.protected(rebased)) this.prefs.locked.push(id);
+            return this.stage(rebased);
+        }
         // A previous PUT may have succeeded even if the reply was lost.
         const echo = incoming && local && !local.removed && matchesSent(decode(encode(local), id), incoming);
         // A clock refresh does not disturb an open editor. Never replace
@@ -864,6 +919,8 @@ class Library {
         if (local?.dirty && !echo) {
             if (!incoming && local.removed) return this.stage({ id, remove: true });
             if (!incoming && !local.base) return;
+            // Both sides discarded this shared note and nothing here was unsent.
+            if (!incoming && local.trashOnly && +local.f.deleted_time) return this.stage({ id, remove: true });
             if (catalog(local))
                 throw Error(
                     'Concurrent changes to organization settings. The server record could not be safely merged. Your local settings are saved.',
@@ -1002,42 +1059,54 @@ function sameBody(a, b) {
     );
 }
 const clocks = new Set(['updated_time', 'user_updated_time', 'sync_time']);
+// Joplin Server rewrites number fields when it saves an edit: a blank becomes 0
+// or 0.00000000. Compare the numbers, or our own upload looks like a conflict.
+const numbers = new Set([
+    ...dates,
+    'deleted_time',
+    'is_conflict',
+    'is_shared',
+    'is_read_only',
+    'is_locked',
+    'is_todo',
+    'todo_due',
+    'todo_completed',
+    'order',
+    'latitude',
+    'longitude',
+    'altitude',
+    'size',
+    'encryption_applied',
+    'encryption_blob_encrypted',
+    'blob_updated_time',
+    'ocr_status',
+    'ocr_driver_id',
+]);
 function sameField(key, a, b) {
     if (key === 'markup_language') return (a || '1') === (b || '1');
-    if (
-        [
-            'deleted_time',
-            'is_conflict',
-            'is_shared',
-            'is_read_only',
-            'is_locked',
-            'encryption_applied',
-        ].includes(key)
-    )
-        return (a || '0') === (b || '0');
-    return (a ?? '') === (b ?? '');
+    if ((a ?? '') === (b ?? '')) return true;
+    return numbers.has(key) && Number(a || 0) === Number(b || 0);
 }
+function sameAccess(a, b) {
+    return ['share_id', 'is_shared', 'is_read_only', 'is_locked', 'is_conflict', 'encryption_applied'].every(
+        (k) => sameField(k, a.f[k], b.f[k]),
+    );
+}
+// Two devices never pick the same instant. Only being in Trash matters.
+const samePlace = (a, b) =>
+    sameField('parent_id', a.f.parent_id, b.f.parent_id) && !!+a.f.deleted_time === !!+b.f.deleted_time;
 function sameBoundary(a, b) {
-    return [
-        'parent_id',
-        'share_id',
-        'is_shared',
-        'is_read_only',
-        'is_locked',
-        'deleted_time',
-        'is_conflict',
-        'encryption_applied',
-    ].every((k) => sameField(k, a.f[k], b.f[k]));
+    return sameAccess(a, b) && samePlace(a, b);
 }
 // Only rebase changes provably independent of text. Never guess a common
 // ancestor from a timestamp, a history entry or a matching title.
 function reconcileNote(local, { incoming, baseline, digest }, editing) {
-    // A notebook/tag rename also survives a clock-only revision. Never
-    // reconcile across a move, share transition or organization catalog.
+    // A notebook/tag change also survives a clock-only revision and changes to
+    // other fields. Never reconcile across a share transition or a catalog.
     if (
         local?.dirty &&
         [2, 5].includes(local.type) &&
-        local.ancestor &&
+        local.ancestor?.id === local.id &&
         incoming &&
         !local.removed &&
         incoming.type === local.type &&
@@ -1045,20 +1114,26 @@ function reconcileNote(local, { incoming, baseline, digest }, editing) {
         !catalog(incoming) &&
         !readOnly(local) &&
         !readOnly(incoming) &&
-        !local.f.share_id &&
-        !+local.f.is_shared &&
-        sameBoundary(local.ancestor, local) &&
-        sameBoundary(local, incoming)
+        sameAccess(local.ancestor, local) &&
+        sameAccess(local, incoming)
     ) {
         const base = local.ancestor;
-        if (base.id !== local.id) return null;
-        for (const key of new Set([...Object.keys(base.f), ...Object.keys(local.f)])) {
-            if (!clocks.has(key) && !sameField(key, base.f[key], local.f[key])) return null;
-        }
         const current = { ...incoming, base: baseline, baseDigest: digest };
-        if (local.title === incoming.title) return current;
-        if (base.title === incoming.title)
-            return { ...edit(current, { title: local.title }), paused: local.paused };
+        const props = {}, fields = {};
+        if (local.title !== base.title && local.title !== incoming.title) {
+            if (incoming.title !== base.title) return null;
+            props.title = local.title;
+        }
+        for (const key of new Set([...Object.keys(base.f), ...Object.keys(local.f)])) {
+            if (clocks.has(key)) continue;
+            const trash = key === 'deleted_time';
+            const same = (a, b) => (trash ? !!+a.f[key] === !!+b.f[key] : sameField(key, a.f[key], b.f[key]));
+            if (same(local, base) || same(local, incoming)) continue;
+            if (!same(incoming, base) || local.f[key] === undefined) return null;
+            fields[key] = local.f[key];
+        }
+        if (!Object.keys(props).length && !Object.keys(fields).length) return current;
+        return { ...edit(current, props, fields), paused: local.paused };
     }
     if (
         !local?.dirty ||
@@ -1069,14 +1144,19 @@ function reconcileNote(local, { incoming, baseline, digest }, editing) {
         incoming.type !== 1 ||
         readOnly(local) ||
         readOnly(incoming) ||
-        !sameBoundary(local, incoming) ||
-        (+local.f.is_shared && !local.f.share_id) ||
-        +local.f.deleted_time
+        !sameAccess(local, incoming) ||
+        (+local.f.is_shared && !local.f.share_id)
     )
         return null;
     const attempted = local.attempted && matchesSent(local.attempted, incoming);
     const base = attempted ? local.attempted : local.ancestor;
-    if (!base || base.id !== local.id || !sameBoundary(base, incoming)) return null;
+    if (!base || base.id !== local.id || !sameAccess(base, incoming)) return null;
+    if (attempted ? !samePlace(base, incoming) : local.attempted && !samePlace(local.attempted, local)) return null;
+    // Never hide writing in Trash that the other device could not see.
+    const [was, mine, theirs] = [base, local, incoming].map((r) => !!+r.f.deleted_time);
+    if (mine && !was && !theirs && !sameNoteText(incoming, base)) return null;
+    if (theirs && !was && !mine && !sameNoteText(local, base)) return null;
+    if (editing && !samePlace(base, incoming)) return null;
     // A renamed note and a changed paragraph are independent. Body and
     // markup language stay together. Defer visible remote edits until close.
     if (
@@ -1112,10 +1192,18 @@ function reconcileNote(local, { incoming, baseline, digest }, editing) {
             clocks.has(key) ||
             key === 'extracted_resource_ids' ||
             key === 'markup_language' ||
+            (key === 'deleted_time' && (mine === was || mine === theirs)) ||
             sameField(key, local.f[key], base.f[key]) ||
             sameField(key, local.f[key], incoming.f[key])
         )
             continue;
+        // Two different destinations. Nothing written is lost by leaving the
+        // note where the server has it.
+        if (key === 'parent_id' && !sameField(key, incoming.f[key], base.f[key])) continue;
+        if (key === 'deleted_time') {
+            fields[key] = local.f[key] || '0';
+            continue;
+        }
         if (!sameField(key, incoming.f[key], base.f[key]) || local.f[key] === undefined) return null;
         fields[key] = local.f[key];
     }
@@ -1132,6 +1220,9 @@ function reconcileNote(local, { incoming, baseline, digest }, editing) {
         fields,
     );
     return { ...next, paused: local.paused };
+}
+function cleanMerge(lib, merged) {
+    return merged?.type === 2 && lib.loops(merged) ? null : merged;
 }
 function sameBase(row, baseline, digest) {
     return !!row?.base && (row.base === baseline || (!!digest && row.baseDigest === digest));
@@ -1192,7 +1283,14 @@ async function fetchPage(call, work, report) {
         // overlap unresolved requests from the previous attempt.
         const group = await Promise.allSettled(
             work.slice(i, i + 6).map(async ({ id, deleted }) => {
-                const result = await fetchSyncRead(call, 'read', { id });
+                let result;
+                try {
+                    result = await fetchSyncRead(call, 'read', { id });
+                } catch (e) {
+                    // One unsupported or damaged envelope cannot stop the library.
+                    if (!e.item) throw e;
+                    return { id, error: e.message };
+                }
                 if (result.status === 404) return deleted ? deletion(id) : { id, missing: true };
                 checked(result);
                 try {
@@ -1221,7 +1319,7 @@ function checked(result) {
                     ([401, 403].includes(result.status)
                         ? 'Check your session and notebook permissions.'
                         : 'Please retry.')),
-        ), { retryAfter: result.retryAfter });
+        ), { status: result.status, retryAfter: result.retryAfter });
     return result;
 }
 // Weak ETags cannot guard If-Match. Compare again just before mutation
@@ -1239,7 +1337,36 @@ async function checkRevision(call, id, before) {
     before.etag = undefined;
     before.modified = current.modified;
 }
-async function synchronize(lib, call, progress, status) {
+// Transport failures carry no HTTP status. Mark them so an item is not blamed.
+function tracked(call) {
+    return Object.assign(async (...request) => {
+        try {
+            return await call(...request);
+        } catch (e) {
+            // A missing file or a wait for Wi-Fi only concerns that attachment.
+            if (!e.item && !e.status && request[0] !== 'attach') e.offline = true;
+            throw e;
+        }
+    }, call);
+}
+// A new account has no sync information until its first client writes it.
+async function initialize(lib, call) {
+    const listing = JSON.parse(checked(await call('children')).body);
+    // A missing file on a used server is damage, not an invitation to replace it.
+    if (lib.prefs.cursor || lib.prefs.encrypted || !Array.isArray(listing.items) || listing.items.length || +listing.has_more)
+        throw Error('Set up or repair this sync server with Joplin Desktop before connecting.');
+    checked(await call('initialize', { body: JSON.stringify({
+        version: 3,
+        e2ee: { value: false, updatedTime: 0 },
+        activeMasterKeyId: { value: '', updatedTime: 0 },
+        masterKeys: [],
+        ppk: { value: null, updatedTime: 0 },
+        appMinVersion: '3.0.0',
+    }) }));
+    return call('info');
+}
+async function synchronize(lib, request, progress, status) {
+    const call = tracked(request);
     if (lib.db?.room && !lib.db.room(0)) throw Error('Low storage. Free space to resume sync.');
     if (call.identity) {
         const identity = await call.identity();
@@ -1247,7 +1374,9 @@ async function synchronize(lib, call, progress, status) {
             throw Error('Server account changed. Reconnect the original account.');
         if (!lib.prefs.identity) await lib.configure({ identity });
     }
-    const info = JSON.parse(checked(await call('info')).body);
+    let target = await call('info');
+    if (target.status === 404) target = await initialize(lib, call);
+    const info = JSON.parse(checked(target).body);
     if (
         info.version !== 3 ||
         typeof info.e2ee?.value !== 'boolean' ||
@@ -1256,7 +1385,7 @@ async function synchronize(lib, call, progress, status) {
         throw Error('Sync paused. Unlock your Joplin encryption keys.');
     if (call.grants) {
         lib.grants = await call.grants();
-        const updates = [...lib.rows.values()].filter(
+        const updates = !lib.grants ? [] : [...lib.rows.values()].filter(
             (r) => r.f.share_id && !!r.writableShare !== lib.grants.has(r.f.share_id),
         );
         if (updates.length)
@@ -1381,6 +1510,7 @@ async function synchronize(lib, call, progress, status) {
         progress();
     }
     const issues = [...unreadable].map(([id, message]) => ({ id, message }));
+    await lib.repairLoops();
     if (lib.prefs.upload) {
         const pending = [...lib.rows.values()].filter((r) => r.dirty && !r.conflict);
         const priority = (r) =>
@@ -1391,7 +1521,7 @@ async function synchronize(lib, call, progress, status) {
                 (a.removed ? -1 : 1) * (lib.ancestors(a).length - lib.ancestors(b).length),
         );
         if (pending.length) status?.('Checking uploads');
-        let uploadIndex = 0;
+        let uploadIndex = 0, failures = 0;
         for (let row of pending) {
             status?.('Uploading', uploadIndex++, pending.length);
             if (lib.get(row.id) !== row || unreadable.has(row.id) || row.paused) continue;
@@ -1449,7 +1579,7 @@ async function synchronize(lib, call, progress, status) {
                 if (!sameBase(row, confirmed.baseline, confirmed.digest)) {
                     const merged =
                         reconcileOrganization(row, confirmed, lib.prefs.client) ??
-                        reconcileNote(row, confirmed, lib.editing?.(id)) ??
+                        cleanMerge(lib, reconcileNote(row, confirmed, lib.editing?.(id))) ??
                         (!lib.editing?.(id) &&
                             reconcileTrash(row, confirmed.incoming, confirmed.baseline, confirmed.digest));
                     if (merged) {
@@ -1580,7 +1710,17 @@ async function synchronize(lib, call, progress, status) {
                     dirty: latest !== row,
                     trashOnly: latest !== row && !!latest.trashOnly,
                 });
+                failures = 0;
             } catch (e) {
+                // Expired sessions, rate limits and a lost connection affect every
+                // item. Stop here instead of waiting for each one to time out.
+                // Any other failure may belong to this item, so try the next one.
+                const outage = e.offline || [408, 500, 502, 504].includes(e.status);
+                failures = outage ? failures + 1 : 0;
+                if ([401, 429, 503].includes(e.status) || failures > 2) {
+                    await lib.configure({ issues, unreadable: [...unreadable.keys()] });
+                    throw e;
+                }
                 issues.push({ id, message: e.message, time: Date.now() });
             }
         }

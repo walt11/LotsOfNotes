@@ -1,6 +1,10 @@
 import SwiftUI
 
 enum WritingFonts {
+    static let defaultFamily = "Arial"
+    static let defaultSize = 14.0
+    static let defaultLeading = 1.0
+    static let defaultParagraph = 0.5
     static let presets = ["System","Serif","Monospaced"]
     static var families: [String] {
         Array(Set(UIFont.familyNames)).filter { !$0.hasPrefix(".") && !presets.contains($0) }
@@ -72,9 +76,10 @@ struct MobileSettingsView: View {
     @AppStorage("notebookTree") var notebookTree = NotebookTreeStyle.classic
     @AppStorage("workspaceTheme") var workspaceTheme = WorkspaceTheme.classic
     @AppStorage("appAccent") private var accent = "Ocean"
-    @AppStorage("editorFontSize") private var size = 16.0
-    @AppStorage("editorFontStyle") private var font = "System"
-    @AppStorage("editorLineHeight") private var spacing = 1.55
+    @AppStorage("editorFontSize") private var size = WritingFonts.defaultSize
+    @AppStorage("editorFontStyle") private var font = WritingFonts.defaultFamily
+    @AppStorage("editorLineHeight") private var spacing = WritingFonts.defaultLeading
+    @AppStorage("editorParagraphSpacing") private var paragraph = WritingFonts.defaultParagraph
     @AppStorage("editorLineWidth") private var lineWidth = "Full"
 
     @State private var undoDefaults: (() -> Void)?
@@ -139,22 +144,29 @@ struct MobileSettingsView: View {
                 Section("Writing") {
                     NavigationLink { WritingFontPicker(selection:$font) } label: { LabeledContent("Font",value:font) }
                         .accessibilityIdentifier("settings.font").accessibilityValue(font)
-                    Stepper("Text size · \(Int(size)) pt", value: $size, in: 12...30)
+                    Stepper("Text size · \(Int(size)) px", value: $size, in: 12...30)
                     Picker("Line spacing", selection: $spacing) {
-                        Text("Compact").tag(1.3); Text("Regular").tag(1.55); Text("Relaxed").tag(1.85)
+                        Text("Single (1×)").tag(1.0); Text("Compact").tag(1.3); Text("Regular").tag(1.55); Text("Relaxed").tag(1.85)
                     }
+                    Stepper("Paragraph spacing · \(paragraph.formatted(.number.precision(.fractionLength(0...2)))) em",
+                            value: $paragraph, in: 0...1.2, step: 0.05)
                     Picker("Line width", selection: $lineWidth) { Text("Full").tag("Full"); Text("Comfortable").tag("Comfortable") }
-                    Text("Field notes\nObservations from the trail")
+                    VStack(alignment:.leading,spacing:paragraph * size) {
+                        Text("Field notes")
+                        Text("Observations from the trail")
+                    }
                         .font(WritingFonts.preview(font,size:size))
                         .lineSpacing(max(0,(spacing - 1.2) * size))
                         .frame(maxWidth:lineWidth == "Full" ? .infinity : 300,alignment:.leading)
                     Button("Restore writing defaults") {
-                        rememberReset { [size, font, spacing, lineWidth] in
-                            self.size = size; self.font = font; self.spacing = spacing; self.lineWidth = lineWidth
+                        rememberReset { [size, font, spacing, paragraph, lineWidth] in
+                            self.size = size; self.font = font; self.spacing = spacing; self.paragraph = paragraph; self.lineWidth = lineWidth
                         }
-                        size = 16; font = "System"; spacing = 1.55; lineWidth = "Full"
+                        size = WritingFonts.defaultSize; font = WritingFonts.defaultFamily
+                        spacing = WritingFonts.defaultLeading; paragraph = WritingFonts.defaultParagraph
+                        lineWidth = "Full"
                     }
-                    Text("Resets font, text size, line spacing and width.").font(.caption).foregroundStyle(.secondary)
+                    Text("Resets font, text size, line spacing, paragraph spacing and width.").font(.caption).foregroundStyle(.secondary)
                 }
                 Section {
                     Toggle("Require device authentication", isOn: Binding(get: {privacy.appLockEnabled}, set: { choice in

@@ -108,6 +108,7 @@ struct LibrarySyncChange: Codable, Identifiable, Sendable, Equatable {
   // disjoint changes from two writers changing the same field.
   var baseFolder: [String:String]? = nil
   var baseNote: NoteMergeBase? = nil
+  var baseFields: NoteFieldBase? = nil
   // Local to this exact outbox revision. A later edit gets a fresh token.
   var retriesPaused: Bool? = nil
   // A PUT may have committed even if the app never received its reply.

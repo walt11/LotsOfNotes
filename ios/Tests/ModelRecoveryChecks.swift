@@ -1,3 +1,4 @@
+import CryptoKit
 // Each case uses a disposable SQLite database without a network connection.
 import Foundation
 
@@ -30,6 +31,9 @@ struct ModelRecoveryChecks {
         try sameTime(profile("same-time"))
         try sameField(profile("overlapping-folder-edits"))
         try legacyQueue(profile("legacy-queue"))
+        try organizeWhileChanged(profile)
+        try crossedMoves(profile("crossed-moves"))
+        try serverNumbers(profile("server-numbers"))
         try lateAcknowledgment(profile("acknowledgment"))
         try draftDeletion(profile("safe-drafts"))
         try await pin(profile("offline"), image)
@@ -400,6 +404,148 @@ struct ModelRecoveryChecks {
         precondition(store.data.items[book.id]?.title == "Other name")
         precondition(store.pendingSyncItems().isEmpty)
         precondition(store.notes.contains { $0.isConflict && $0.body.contains("Local name") })
+    }
+
+    static func crossedMoves(_ store: LibraryStore) throws {
+        let first = try store.createNotebook(title:"First"), second = try store.createNotebook(title:"Second")
+        let note = try store.createNote(notebookID:first.id,title:"Inside")
+        try acknowledgeAll(store)
+        var remote = store.data.items[second.id]!
+        try store.moveNotebook(id:first.id,parentID:second.id)
+        remote.fields["parent_id"] = first.id
+        remote.fields["updated_time"] = String(remote.libraryUpdated + 5000)
+        try store.applySyncPage([.upsert(remote)],cursor:"c",account:"test")
+        precondition(store.notebooks.first { $0.id == first.id }?.parentID == nil)
+        precondition(store.notebooks.first { $0.id == second.id }?.parentID == first.id)
+        precondition(store.note(id:note.id) != nil)
+        precondition(store.pendingSyncItems().allSatisfy { $0.item.libraryParent.isEmpty || $0.item.id != first.id })
+        try acknowledgeAll(store)
+        precondition(store.waitingCount == 0)
+        print("PASS: crossed notebook moves stay reachable")
+    }
+
+    // What Joplin Server 3.8 returns after it updates a stored item. A blank
+    // number comes back as its default and missing fields appear.
+    static func normalized(_ item: JoplinSyncItem) -> JoplinSyncItem {
+        var item = item
+        for key in ["is_conflict","is_todo","todo_due","todo_completed","order","is_shared"]
+        where (item.fields[key] ?? "").isEmpty { item.fields[key] = "0" }
+        for key in ["latitude","longitude"] { item.fields[key] = "0.00000000" }
+        item.fields["altitude"] = "0.0000"
+        return item
+    }
+    static func serverNumbers(_ store: LibraryStore) throws {
+        let book = try store.createNotebook(title:"Numbers")
+        let note = try store.createNote(notebookID:book.id,title:"Note",body:"one")
+        try acknowledgeAll(store)
+        let base = store.data.items[note.id]!, echo = normalized(base)
+        precondition(base.matchesRemote(echo) && base.syncDigest == echo.syncDigest)
+        for (key,value) in ["latitude":"1.50000000","todo_due":"5","is_shared":"1","order":"10","title_x":"0"] {
+            var other = echo
+            other.fields[key] = value
+            precondition(base.syncDigest != other.syncDigest, key)
+            precondition(!other.matchesRemote(echo), key)
+        }
+        // An edit queued by an earlier build stores the older digest.
+        func earlier(_ item: JoplinSyncItem) -> String {
+            var hash = SHA256()
+            func append(_ text:String) {
+                withUnsafeBytes(of:UInt64(text.utf8.count).bigEndian) { hash.update(bufferPointer:$0) }
+                hash.update(data:Data(text.utf8))
+            }
+            ["lon-item-v1",item.id,String(item.type),item.title,item.body].forEach(append)
+            for key in item.fields.keys.sorted() where key != "is_read_only" {
+                append(key)
+                let value = item.fields[key]!
+                append(JoplinWire.dates.contains(key) && value.isEmpty ? "0" : value)
+            }
+            return Data(hash.finalize()).base64EncodedString()
+        }
+        precondition(base.hasDigest(earlier(base)) && base.hasDigest(base.syncDigest) && !base.hasDigest(nil))
+        try store.saveNote(id:note.id,title:"Note",body:"two",expectedUpdatedAt:note.updatedAt)
+        let token = store.pendingSyncItems()[0].token
+        try store.transaction(local:false) {
+            $0.pending[token]!.baseDigest = earlier(base)
+            $0.pending[token]!.baseFields = nil
+        }
+        // The unchanged server version leaves the queued edit alone.
+        try store.applyRemote(base)
+        precondition(store.waitingCount == 1 && store.syncIssues == 0 && store.note(id:note.id)?.body == "two")
+        // The server's own spelling of the upload confirms it.
+        let sent = store.pendingSyncItems()[0].item
+        try store.applyRemote(normalized(sent))
+        precondition(store.waitingCount == 0 && store.syncIssues == 0 && store.note(id:note.id)?.body == "two")
+        // The next edit still recognizes the version it started from.
+        let saved = store.note(id:note.id)!
+        try store.saveNote(id:note.id,title:"Note",body:"three",expectedUpdatedAt:saved.updatedAt)
+        precondition(normalized(sent).hasDigest(store.pendingSyncItems()[0].baseDigest))
+        print("PASS: server number formatting confirms uploads, including edits queued before an update")
+    }
+
+    // Trash, restore and move against every kind of server change. A copy is
+    // only justified when writing would otherwise be lost or hidden.
+    static func organizeWhileChanged(_ profile:(String) throws -> LibraryStore) throws {
+        enum Local: String, CaseIterable { case trash, move, restore, editTrash, editMove }
+        enum Remote: String, CaseIterable { case clock, index, text, removed, trashed, moved }
+        let copies: Set<String> = ["trash.text", "move.removed", "restore.removed", "editTrash.text", "editTrash.removed",
+                                   "editMove.text", "editMove.removed", "editMove.trashed"]
+        for shared in [false,true] { for locked in [false,true] { for local in Local.allCases { for remote in Remote.allCases {
+            let name = local.rawValue + "." + remote.rawValue
+            let path = "organize-\(shared)-\(locked)-" + name
+            var store = try profile(path)
+            store.setUnlocked(true)
+            let home = try store.createNotebook(title:"Home"), away = try store.createNotebook(title:"Away")
+            let other = try store.createNotebook(title:"Other")
+            let note = try store.createNote(notebookID:home.id,title:"Title",body:"Base")
+            if shared {
+                try store.transaction(local:false) { state in
+                    state.settings.shareAccess = ["share":true]
+                    for id in [home.id,away.id,other.id,note.id] { state.items[id]?.fields["share_id"] = "share" }
+                    for token in Array(state.pending.keys) { state.pending[token]?.item.fields["share_id"] = "share" }
+                }
+            }
+            try acknowledgeAll(store)
+            if local == .restore { try store.trashNote(id:note.id); try acknowledgeAll(store) }
+            if locked { try store.setNotebookLocked(id:home.id,true) }
+            var incoming = store.data.items[note.id]!
+            if [.editTrash,.editMove].contains(local) {
+                try store.saveNote(id:note.id,title:"Title",body:"Unsent",expectedUpdatedAt:note.updatedAt)
+            }
+            switch local {
+            case .trash, .editTrash: try store.trashNote(id:note.id)
+            case .move, .editMove: try store.moveNote(id:note.id,to:away.id)
+            case .restore: try store.restoreNote(id:note.id)
+            }
+            incoming.fields["updated_time"] = String(incoming.libraryUpdated + 5000)
+            switch remote {
+            case .index: incoming.fields["extracted_resource_ids"] = home.id
+            case .text: incoming.body = "Written elsewhere"
+            case .trashed: incoming.fields["deleted_time"] = "777"
+            case .moved: incoming.fields["parent_id"] = other.id
+            case .clock, .removed: break
+            }
+            store = try profile(path)
+            store.setUnlocked(true)
+            for _ in 0..<2 {
+                if remote == .removed { try store.applyRemoteDeletion(id:note.id,type:1) }
+                else { try store.applyRemote(incoming) }
+            }
+            let row = store.data.items[note.id]
+            let unsent = [.editTrash,.editMove].contains(local)
+            precondition(store.syncIssues == (copies.contains(name) ? 1 : 0),"copies \(path)")
+            if unsent { precondition(store.data.items.values.contains { $0.body == "Unsent" },"lost text \(path)") }
+            if remote == .text { precondition(row?.body == "Written elsewhere","lost server text \(path)") }
+            if locked, let row { precondition(store.isProtected(noteID:row.id),"lock \(path)") }
+            if !copies.contains(name), let row {
+                let trashed = local != .restore && ([.trash,.editTrash].contains(local) || remote == .trashed)
+                precondition((row.libraryDeleted > 0) == trashed,"trash \(path)")
+                let parent = remote == .moved ? other.id : [.move,.editMove].contains(local) ? away.id : home.id
+                precondition(row.libraryParent == parent,"place \(path)")
+                try acknowledgeAll(store)
+                precondition(store.waitingCount == 0,"queue \(path)")
+            }
+        } } } }
+        print("PASS: Trash, restore and move against 6 server changes, private, shared and locked, without needless copies")
     }
 
     static func legacyQueue(_ store: LibraryStore) throws {

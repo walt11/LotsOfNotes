@@ -75,8 +75,13 @@
     }
 
     async function sync() {
-      await reg.waitForSyncFinishedThenSync();
-      const s = store.getState();
+      let s;
+      // A scheduled pass can start first, and may have missed this note's text.
+      for (let tries = 0; tries < 5; tries++) {
+        await reg.waitForSyncFinishedThenSync();
+        s = store.getState();
+        if (!s.syncStarted || s.mustAuthenticate || s.syncReport?.errors?.length) break;
+      }
       if (s.mustAuthenticate) throw new Error('Sign in to Joplin Server again.');
       if (s.syncReport?.errors?.length) throw new Error('Synchronization reported an error. Check Sync settings and try again.');
     }

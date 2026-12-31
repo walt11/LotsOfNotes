@@ -12,6 +12,7 @@ import Network
   @Published private(set) var deletionReview:DeletionReview?
   private var approvedRemoval:DeletionReview?
   private var retryAttempt = 0
+  private var followUps = 0
   private var retry:Task<Void,Never>?
   private var reachability:NWPathMonitor?
   private var lastProgress = ContinuousClock.now
@@ -104,17 +105,17 @@ import Network
   }
   private func scheduleRetry(_ error:Error) {
     guard foreground, canSchedule, deletionReview == nil else { return }
-    let offline:Bool
+    var offline = false, network = false
     var requestedDelay = 0
     switch error {
-    case let network as URLError:
+    case let failure as URLError:
       guard [.timedOut,.networkConnectionLost,.notConnectedToInternet,.cannotFindHost,
-        .cannotConnectToHost,.dnsLookupFailed].contains(network.code) else { return }
-      offline = network.code == .notConnectedToInternet
+        .cannotConnectToHost,.dnsLookupFailed].contains(failure.code) else { return }
+      network = true
+      offline = failure.code == .notConnectedToInternet
     case JoplinFault.http(let code,let reason) where [408,429,500,502,503,504].contains(code):
       if reason.hasPrefix("retry:") { requestedDelay = Int(reason.dropFirst(6)) ?? 0 }
       else if code == 429 { requestedDelay = 60 }
-      offline = false
     default: return
     }
     cancelRetry()
@@ -132,13 +133,19 @@ import Network
       guard self.foreground, self.canSchedule, !self.isSyncing else { return }
       try? await self.sync()
     }
-    if offline {
+    if network {
       let monitor = NWPathMonitor()
       reachability = monitor
+      // The first report describes the present. It only justifies one early
+      // retry, or a broken connection would be tried without a pause. After
+      // that wait for the connection to come back, however long it was gone.
+      let early = offline && retryAttempt == 1
+      let wasDown = LockedFlag()
       monitor.pathUpdateHandler = { [weak self,weak monitor] path in
-        guard path.status == .satisfied else { return }
+        guard path.status == .satisfied else { wasDown.set(); return }
+        guard early || wasDown.isSet else { return }
         Task { @MainActor in
-          guard let self, let monitor, self.reachability === monitor, self.retryAttempt == 1,
+          guard let self, let monitor, self.reachability === monitor,
             self.foreground, self.canSchedule, !self.isSyncing else { return }
           try? await self.sync()
         }
@@ -201,17 +208,19 @@ import Network
   private var unlockAttempt: UUID?
   private let pollInterval: Duration
   private let editDelay: Duration
+  private let stallLimit: Duration
 
   init(
     store: JoplinSyncStore, client: JoplinServer? = nil,
     defaults: UserDefaults = .standard, pollInterval: Duration = .seconds(300),
-    editDelay: Duration = .seconds(15),
+    editDelay: Duration = .seconds(15), stallLimit: Duration = .seconds(300),
     readCredentials: @escaping () -> JoplinCredentials? = JoplinKeychain.load,
     writeCredentials: @escaping (JoplinCredentials) throws -> Void = JoplinKeychain.save,
     deleteCredentials: @escaping () throws -> Void = JoplinKeychain.delete
   ) {
     self.pollInterval = pollInterval
     self.editDelay = editDelay
+    self.stallLimit = stallLimit
     self.store = store
     self.client = client ?? JoplinServer(settings: defaults)
     self.readCredentials = readCredentials
@@ -476,11 +485,15 @@ import Network
     status = "Syncing…"
     let task = Task { try await self.syncWithRenewal(session) }
     inFlight = task
+    let limit = stallLimit
     let watcher = Task { [weak self] in
+      var moved = self?.client.meter.bytes
       while !Task.isCancelled {
-        do { try await Task.sleep(for:.seconds(30)) } catch { return }
+        do { try await Task.sleep(for:limit / 10) } catch { return }
         guard let self, self.passID == owner else { return }
-        if self.lastProgress.duration(to:.now) > .seconds(300) {
+        let now = self.client.meter.bytes
+        if now != moved { moved = now; self.lastProgress = .now }
+        if self.lastProgress.duration(to:.now) > limit {
           self.stalled = owner
           self.cancelPass()
           return
@@ -508,6 +521,10 @@ import Network
         lastSuccessfulSync = Date()
         status = "Synced " + Date.now.formatted(date: .omitted, time: .shortened)
       }
+      // A pass can combine local and server changes after reading its queue.
+      // Send them now rather than at the next poll, but never in a tight loop.
+      if store.waitingCount == 0 { followUps = 0 }
+      else if store.hasRunnableUploads, followUps < 2 { followUps += 1; scheduleSync() }
       let complete = store.waitingCount == 0 && store.syncIssues == 0 && pausedItems.isEmpty
       log(complete ? "Complete" : "Needs attention", complete:complete)
     } catch where task.isCancelled {
@@ -647,6 +664,7 @@ import Network
     try await checkTarget(session)
     try await refreshPermissions(session)
     try await pull(session)
+    try store.repairNotebookLoops()
     let queue = store.pendingSyncItems()
     // Failures discovered during PUT have the same dependency rules as a
     // malformed name. Do not lose a tag or send a note without its new file.
@@ -691,6 +709,16 @@ import Network
     for change in queue where !held.contains(change.item.id) && !change.deleted && change.item.title.contains(where: { $0.isNewline }) {
       pause(change.item.id, "Rename items containing a line break and retry sync.")
     }
+    // One file or note the server cannot take must not hold back the others. A
+    // run of failures means the connection or the server itself is unavailable.
+    var failure: Error?
+    var failures = 0
+    func isolate(_ change: LibrarySyncChange, _ error: Error, _ reason: String) throws {
+      failures += 1
+      failure = error
+      guard failures < 3 else { throw error }
+      pause(change.item.id, reason)
+    }
     for (index,change) in queue.enumerated() {
       report("Sending changes",remaining:queue.count-index)
       try Task.checkCancellation()
@@ -699,6 +727,7 @@ import Network
       if held.contains(change.item.id) || blocked[change.item.id] != nil { continue }
       do {
         try await push(change, session)
+        failures = 0
         if !store.isCurrent(change) { sentCount += 1 }
         if change.item.type == 4 && store.isCurrent(change) {
           pause(change.item.id, "Attachment upload needs confirmation. Retry sync.")
@@ -712,8 +741,15 @@ import Network
         pause(change.item.id, "This item exceeds the server upload limit.")
       } catch JoplinE2EE.Failure.oversized {
         pause(change.item.id, "This item is too large to encrypt on this device.")
+      } catch let error as URLError where [.timedOut,.networkConnectionLost].contains(error.code) {
+        try Task.checkCancellation()
+        try isolate(change, error, "The connection was interrupted. Retry sync.")
+      } catch JoplinFault.http(500, let code) {
+        try isolate(change, JoplinFault.http(500,code), "The server could not process this item. Check the Joplin Server log.")
       }
     }
+    // Keep the original error so the usual retry delay applies.
+    if let failure, !blocked.isEmpty { throw failure }
     if !blocked.isEmpty {
       let reason = queue.compactMap { blocked[$0.item.id] }.first ?? "Retry sync."
       throw JoplinFault.message("\(blocked.count) paused. \(reason)")
@@ -1237,7 +1273,7 @@ import Network
       // The validator we just read only guards against *future* changes. A
       // different body at the old timestamp has already won a competing write.
       // Treat pre-upgrade rows with no baseline conservatively as well.
-      if change.baseDigest != remote.syncDigest {
+      if !remote.hasDigest(change.baseDigest) {
         try store.applyConcurrentRemote(remote)
         return
       }

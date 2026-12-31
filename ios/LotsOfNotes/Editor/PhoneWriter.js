@@ -291,7 +291,64 @@
     document.addEventListener('selectionchange',rememberPosition);
     page.addEventListener('scroll',rememberPosition,{passive:true});
     const mobileSearch=window.LotsFindReplace.navigatorFor(host.querySelector('.lon-rich'));
+    // Keep zoom outside the editable tree. At reduced scales the page can use
+    // the whole viewport even when the writing preference is Comfortable.
+    const paper = page.querySelector('.lon-page');
+    let noteScale=1, pinch=null;
+    function applyZoom(value,anchor) {
+        const next=Math.max(0.1,Math.min(3,value));
+        const y=anchor?.y ?? page.clientHeight/2;
+        const x=anchor?.x ?? page.clientWidth/2;
+        const top=(page.scrollTop+y)/noteScale, left=(page.scrollLeft+x)/noteScale;
+        noteScale=next;
+        if (next===1) paper.classList.remove('lon-fold-tables');
+        paper.style.zoom=next===1?'':String(next);
+        paper.style.maxWidth=next<1?'none':'';
+        // Tables can fill the expanded canvas. Photos still size against the
+        // original writing column, including the indentation of nested sections.
+        paper.style.setProperty('--zoom-extra',next<1 ? ((1/next-1)*100)+'vw' : '');
+        paper.style.width=next>1?(next*100)+'%':'';
+        page.scrollTop=top*next-y;
+        page.scrollLeft=left*next-x;
+    }
+    function zoom({action,session,scale,x,y}) {
+        if (!noteID || session!==generation) return;
+        if (action==='start') {
+            const rect=page.getBoundingClientRect();
+            pinch=y>=rect.top && y<=rect.bottom ? {value:noteScale,x:x-rect.left,y:y-rect.top} : null;
+            return;
+        }
+        if (action==='pinch') {
+            if (pinch && Number.isFinite(scale)) applyZoom(pinch.value*scale,pinch);
+            return;
+        }
+        pinch=null;
+        if (action==='fit') {
+            const tables=[...article.querySelectorAll('table')].filter(t=>t.clientWidth>0);
+            if (!tables.length) return;
+            // Measure after layout so section padding and the outer margins count.
+            const shrink=()=>{
+                for (let i=0;i<5;i++) {
+                    const ratio=tables.reduce((r,t)=>Math.min(r,t.clientWidth/Math.max(1,t.scrollWidth)),1);
+                    if (ratio>=0.999 || noteScale<=0.1) break;
+                    applyZoom(noteScale*ratio*0.995);
+                }
+            };
+            applyZoom(1);
+            shrink();
+            // Whole words are too small to read in a very wide table. Fold them instead.
+            if (noteScale<0.45) {
+                applyZoom(1);
+                paper.classList.add('lon-fold-tables');
+                shrink();
+            }
+            for(const t of tables) t.scrollLeft=0;
+            page.scrollLeft=0;
+        } else if (action==='reset') applyZoom(1);
+        else if (action==='out' || action==='in') applyZoom(noteScale*(action==='out'?0.8:1.25));
+    }
     window.phoneWriter = {
+        zoom,
         find({query,step,session}) {
             return session===generation ? mobileSearch.find(query,step) : '';
         },
@@ -302,6 +359,8 @@
             cancelAnimationFrame(positionFrame); positionFrame=0;
             resetWrites();
             trackPosition=note.trackPosition===true;
+            if (noteID!==note.id && noteScale!==1) applyZoom(1);
+            pinch=null;
             generation=note.generation;noteID=note.id;
             editor.open(note,{readOnly:note.readOnly,readOnlyLabel:note.readOnlyLabel,readOnlyReason:note.readOnlyReason});
             lastSaved=lastObserved=editor.snapshot();saveFailure=null;
@@ -315,6 +374,8 @@
         clear() {
             mobileSearch.clear();
             cancelReveal();
+            if (noteScale!==1) applyZoom(1);
+            pinch=null;
             noteID=''; generation=''; resetWrites();
             editor.clear(); window.dispatchEvent(new Event('lots-privacy-change'));
         },
@@ -343,21 +404,24 @@
             if (lastSaved!==lastObserved) throw Error("Pending local edits");
         },
         preferences(values) {
+            const font = values.font || 'Arial';
             const root=document.getElementById('lots-app');
             root.dataset.night=String(!!values.isDark);
             root.dataset.skin=values.skin || 'classic';
-            root.dataset.typeface=(values.font || 'System').toLowerCase();
+            root.dataset.typeface=font.toLowerCase();
             const style=document.documentElement.style;
-            style.setProperty('--writing-size',Math.max(12,Math.min(72,Number(values.size)||16))+'px');
+            style.setProperty('--writing-size',Math.max(12,Math.min(72,Number(values.size)||14))+'px');
             if (/^#[0-9a-f]{6}$/i.test(values.accent)) {
                 style.setProperty('--accent',values.accent);
                 style.setProperty('--active','color-mix(in srgb, var(--paper), var(--accent) 15%)');
                 style.setProperty('--hover','color-mix(in srgb, var(--paper), var(--accent) 8%)');
             }
-            style.setProperty('--writing-font',values.font==='Serif'?'Georgia,serif':values.font==='Monospaced'?'ui-monospace,monospace':
-                values.font && values.font !== 'System' && window.LotsFonts.valid(values.font) ?
-                    window.LotsFonts.css(values.font) : '-apple-system,sans-serif');
-            style.setProperty('--writing-leading',String(Math.max(1,Math.min(2.5,values.leading))));
+            style.setProperty('--writing-font',font==='Arial'?'Arial,sans-serif':font==='Serif'?'Georgia,serif':font==='Monospaced'?'ui-monospace,monospace':
+                font !== 'System' && window.LotsFonts.valid(font) ?
+                    window.LotsFonts.css(font) : '-apple-system,sans-serif');
+            style.setProperty('--writing-leading',String(Math.max(1,Math.min(2.5,Number(values.leading)||1))));
+            const paragraph = Number.isFinite(values.paragraph) ? values.paragraph : 0.5;
+            style.setProperty('--writing-paragraph',Math.max(0,Math.min(1.2,paragraph))+'em');
             style.setProperty('--writing-max',values.width==='Comfortable'?'680px':'none');
             autoDownload=values.auto!==false;window.dispatchEvent(new Event('lots-download-preference'));
         },

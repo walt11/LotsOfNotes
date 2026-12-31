@@ -286,7 +286,12 @@ function run() {
             }
         }
         assert(surfaces.size===10,'Missing light or dark theme surfaces '+Array.from(surfaces));
-        phoneWriter.preferences({size:16,leading:1.5,font:'Courier New'});
+        phoneWriter.preferences({});
+        const defaultStyle=getComputedStyle(rich);
+        assert(defaultStyle.fontFamily.includes('Arial') && defaultStyle.fontSize==='14px' &&
+            defaultStyle.lineHeight==='14px' && defaultStyle.getPropertyValue('--writing-paragraph').trim()==='0.5em','Default phone typography');
+        phoneWriter.preferences({size:16,leading:1.5,font:'Courier New',paragraph:0});
+        assert(getComputedStyle(rich).getPropertyValue('--writing-paragraph').trim()==='0em','Zero paragraph spacing');
         assert(getComputedStyle(rich).fontFamily.includes('Courier New'),'Custom family ignored');
         phoneWriter.preferences({size:44,leading:1.3,font:'System',accent:'#864A92'});
         assert(getComputedStyle(rich).fontSize==='44px' && document.documentElement.style.getPropertyValue('--accent')==='#864A92',
@@ -307,7 +312,63 @@ function run() {
         await runAttachmentTailBrowserRegression();
         await runMediaRegression();
         await runCodeBlockBrowserRegression(false);
-        window.testResult='PASS: syntax highlighting, scrollable toolbar, contrast, narrow toolbars, title sizing, read-only state, table scrolling, undo and redo, iPad caret, clipboard and drop, media, source backup, locked conversions, nested headings, default color, list grouping, compact toolbar, paperclip action, warning visibility, app links, collapsible section layout, Markdown export, phone Markdown/rich editing, formulas, tables, checkbox deletion and reopen, title-only integrity, bridge save and flush, outline/export, file and code exits.';
+        // Sync can replace the open note while a memo is recorded. Keep recording, then attach to the new text.
+        {
+            const calls=[], api=window.notesAPI, memo='7'.repeat(32);
+            window.notesAPI={...api,voice:async action=>{calls.push(action);return action==='finish'?{id:memo,title:'Memo.m4a',isImage:false}:true;}};
+            const host=document.createElement('section');
+            document.getElementById('lots-app').append(host);
+            const writer=window.LotsEditor.mount(host,{onChange(){}});
+            const note={id:'6'.repeat(32),title:'Memo',markupLanguage:2,body:'<p>Before</p>'};
+            const wait=()=>new Promise(done=>setTimeout(done,20));
+            const record=async()=>{writer.open(note); writer.focusBody(); writer.menuFormat('voice'); await wait();
+                assert(host.querySelector('.lon-recording'),'Recording did not start');};
+            await record();
+            writer.open({...note,body:'<p>Edited elsewhere</p>'});
+            await wait();
+            assert(host.querySelector('.lon-recording') && !calls.includes('cancel'),'A synced edit discarded the recording');
+            host.querySelector('.lon-recording button').click();
+            await wait();
+            const saved=writer.snapshot().body;
+            assert(saved.includes('Edited elsewhere') && saved.includes(memo),'The recording was not attached to the synced note');
+            await record();
+            writer.open({...note,id:'5'.repeat(32)});
+            assert(!host.querySelector('.lon-recording') && calls.at(-1)==='cancel','A recording followed the writer to another note');
+            await record();
+            writer.open(note,{readOnly:true});
+            assert(!host.querySelector('.lon-recording') && calls.at(-1)==='cancel','A recording continued in a read-only note');
+            writer.clear(); host.remove(); window.notesAPI=api;
+        }
+        phoneWriter.open({id:'e'.repeat(32),title:'Wide table',body:'<details open><summary>Test</summary><div><table><tr>'+
+            '<td>1234567890</td>'.repeat(15)+'</tr></table></div></details>',markupLanguage:2,readOnly:true,generation:'zoom'});
+        const wide=rich.querySelector('table'), originalWidth=wide.clientWidth, originalHTML=wide.outerHTML;
+        const photo=document.createElement('span');
+        photo.dataset.lonImage='test';
+        photo.style.cssText='width:50%;--photo-fraction:0.5';
+        photo.innerHTML='<span class="lon-file" data-photo data-lon-attachment-ui></span>';
+        wide.before(photo);
+        const photoWidth=photo.getBoundingClientRect().width;
+        phoneWriter.zoom({session:'zoom',action:'out'});
+        assert(photoWidth>0 && Math.abs(photo.getBoundingClientRect().width-photoWidth*0.8)<2,'Nested photo zoom failed');
+        assert(wide.scrollWidth>originalWidth,'Expected overflowing table');
+        phoneWriter.zoom({session:'zoom',action:'fit'});
+        assert(wide.clientWidth>originalWidth && wide.clientWidth+1>=wide.scrollWidth,'Fit tables failed');
+        phoneWriter.zoom({session:'zoom',action:'reset'});
+        assert(wide.clientWidth===originalWidth && wide.outerHTML===originalHTML,'Zoom changed the table');
+        phoneWriter.open({id:'e'.repeat(32),title:'Words',body:'<table><tr>'+['Kitchen','Width','Depth','Height','Window','Lighting'].map(w=>'<td>'+w+'</td>').join('')+
+            '</tr></table><table><tr><td>Link</td><td>https://example.invalid/'+'x'.repeat(200)+'</td></tr></table><ul class="joplin-checklist"><li><input type="checkbox">One</li><li><input type="checkbox">Two</li></ul>',markupLanguage:2,readOnly:true,generation:'words'});
+        phoneWriter.preferences({});
+        const [words,link]=rich.querySelectorAll('table');
+        const line=parseFloat(getComputedStyle(rich).lineHeight);
+        for (const cell of words.querySelectorAll('td')) assert(cell.offsetHeight<line*2+10,'Table split the word '+cell.textContent);
+        assert(link.scrollWidth<=innerWidth,'Long link stretched the table to '+link.scrollWidth);
+        phoneWriter.zoom({session:'words',action:'fit'});
+        assert(words.clientWidth+1>=words.scrollWidth && [...words.querySelectorAll('td')].every(cell=>cell.offsetHeight<line*2+10),'Fit split words in a small table');
+        phoneWriter.zoom({session:'words',action:'reset'});
+        const boxes=[...rich.querySelectorAll('input[type=checkbox]')].map(box=>box.getBoundingClientRect());
+        assert(boxes[1].top>=boxes[0].bottom+2,'Task boxes touch '+boxes.map(b=>b.top+'-'+b.bottom));
+        phoneWriter.clear();
+        window.testResult='PASS: table zoom, syntax highlighting, scrollable toolbar, contrast, narrow toolbars, title sizing, read-only state, table scrolling, undo and redo, iPad caret, clipboard and drop, media, source backup, locked conversions, nested headings, default color, list grouping, compact toolbar, paperclip action, warning visibility, app links, collapsible section layout, Markdown export, phone Markdown/rich editing, formulas, tables, checkbox deletion and reopen, title-only integrity, bridge save and flush, outline/export, file and code exits.';
     })().catch(error=>window.testResult='FAIL: '+String(error.message||error)+' '+String(error.stack||''));`);
     const until = Date.now()+60000;
     while (!execute('window.testResult||""') && Date.now()<until) tick();

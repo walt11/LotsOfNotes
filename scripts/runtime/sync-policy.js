@@ -43,6 +43,13 @@ function pin(settings, initialized, previouslySynced) {
         if (error.code !== 'ENOENT') stop('Unable to read sync identity.');
     }
     const current = identify(settings);
+    // Joplin clears the user ID when it cannot sign in, such as after starting
+    // offline. That is not another account. Share maintenance fills it in again
+    // before begin(), which still refuses to continue without it.
+    if (old?.user && !current.user && old.account === current.account) {
+        if (initialized === null) return;
+        throw new Error('Could not confirm the server account. Check your connection and sign-in, then retry sync.');
+    }
     if ((old && (old.account !== current.account || old.user && old.user !== current.user)) ||
         (initialized===false && (old || previouslySynced))) stop('Sync identity changed or server reset.');
     if (initialized && (!old || old.user !== current.user)) {

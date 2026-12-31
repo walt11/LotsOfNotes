@@ -170,8 +170,8 @@ struct LotsOfNotesApp: App {
 // This marker covers only startup. Suspension or termination later in a
 // session must never trigger safe mode. No automatic downgrade or destructive
 // data restoration is attempted on a failed launch.
-@MainActor private enum LaunchHealth {
-    private static let defaults = UserDefaults.standard
+@MainActor enum LaunchHealth {
+    static var defaults = UserDefaults.standard
     private static let key = "launch.incomplete"
     private static let knownBuild = "launch.workingBuild"
     private static let version = Bundle.main.object(forInfoDictionaryKey:"CFBundleVersion") as? String ?? ""
@@ -424,6 +424,8 @@ private struct NotesWorkspace: View {
         }
         .onChange(of: phase, initial: true) { _, next in
             if next == .background {
+                // Notes are open, so leaving early is a normal exit, not a failed launch.
+                LaunchHealth.succeeded()
                 captureError = nil
                 sync.suspend()
                 BackgroundUpload.begin(sync)

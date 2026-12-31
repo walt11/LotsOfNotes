@@ -267,6 +267,23 @@ test('manual sync rejects an old receipt, an interrupted pass or a changed accou
     await assert.rejects(c.open.synchronize(),/access changed/);
 });
 
+test('a scheduled pass that starts first delays a requested sync instead of failing it',async()=>{
+    const c=await client({'sync.target':9});
+    const state=c.engine.store.getState();
+    c.engine.store.getState=()=>state;
+    let calls=0;
+    c.engine.reg.waitForSyncFinishedThenSync=async()=>{
+        // The first request meets a pass that is already running.
+        if (++calls===1) { state.syncStarted=true; return; }
+        state.syncStarted=false; state.syncReport.completedTime++;
+    };
+    await c.open.synchronize();
+    assert.equal(calls,2);
+    c.engine.reg.waitForSyncFinishedThenSync=async()=>{calls++;state.syncStarted=true;};
+    await assert.rejects(c.open.synchronize(),/did not confirm/);
+    assert.equal(calls,7);
+});
+
 test('competing Mac sync actions share one follow-up and recover from rejection',async()=>{
     const c=await client({'sync.target':9});
     let calls=0, release;

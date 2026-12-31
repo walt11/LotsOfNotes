@@ -76,9 +76,16 @@ function startup(root,version,{app,dialog,shell}){
   const file=path.join(root,'launch-health.json'),temp=file+'.'+process.pid;
   let state={};
   try{state=JSON.parse(fs.readFileSync(file,'utf8'))||{};}catch{}
-  if(Number.isSafeInteger(state.pid)&&state.pid>0){
-    try{process.kill(state.pid,0);return;}catch{}
-  }
+  const alive=pid=>{
+    if(!Number.isSafeInteger(pid)||pid<=0)return false;
+    try{process.kill(pid,0);return true;}catch(e){return e.code==='EPERM';}
+  };
+  if(alive(state.pid))return;
+  // Joplin trusts its lock file for ten seconds after a crash and quits without a
+  // word. Remove the file when the process that made it is gone. A second copy keeps
+  // the first one's record, so it can never clear the lock of a running app.
+  const running=alive(state.owner),owner=running?state.owner:process.pid;
+  if(!running&&Number.isSafeInteger(state.owner))try{fs.rmSync(path.join(root,'profile','lock'),{force:true});}catch{}
   const failures=state.pid?1+(Number(state.failures)||0):0;
   const prior=state.good;
   let corrupt=false;
@@ -109,12 +116,12 @@ function startup(root,version,{app,dialog,shell}){
   function write(data){
     try{fs.writeFileSync(temp,JSON.stringify(data),{mode:0o600,flag:'wx'});fs.renameSync(temp,file);}catch{}
   }
-  write({pid:process.pid,failures,good:prior});
+  write({pid:process.pid,owner,failures,good:prior});
   let complete=false;
   return {healthy(){
     if(complete)return;
     complete=true;
-    write({good:{version:version.version,build:version.build}});
+    write({owner,good:{version:version.version,build:version.build}});
   }};
 }
 module.exports={space,connect,drill,startup};

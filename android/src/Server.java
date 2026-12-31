@@ -163,7 +163,11 @@ final class Server {
         String root = "items/root:/";
         switch (action) {
             case "info":
+            case "initialize":
                 path = root + "info.json:/content";
+                break;
+            case "children":
+                path = root + ":/children";
                 break;
             case "delta":
                 path =
@@ -200,7 +204,7 @@ final class Server {
             ? "HEAD"
             : action.equals("delete")
                 ? "DELETE"
-                : action.equals("write") || action.equals("attach") ? "PUT" : "GET";
+                : action.matches("write|attach|initialize") ? "PUT" : "GET";
         JSONObject result = http(session, path, method, data);
         int status = result.getInt("status");
         if ((status == 401 || status == 403) && session.has("password")) {
@@ -297,6 +301,36 @@ final class Server {
 
     private static final java.util.Timer deadlines = new java.util.Timer("Sync deadlines",true);
 
+    private static InputStream metered(InputStream source, java.util.concurrent.atomic.AtomicLong progress) {
+        return new FilterInputStream(source) {
+            private int moved(int count) {
+                progress.set(android.os.SystemClock.elapsedRealtime());
+                return count;
+            }
+
+            @Override
+            public int read() throws IOException {
+                return moved(super.read());
+            }
+
+            @Override
+            public int read(byte[] bytes, int offset, int length) throws IOException {
+                return moved(super.read(bytes, offset, length));
+            }
+        };
+    }
+
+    private static final java.util.concurrent.atomic.AtomicBoolean swept =
+        new java.util.concurrent.atomic.AtomicBoolean();
+
+    // Android can end the app during a download. Remove what it left behind.
+    private void sweepParts() {
+        if (swept.getAndSet(true)) return;
+        File[] old = app.getFilesDir().listFiles((folder, name) -> name.matches("resource-?\\d+part"));
+        if (old != null) for (File file : old)
+            if (System.currentTimeMillis() - file.lastModified() > 86400000L) file.delete();
+    }
+
     private JSONObject http(JSONObject session, String path, String method, JSONObject data)
         throws Exception {
         HttpsURLConnection c = (HttpsURLConnection) new URL(
@@ -309,10 +343,18 @@ final class Server {
         c.setRequestMethod(method);
         c.setRequestProperty("X-API-MIN-VERSION", "2.6.0");
         if (session.has("token")) c.setRequestProperty("X-API-AUTH", session.getString("token"));
+        // A large file on a slow connection may take long. Stop it only when no
+        // bytes have moved for two minutes. Other requests are small.
+        boolean transfer = data.optString("action").matches("binary|attach");
+        java.util.concurrent.atomic.AtomicLong progress =
+            new java.util.concurrent.atomic.AtomicLong(android.os.SystemClock.elapsedRealtime());
         java.util.TimerTask deadline = new java.util.TimerTask() {
-            public void run() { c.disconnect(); }
+            public void run() {
+                if (android.os.SystemClock.elapsedRealtime() - progress.get() >= 120000L) c.disconnect();
+            }
         };
-        deadlines.schedule(deadline, data.optString("action").matches("binary|attach") ? 600000L : 120000L);
+        if (transfer) deadlines.schedule(deadline, 120000L, 15000L);
+        else deadlines.schedule(deadline, 120000L);
         try {
             if (method.equals("DELETE")) {
                 if (!data.optString("etag").isEmpty()) c.setRequestProperty(
@@ -347,7 +389,7 @@ final class Server {
                         ? LibraryJob.temp(app, data.getString("handle"))
                         : LibraryJob.file(app, data.getString("id"));
                     c.setFixedLengthStreamingMode(f.length());
-                    try (InputStream in = new FileInputStream(f); OutputStream out = c.getOutputStream()) {
+                    try (InputStream in = metered(new FileInputStream(f), progress); OutputStream out = c.getOutputStream()) {
                         MainActivity.copy(in, out, 768L << 20);
                     }
                 } else {
@@ -407,9 +449,10 @@ final class Server {
                 long expected = Math.max(c.getContentLengthLong(), data.optLong("size",0));
                 if (app.getFilesDir().getUsableSpace() - (32L << 20) <= expected)
                     throw new Problem("Free storage before downloading more files.");
+                sweepParts();
                 File tmp = File.createTempFile("resource", "part", app.getFilesDir());
                 try {
-                    try (InputStream in = c.getInputStream(); OutputStream out = new FileOutputStream(tmp)) {
+                    try (InputStream in = metered(c.getInputStream(), progress); OutputStream out = new FileOutputStream(tmp)) {
                         MainActivity.copy(in, out, 768L << 20);
                     }
                     if (data.has("handle")) {

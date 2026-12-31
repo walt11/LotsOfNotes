@@ -155,6 +155,12 @@ private func rejects(_ work: () throws -> Void) throws {
       "<div><strong>Rich</strong><a data-lon-attachment-mode='large' data-lon-attachment-style='preview' href=':/" + resource.id
       + "'>Sheet</a></div>"
       + "<script>bad()</script><img src='https://example.com/a.png' alt='Remote diagram'><p onclick='unsafe()'>ok</p>"
+      + "<p><img src=':/" + resource.id + "' data-lon-framing='1,0,0,500000,500000' data-lon-ink='[1,2]' data-lon-percent='40'></p>"
+      + #"<hr data-page-break="true"><ul style="list-style-type:&quot;- &quot;"><li>a</li></ul>"#
+      + #"<p dir="rtl"><span style="font-family:&quot;Courier New&quot;, monospace">r</span></p>"#
+      + #"<pre><code class="language-swift x">let a = 1</code></pre>"#
+      + "<table><caption>c</caption><tbody><tr><td>1</td></tr></tbody></table><dl><dt>t</dt><dd>d</dd></dl>"
+      + "<p style='font-family:url(x);color:red'>z</p>"
     let saved = try store.saveNote(
       id: first.id, title: first.title, body: html, expectedUpdatedAt: first.updatedAt)
     try store.setTags(noteID: first.id, titles: ["design"])
@@ -182,6 +188,13 @@ private func rejects(_ work: () throws -> Void) throws {
         && merged.body.contains("data-lon-attachment-style=\"preview\"")
         && store.localResourceURL(id: resource.id, noteID: merged.id) != nil,
       "Native attachment and preview choice preserved")
+    // Everything the editor saves must survive a merge.
+    for kept in [
+      #"data-lon-framing="1,0,0,500000,500000""#, #"data-lon-ink="[1,2]""#, #"data-lon-percent="40""#,
+      #"<hr data-page-break="true">"#, #"list-style-type:&quot;- &quot;"#, #"dir="rtl""#,
+      #"font-family:&quot;Courier New&quot;, monospace"#, #"class="language-swift""#,
+      "<caption>c</caption>", "<dl><dt>t</dt><dd>d</dd></dl>", #"<p style="color:red">z</p>"#,
+    ] { try require(merged.body.contains(kept), "Merge lost " + kept) }
     try require(
       merged.tagIDs.count == 2 && merged.locked && store.note(id: first.id)?.body == html
         && store.note(id: second.id)?.deletedAt == 0, "Originals, inherited privacy, and tags")

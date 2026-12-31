@@ -198,8 +198,10 @@ async function runTableEditBrowserRegression(useDatabase = true) {
     open('<table><tbody><tr><td>Long text containing a verylongwordwithoutanyspacesinthetext</td><td>B</td></tr></tbody></table>');
     await resize(table().rows[0].cells[0],-2000);
     assert(Math.abs(width(0)-54)<2,'Long content did not wrap at minimum width: '+width(0));
-    await resize(table().rows[0].cells[1],1600);
-    assert(width(1)>1600 && table().scrollWidth>table().clientWidth,'Wide table does not scroll: '+[width(1),table().scrollWidth,table().clientWidth]);
+    // The drag must outgrow the writing pane, however wide this window is.
+    const wide = Math.max(1600,innerWidth);
+    await resize(table().rows[0].cells[1],wide);
+    assert(width(1)>wide && table().scrollWidth>table().clientWidth,'Wide table does not scroll: '+[width(1),table().scrollWidth,table().clientWidth]);
     open(merged);
     await resize(table().rows[0].cells[1],70);
     assert(table().querySelectorAll('col').length===3 && Number(table().querySelectorAll('col')[2].width)>=124,'Merged cell resized wrong column');
@@ -282,6 +284,18 @@ async function runTableEditBrowserRegression(useDatabase = true) {
     assert(table()?.rows.length === 2, 'Pasted HTML lost its table structure');
     await edit(table().rows[1].cells[0], 'row-below');
     expectRows([['A','B'],['C',''],['','']], 'Adding a row to a pasted table');
+
+    // A new table keeps its header in THEAD. Selecting across it must still clear and shade cells.
+    open(source);
+    locate(table().rows[0].cells[0]);
+    getSelection().setBaseAndExtent(table().rows[0].cells[0],0,table().rows[1].cells[1],1);
+    document.dispatchEvent(new Event('selectionchange'));
+    assert(table().querySelectorAll('[data-lon-selected-cell]').length===4,'Header and body cells were not highlighted');
+    const wipe=new KeyboardEvent('keydown',{key:'Backspace',bubbles:true,cancelable:true});
+    body.dispatchEvent(wipe);
+    assert(wipe.defaultPrevented,'Deleting selected cells fell through to the browser');
+    expectRows([['',''],['',''],['Three','Four']],'Clearing cells across the header');
+    checkSurroundings();
 
     open(merged);
     const old = editor.snapshot().body;

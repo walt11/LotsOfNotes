@@ -245,6 +245,7 @@ def exercise(app, profile):
         driver.set_text(body_selector, body)
         exercise_typing_keys(driver)
         exercise_zoom(driver)
+        print(driver.js((ROOT / "tests/image-zoom-browser.js").read_text()))
         driver.wait(note_visible, "The new note did not appear in the note list")
         driver.wait(single_default, "Creating the first note unexpectedly created another default notebook")
         driver.js("""(() => {

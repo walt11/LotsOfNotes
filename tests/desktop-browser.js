@@ -16,6 +16,8 @@ function run(){
  const readyBy=Date.now()+15000
  while(execute('document.body?.textContent')!=='Test' && Date.now()<readyBy) wait(50)
  if(execute('document.body?.textContent')!=='Test') throw Error('WebKit did not load the test document')
+ // Load the actual font catalog and CSS serializer before stubbing the mounted editor.
+ execute(read('editor.js'))
  execute(`window.results=[];window.onerror=(msg,url,line)=>{results.push('err '+msg+' '+line)};
  console.warn=(...args)=>results.push(args.join(' '));
  const storage=new Map();
@@ -27,7 +29,7 @@ function run(){
  const F='1234abbcf', no=()=>{}, yes=()=>true,empty=()=>({}),stub=()=>({refresh:no,close:no,open:no,setStatus:no,clear:no});
  const notes=['one','two','three','four'].map((title,id)=>({id:'note'+id,title,body:title,markupLanguage:1,tags:[],notebookId:F,updatedAt:1000+id,createdAt:900,protected:id===3,readOnly:id===3||id===2,conflict:id===2}));
  window.notesAPI={conflictBase:async()=>null,ready:Promise.resolve(),snapshot:async()=>({sync:{configured:true},notebooks:[{id:F,title:'Fixture'}],notes}),viewAttachments:no,configureCache:no,saveNote:async(id,data)=>{results.push('saved '+id);return 1900},sync:async()=>results.push('synced')};
- window.LotsEditor={mount:(host,cb)=>{window.callbacks=cb;return stub()}};
+ window.LotsEditor={mount:(host,cb)=>{window.callbacks=cb;return {...stub(),focusTitle:()=>{window.titleFocused=document.querySelector('.ln-row.selected')?.dataset.noteId}}}};
  window.LotsPrivacy={canAccessNote:yes,canAccessFolder:yes,filterSnapshot:v=>v,rendered:no,isProtected:no,status:()=>({notes:[],folders:[]}),isNoteProtected:no};
  window.LotsTemplates={folderIds:async()=>[]};
  window.LotsInspector={mount:stub};

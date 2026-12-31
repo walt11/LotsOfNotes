@@ -336,6 +336,9 @@ try {
         for(const tree of ['color','native','premium','minimal','explorer','classic']){
             await lib.configure({tree});appearance();render();
             if(document.documentElement.dataset.tree!==tree)throw Error('Tree style');
+            const art=[...library.querySelectorAll('.tree img')];
+            if(['classic','premium'].includes(tree)&&!art.length)throw Error('Missing notebook covers');
+            await Promise.all(art.map(img=>img.decode()));
         }
         await go(sub.id);await create('','Golden path','<h2>Trail</h2><ul class="joplin-checklist"><li><input type="checkbox">Pack</li></ul>');
         $('.lon-rich input').click();await flush();
@@ -510,6 +513,23 @@ if(info.pageCount!==2||corners[0]===0)throw Error('Scan failed');
     `);
     console.log('PASS mixed-format note merge, tags and sidebar organization');
     await run(`
+        // A noisy photo is the largest case. Covers share one synced record.
+        const source=el('canvas');source.width=380;source.height=285;
+        const ctx=source.getContext('2d'),noise=ctx.createImageData(380,285);
+        for(let i=0;i<noise.data.length;i++)noise.data[i]=i%4===3?255:Math.random()*255;
+        ctx.putImageData(noise,0,0);
+        const photo=coverData(source);
+        if(!photo.startsWith('data:image/jpeg;base64,')||photo.length>90000)throw Error('Photo cover size '+photo.length);
+        ctx.clearRect(0,0,380,120);
+        const art=new Image();art.src=coverData(source);await art.decode();
+        if(!art.src.startsWith('data:image/png;base64,')||art.width!==220||art.height!==165)throw Error('Artwork cover');
+        const book=lib.all(2)[0];await setOrg('cover.'+book.id,photo);
+        const shown=cover(book);await shown.decode();
+        if(shown.naturalWidth!==220||shown.naturalHeight!==270)throw Error('Cover not shown');
+        await setOrg('cover.'+book.id,null);
+    `);
+    console.log('PASS custom cover size and format');
+    await run(`
         const handle=await native('temporary'),id=uid(),chunk='${xps}',size=atob(chunk).length;
         await native('append',{handle,chunk});await native('commit',{id,handle,size});
         await create('','Map');await attach([{id,size,title:'Map.xps',mime:'application/oxps'}]);
@@ -550,6 +570,38 @@ if(info.pageCount!==2||corners[0]===0)throw Error('Scan failed');
         await back();current={scope:'home',query:''};stack=[];render();
     `);
     console.log('PASS portable verification without import, restore, fresh IDs and rejection of non-backup ZIP');
+    await run(`
+        const n=lib.get(current.note)||lib.all(1).find(r=>lib.writable(r)&&lib.visible(r));
+        await openNote(n);await flush();
+        const h=await pack([lib.get(n.id)]),id=uid();
+        await native('commit',{handle:h,id,size:await native('length',{handle:h})});
+        localStorage.setItem('lots.pickedBackup',id);
+        await openBackup(false,id);
+        if(!await native('exists',{id}))throw Error('Backup removed while its dialog is open');
+        close();
+        for(let i=0;i<40&&await native('exists',{id});i++)await new Promise(r=>setTimeout(r,50));
+        if(await native('exists',{id})||localStorage.getItem('lots.pickedBackup'))throw Error('Cancelled import kept the picked backup');
+
+        await openNote(lib.get(n.id));
+        const before=links(lib.get(n.id)).length;
+        await drawing();
+        const canvas=sheet.querySelector('canvas');canvas.setPointerCapture=()=>{};
+        const box=canvas.getBoundingClientRect();
+        for(const [type,x] of [['pointerdown',30],['pointermove',90]])
+            canvas.dispatchEvent(new PointerEvent(type,{pointerId:7,clientX:box.x+x,clientY:box.y+40}));
+        canvas.dispatchEvent(new PointerEvent('lostpointercapture',{pointerId:7}));
+        renderNote();
+        [...sheet.querySelectorAll('button')].find(b=>b.textContent==='Insert drawing').click();
+        for(let i=0;i<80&&links(lib.get(n.id)).length===before;i++){await new Promise(r=>setTimeout(r,50));await flush();}
+        const added=links(lib.get(n.id));
+        if(added.length!==before+1)throw Error('Drawing lost when sync redrew the note');
+        const shown=await native('preview',{id:added.find(id=>lib.get(id)?.title==='Drawing.png'),kind:'image',side:400});
+        const img=new Image();img.src=shown.dataUrl;await img.decode();
+        const pen=el('canvas').getContext('2d');pen.drawImage(img,0,0);
+        if([...pen.getImageData(200,140,1,1).data].join()!=='255,255,255,255')throw Error('Drawing has no paper');
+        await back();current={scope:'home',query:''};stack=[];render();
+    `);
+    console.log('PASS cancelled import cleanup and drawing kept across a sync redraw');
     if (process.env.LOTS_TEST_LARGE_BACKUP === '1') {
         // Two sparse 257 MiB inputs compress to a small ZIP. Exercise the
         // aggregate restore limit without allocating half a GiB in WebView.
@@ -586,6 +638,10 @@ if(info.pageCount!==2||corners[0]===0)throw Error('Scan failed');
         close();
         settings();
         if(!sheet.querySelector('.sampleTree')||!sheet.querySelector('.sampleWriting'))throw Error('Preferences previews');
+        const fonts=[...sheet.querySelector('select[aria-label=Font]').options].map(option=>option.value);
+        if(new Set(fonts.map(name=>name.toLowerCase())).size!==fonts.length)throw Error('Repeated font '+fonts);
+        const measure=name=>{const pen=document.createElement('canvas').getContext('2d');pen.font='40px "'+name+'"';return pen.measureText('Width of iiii').width};
+        if(measure('Courier New')!==measure('courier new')||measure('Courier New')===measure('sans-serif'))throw Error('Font names depend on case');
         close();
         await link('lotsofnotes://capture/quick-access');
         if(current.scope!=='quick')throw Error('Quick Access route');
@@ -609,10 +665,48 @@ if(info.pageCount!==2||corners[0]===0)throw Error('Scan failed');
     console.log(
         'PASS capture routes, settings previews, scheduled background job and multi-chunk SQLite restart',
     );
+    await run(`
+        const root=await lib.notebook('Long list '+uid().slice(0,5)),other=await lib.notebook('Second home');
+        const rows=Array.from({length:400},(_,i)=>make(1,'Row '+i,{parent_id:root.id},'Text '+i));
+        await lib.save(...rows);
+        await setOrg('member.'+rows[0].id+'.'+other.id,1);
+        const counts=noteCounts(notes());
+        if(counts.get(root.id)!==400||counts.get(other.id)!==1)throw Error('Notebook counts');
+        const paint=()=>new Promise(r=>requestAnimationFrame(()=>setTimeout(r)));
+        const drawn=()=>[...library.querySelectorAll('.entry strong')].map(row=>row.textContent);
+        await go(root.id);
+        if(drawn().length>=400)throw Error('Long list was not paged');
+        for(let i=0;i<60&&drawn().length<400;i++){library.scrollTop=library.scrollHeight;await paint()}
+        if(JSON.stringify(drawn())!==JSON.stringify(results().map(noteLabel)))throw Error('Missing or misplaced rows '+drawn().length);
+        library.scrollTop=9000;const place=library.scrollTop;
+        refresh();
+        if(library.scrollTop!==place)throw Error('Refresh moved the list '+library.scrollTop);
+        await openNote(results()[150]);await back();
+        if(library.scrollTop!==place)throw Error('Back moved the list '+library.scrollTop);
+        await back();
+        await lib.save(...rows.map(row=>({id:row.id,remove:true})));
+    `, 40000);
+    console.log('PASS long list paging, order, notebook counts and scroll position');
+    const nightMode = adb('shell', 'cmd', 'uimode', 'night').split(': ')[1];
+    try {
+        const brightness = await js('prefs.brightness');
+        await run("await lib.configure({brightness:'System'});appearance();");
+        for (const night of ['yes', 'no']) {
+            adb('shell', 'cmd', 'uimode', 'night', night);
+            await until(`document.documentElement.classList.contains('night')===${night === 'yes'}`);
+        }
+        await run(`await lib.configure({brightness:'${brightness}'});appearance();`);
+    } finally {
+        adb('shell', 'cmd', 'uimode', 'night', nightMode);
+    }
+    console.log('PASS System brightness follows the phone while the app is open');
     const originalSize = adb('shell', 'wm', 'size').match(/Override size: (\d+x\d+)/)?.[1] || 'reset';
+    // Three columns need 1,060 CSS pixels. A density change would restart the activity.
+    const density = +adb('shell', 'wm', 'density').match(/(\d+)\s*$/)[1];
+    const tablet = [1180, 760].map((n) => Math.ceil((n * density) / 160)).join('x');
     await run(`await link('lotsofnotes://note/${id}');`);
     try {
-        adb('shell', 'wm', 'size', '2400x1640');
+        adb('shell', 'wm', 'size', tablet);
         await until("document.body.classList.contains('triple')&&!$('#column').hidden");
         assert.equal(await js('current.note'), id);
     } finally {

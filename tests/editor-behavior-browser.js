@@ -125,7 +125,9 @@ async function runEditorBehaviorRegression() {
       check(drawn?.type==='image/png' && drawn.size>0,'PNG drawing bytes '+drawn?.type+' '+drawn?.size);
       check(editor.snapshot().body.includes('a'.repeat(32)),'Drawing attachment '+editor.snapshot().body.slice(0,110));
       more('drawing');
-      open('<p>Switched</p>');
+      open('<p>Synced edit</p>');
+      check(document.querySelector('dialog.lon-markup')?.open,'Keep drawing when sync replaces the same note');
+      editor.open({id:'d'.repeat(32),title:'Other',body:'<p>Switched</p>',markupLanguage:2});
       check(!document.querySelector('dialog.lon-markup'),'Cancel drawing on note switch');
       const fixture=document.createElement('canvas');
       fixture.width=100;fixture.height=50;

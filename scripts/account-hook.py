@@ -43,6 +43,9 @@ def patch_renderer(bundle: bytes) -> bytes:
          b'xN.default=async(e,t,n,r,i,a,lotsRun)=>{let s=i.supportsMultiDelete,l=await Q7.default.deletedItems(e);lotsRun?.outgoing(l.filter(row=>[1,2].includes(row.item_type)).map(row=>row.item_id+"@"+row.deleted_time));')
     edit(b'for(let X=0;X<$.length;X++){if(this.cancelling()||this.testingHooks_.indexOf("cancelDeltaLoop2")',
          b'if(lotsRun&&!this.cancelling())await lotsRun.page($,U,gd.default,this.downloadQueue_);for(let X=0;X<$.length;X++){if(this.cancelling()||this.testingHooks_.indexOf("cancelDeltaLoop2")')
+    # Being offline does not change who is signed in. Keep the last known user.
+    edit(b'VD.default.setValue("sync.userId",this.api().userId)',
+         b'this.api().userId&&VD.default.setValue("sync.userId",this.api().userId)')
     # Never advance the cursor past deferred folder deletes. On cancellation or
     # a failed page, return the most recent safe context to the registry.
     edit(b'if(!V){if(t.saveContextHandler){let X=Object.assign({},B.context);',

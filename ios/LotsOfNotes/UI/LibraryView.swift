@@ -48,7 +48,8 @@ struct LibraryView: View {
     @State var scope = LibraryScope.all
     @State var selectedID: String?
     @State var path: [MobileLibraryPage] = [.collection(.all)]
-    @State var visibility = NavigationSplitViewVisibility.automatic
+    // The automatic choice hides the note list on an upright iPad. An empty library then has nothing to tap.
+    @State var visibility = NavigationSplitViewVisibility.doubleColumn
     @State var query = ""
     @State var originalSearch: LibraryReturnPoint?
     @State private var beforeSearch: LibraryReturnPoint?

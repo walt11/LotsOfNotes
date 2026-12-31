@@ -223,6 +223,18 @@ const notes = () =>
                 !n.conflict,
         );
 const members = (n, id) => n.f.parent_id === id || lib.org['member.' + n.id + '.' + id] != null;
+// Notes per notebook, counted once for a whole list of notebooks.
+function noteCounts(rows) {
+    const counts = new Map(), add = (id) => counts.set(id, (counts.get(id) || 0) + 1);
+    const homes = new Map(rows.map((n) => [n.id, n.f.parent_id]));
+    for (const id of homes.values()) add(id);
+    for (const [key, value] of Object.entries(lib.org)) {
+        if (value == null || !key.startsWith('member.')) continue;
+        const [, note, book] = key.split('.');
+        if (homes.has(note) && homes.get(note) !== book) add(book);
+    }
+    return counts;
+}
 const books = () =>
     lib
         .all(2)
@@ -240,15 +252,14 @@ function pinIcon(r) {
     pin.classList.add('notePin');
     return pin;
 }
+const artwork = (key) => 'covers/' + key + '.webp';
 function cover(r) {
     const value = lib.org['cover.' + r.id];
     const img = el('img');
     img.alt = '';
     img.src = /^data:image\/(png|jpeg);base64,/.test(value)
         ? value
-        : 'covers/' +
-          (covers.includes(value) ? value : covers[parseInt(r.id.slice(0, 4), 16) % covers.length]) +
-          '.png';
+        : artwork(covers.includes(value) ? value : covers[parseInt(r.id.slice(0, 4), 16) % covers.length]);
     return img;
 }
 const previewCache = new WeakMap();
@@ -257,8 +268,9 @@ function plain(n) {
         previewCache.set(n, phoneWriter.revisionText({ body: n.body, format: +n.f.markup_language || 1 }));
     return previewCache.get(n);
 }
-const date = (ms) =>
-    new Date(+ms).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+// Building a formatter for every row took most of the time in long lists.
+const dateFormat = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+const date = (ms) => (Number.isFinite(+ms) ? dateFormat.format(+ms) : 'Invalid Date');
 const shortDate = (ms) =>
     date(ms) === date(Date.now())
         ? new Date(+ms).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })
@@ -331,9 +343,11 @@ function render() {
     phoneWriter.clear();
     generation = '';
     library.replaceChildren();
+    library.reach = library.onscroll = null;
     nav.hidden = false;
     if (current.scope === 'home') tree();
     else list();
+    library.reach?.(current.scroll || 0);
     library.scrollTop = current.scroll || 0;
 }
 function tree(nav = $('#nav'), library = $('#library')) {
@@ -362,6 +376,7 @@ function tree(nav = $('#nav'), library = $('#library')) {
         ),
     );
     const all = notes(),
+        counts = noteCounts(all),
         folders = books(),
         tints = ['#147de0', '#b174c0', '#158568', '#d48921', '#df5769'];
     function row(id, key, label, count, depth = 0, fold, fn, extra, tint) {
@@ -489,7 +504,7 @@ function tree(nav = $('#nav'), library = $('#library')) {
                 r.id,
                 'folder',
                 nameOf(r),
-                all.filter((n) => members(n, r.id)).length,
+                counts.get(r.id) || 0,
                 depth,
                 descendants.has(r.id) ? { open, fn: expand } : null,
                 null,
@@ -640,7 +655,10 @@ function manageTags() {
             'New tag',
             () =>
                 ask('New tag', 'Name', async (title) => {
-                    await lib.save(make(5, title.toLowerCase()));
+                    title = tagName(title);
+                    if (lib.all(5).some((row) => tagName(row.title) === title))
+                        throw Error('Choose an unused tag name.');
+                    await lib.save(make(5, title));
                     refresh();
                 }),
         ],
@@ -651,7 +669,10 @@ function manageTags() {
                     'Rename tag',
                     'Name',
                     async (title) => {
-                        await lib.save(edit(t, { title }));
+                        title = tagName(title);
+                        if (lib.all(5).some((row) => row.id !== t.id && tagName(row.title) === title))
+                            throw Error('Choose an unused tag name.');
+                        await lib.save(edit(lib.get(t.id), { title }));
                         refresh();
                     },
                     t.title,
@@ -736,6 +757,19 @@ function results(id=current.scope, raw=current.query, countOnly=false) {
                     key === 'updated' ? editedAt(a) - editedAt(b) : +a.f[key + '_time'] - +b.f[key + '_time']) || a.id.localeCompare(b.id),
     );
 }
+// Draw the first rows of a long list, then add more as the user scrolls.
+function paged(host, count, add) {
+    let next = 0;
+    const reach = (bottom) => {
+        do for (const end = Math.min(count, next + 60); next < end; next++) add(next);
+        while (next < count && host.clientHeight && host.scrollHeight < bottom);
+    };
+    reach(0);
+    host.reach = (top) => next < count && reach(top + 3 * host.clientHeight);
+    host.onscroll = () => {
+        if (host.scrollTop + 3 * host.clientHeight > host.scrollHeight) host.reach(host.scrollTop);
+    };
+}
 function list(nav = $('#nav'), library = $('#library')) {
     const id = current.scope;
     const plus =
@@ -752,7 +786,9 @@ function list(nav = $('#nav'), library = $('#library')) {
     const content = el('div', 'results');
     library.append(el('label', 'search', icon('search'), input), content);
     function draw() {
+        const top = library.scrollTop;
         content.replaceChildren();
+        library.reach = library.onscroll = null;
         if (id === 'shelf' || id === 'shared') {
             const subset = books().filter(
                 (b) =>
@@ -780,7 +816,7 @@ function list(nav = $('#nav'), library = $('#library')) {
             'tree.' + id,
         );
         if (!current.query && children.length && !prefs.noChildren) {
-            const all = notes();
+            const counts = noteCounts(notes());
             content.append(
                 el(
                     'div',
@@ -793,7 +829,7 @@ function list(nav = $('#nav'), library = $('#library')) {
                                 'child',
                                 cover(b),
                                 b.title,
-                                el('small', '', String(all.filter((n) => members(n, b.id)).length)),
+                                el('small', '', String(counts.get(b.id) || 0)),
                                 icon('right'),
                             ),
                             () => actions(b),
@@ -808,7 +844,8 @@ function list(nav = $('#nav'), library = $('#library')) {
             content.append(
                 empty(current.query ? 'No results' : id === 'trash' ? 'Trash is empty' : 'No notes', 'note'),
             );
-        for (const n of rows) {
+        paged(library, rows.length, (index) => {
+            const n = rows[index];
             const book = id === n.f.parent_id ? '' : lib.get(n.f.parent_id)?.title;
             const preview =
                 !prefs.compact && n.type === 1
@@ -837,7 +874,9 @@ function list(nav = $('#nav'), library = $('#library')) {
                     check.disabled = !lib.writable(n);
                     content.append(check);
                 }
-        }
+        });
+        library.reach(top);
+        library.scrollTop = top;
     }
     input.oninput = () => {
         current.query = input.value;
@@ -1143,6 +1182,7 @@ function chooseTemplate() {
 async function importMarkdown() {
     const files = await native('pick');
     if (!files) return;
+    release(files);
     if (files.some((f) => f.markdown == null) || files.reduce((sum, f) => sum + f.size, 0) > 67108864)
         throw Error('Choose Markdown files up to 16 MB each and 64 MB total.');
     const parent = await destination();
@@ -1150,11 +1190,27 @@ async function importMarkdown() {
     refresh();
     toast('Imported ' + files.length);
 }
-async function attach(files, newNote = false) {
+// Picked files are private copies. Remove the ones no note or capture uses.
+function release(files) {
+    const waiting = new Set((prefs.inboxQueue || []).flatMap((item) => item.files.map((f) => f.id)));
+    const ids = (files || []).filter((f) => f && !lib.get(f.id) && !waiting.has(f.id)).map((f) => f.id);
+    if (ids.length) native('release', { ids }).catch(() => {});
+}
+// Sync can redraw the open note while a picker or drawing is on screen.
+// The destination is the note itself, not that rendering of it.
+async function attach(files, newNote = false, target = current.note) {
     if (!files?.length) return;
-    if (newNote) await create('', files[0].title);
-    const noteID = current.note,
-        session = generation;
+    try {
+        if (locked || (current.note || '') !== (target || ''))
+            throw Error('The note changed. Please add the file again.');
+        if (newNote) await create('', files[0].title);
+        await place(files);
+    } finally {
+        release(files);
+    }
+}
+async function place(files) {
+    const noteID = current.note;
     if (!noteID || !lib.writable(lib.get(noteID))) throw Error('Choose a writable note.');
     for (const f of files) {
         const fields = {
@@ -1169,7 +1225,7 @@ async function attach(files, newNote = false) {
             item.writableShare = true;
         }
         await lib.save(item);
-        if (session !== generation) throw Error('The note changed. Please add the file again.');
+        if (locked || current.note !== noteID) throw Error('The note changed. Please add the file again.');
         phoneWriter.insert({
             id: f.id,
             title: f.title,
@@ -1180,15 +1236,14 @@ async function attach(files, newNote = false) {
     }
 }
 async function pick(kind, newNote = false) {
-    const session = generation,
-        files = await native('pick', { mime: '*/*', photos: kind === 'photo' });
-    if (session === generation) await attach(files, newNote);
+    const target = current.note;
+    await attach(await native('pick', { mime: '*/*', photos: kind === 'photo' }), newNote, target);
 }
 async function camera(scan, newNote = false) {
     if (scan) return scanner(newNote);
-    const session = generation,
+    const target = current.note,
         result = await native('camera', { scan });
-    if (result && session === generation) await attach([result], newNote);
+    if (result) await attach([result], newNote, target);
 }
 function kindOf(r) {
     const mime = r.f.mime || '';
@@ -1456,14 +1511,18 @@ function tags(r) {
 async function move(rows, parent_id) {
     if (parent_id && (!lib.writable(lib.get(parent_id)) || shared(lib.get(parent_id))))
         throw Error('Choose a private notebook.');
+    const locks = new Set(prefs.locked);
     const moved = rows.map((r) => {
         if (!lib.writable(r) || shared(r) || lib.ancestors(lib.get(parent_id)).includes(r))
             throw Error('This move is unavailable.');
         const next = edit(r, {}, { parent_id });
-        if (lib.protected(r) && !lib.protected(next)) prefs.locked.push(r.id);
+        if (lib.protected(r) && !lib.protected(next)) locks.add(r.id);
         return next;
     });
-    await lib.save(prefs, ...moved);
+    // The lock list changes only once the move itself is saved.
+    const locked = [...locks];
+    await lib.save({ ...prefs, locked }, ...moved);
+    prefs.locked = locked;
 }
 function chooseBook(label, fn, r) {
     const dest = books().filter((b) => lib.writable(b) && !shared(b) && !lib.ancestors(b).includes(r));
@@ -1571,7 +1630,7 @@ function historyMenu(r) {
                     card(
                         button('Restore as a copy', async () => {
                             close();
-                            await openNote(await lib.note(r.f.parent_id, v.title, v.body, v.format));
+                            await openNote(await lib.duplicate(r.id, v));
                         }),
                         button('Restore this version', async () => {
                             close();
@@ -1585,6 +1644,20 @@ function historyMenu(r) {
         ]),
     ]);
 }
+const seeThrough = (canvas) => {
+    const { data } = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height);
+    for (let i = 3; i < data.length; i += 4) if (data[i] < 255) return true;
+    return false;
+};
+// All covers sync in one settings record. Save them at the same size and format as the other apps.
+function coverData(source) {
+    const { width: w, height: h } = source, art = seeThrough(source), out = el('canvas');
+    const scale = art ? Math.min(1, 220 / w, 270 / h) : Math.max(220 / w, 270 / h);
+    out.width = art ? Math.max(1, Math.round(w * scale)) : 220;
+    out.height = art ? Math.max(1, Math.round(h * scale)) : 270;
+    out.getContext('2d').drawImage(source, (out.width - w * scale) / 2, (out.height - h * scale) / 2, w * scale, h * scale);
+    return art ? out.toDataURL() : out.toDataURL('image/jpeg', 0.86);
+}
 async function customCover(r, url) {
     const img = new Image();
     img.src = url;
@@ -1592,14 +1665,15 @@ async function customCover(r, url) {
     const canvas = el('canvas');
     canvas.width = img.width;
     canvas.height = img.height;
-    canvas.style.aspectRatio = img.width + '/' + img.height;
     canvas.style.width = '50%';
+    canvas.style.objectFit = 'cover';
     canvas.style.background = 'var(--panel)';
     const ctx = canvas.getContext('2d'),
         check = field('Remove white background', '', 'checkbox');
     function update() {
         ctx.clearRect(0, 0, img.width, img.height);
         ctx.drawImage(img, 0, 0);
+        canvas.style.aspectRatio = seeThrough(canvas) ? img.width + '/' + img.height : '220/270';
         if (!check.checked) return;
         const pixels = ctx.getImageData(0, 0, img.width, img.height),
             data = pixels.data;
@@ -1627,6 +1701,7 @@ async function customCover(r, url) {
             if (i % w < w - 1) visit((i + 1) * 4);
         }
         ctx.putImageData(pixels, 0, 0);
+        if (seeThrough(canvas)) canvas.style.aspectRatio = img.width + '/' + img.height;
     }
     check.onchange = update;
     update();
@@ -1637,7 +1712,7 @@ async function customCover(r, url) {
             el('label', 'setting', 'Remove white background', check),
             button('Save cover', async () => {
                 if (!lib.writable(lib.get(r.id))) throw Error('Notebook unavailable.');
-                await setOrg('cover.' + r.id, canvas.toDataURL());
+                await setOrg('cover.' + r.id, coverData(canvas));
                 close();
             }),
         ),
@@ -1712,8 +1787,12 @@ function coversMenu(r) {
             button('Choose a photo', async () => {
                 const files = await native('pick', { mime: 'image/*' });
                 if (!files?.length) return;
-                const value = await native('preview', { id: files[0].id, kind: 'image', side: 380 });
-                return customCover(r, value.dataUrl);
+                try {
+                    const value = await native('preview', { id: files[0].id, kind: 'image', side: 380 });
+                    return customCover(r, value.dataUrl);
+                } finally {
+                    release(files);
+                }
             }),
         ),
         el(
@@ -1721,7 +1800,7 @@ function coversMenu(r) {
             'grid',
             ...covers.map((key) => {
                 const img = el('img');
-                img.src = 'covers/' + key + '.webp';
+                img.src = artwork(key);
                 img.alt = key;
                 return button(
                     key,
@@ -1844,16 +1923,14 @@ function actions(r) {
             !shared(r) &&
             note && [
                 'Duplicate',
-                async () =>
-                    openNote(
-                        await lib.note(r.f.parent_id, r.title + ' copy', r.body, +r.f.markup_language || 1),
-                    ),
+                async () => openNote(await lib.duplicate(r.id)),
             ],
         writable &&
             !shared(r) &&
             note && [
                 'Save as template',
                 async () => {
+                    if (lib.protected(r)) throw Error('Remove protection before saving this note as a template.');
                     const scope = current.scope;
                     try {
                         current.scope = 'templates';
@@ -1999,7 +2076,9 @@ function appearance() {
     root.classList.toggle('night', dark);
     root.dataset.skin = prefs.skin;
     root.dataset.tree = prefs.tree;
-    root.style.setProperty('--blue', dark && prefs.accent === '#1462ae' ? '#63b0ff' : prefs.accent);
+    // The accents are chosen for white paper. Lighten them for text on dark paper.
+    root.style.setProperty('--blue', !dark ? prefs.accent : prefs.accent === '#1462ae' ? '#63b0ff' :
+        `color-mix(in srgb, ${prefs.accent} 58%, white)`);
     phoneWriter.preferences({ ...prefs, isDark: dark });
     native('privacy', { secure: prefs.locked.length > 0 || prefs.appLock, dark });
 }
@@ -2024,6 +2103,7 @@ function settings() {
             document.documentElement.style.getPropertyValue('--writing-font') || 'system-ui';
         writing.style.fontSize = prefs.size + 'px';
         writing.style.lineHeight = String(prefs.leading);
+        writing.lastElementChild.style.marginTop = prefs.paragraph + 'em';
         writing.style.width = prefs.width === 'Full' ? '100%' : '85%';
         sample.style.color = 'var(--blue)';
         sample.style.minHeight = 'var(--row)';
@@ -2075,7 +2155,7 @@ function settings() {
                 input.checked = !value;
                 return;
             }
-            if (['size', 'leading'].includes(key)) value = +value;
+            if (['size', 'leading', 'paragraph'].includes(key)) value = +value;
             await lib.configure({ [key]: value });
             if (key === 'appLock') await snapshots();
             if (key === 'backgroundSync') await native('schedule', { enabled: value });
@@ -2127,13 +2207,14 @@ function settings() {
         ),
         group('Writing'),
         card(
-            setting('font', 'Font', options('System', 'Serif', 'Monospaced', ...window.LotsFonts.list(), prefs.font)),
+            setting('font', 'Font', options('System', 'Serif', 'Monospaced', writingDefaults.font, ...window.LotsFonts.list().filter((name) => name !== 'serif'), prefs.font)),
             setting(
                 'size',
                 'Text size',
-                Object.fromEntries(Array.from({ length: 29 }, (_, i) => [i + 12, i + 12 + ' pt'])),
+                Object.fromEntries(Array.from({ length: 29 }, (_, i) => [i + 12, i + 12 + ' px'])),
             ),
             setting('leading', 'Line spacing', {
+                1: 'Single (1×)',
                 1.2: '1.2',
                 1.3: 'Compact',
                 1.4: '1.4',
@@ -2141,12 +2222,14 @@ function settings() {
                 1.75: 'Relaxed',
                 2: '2',
             }),
+            setting('paragraph', 'Paragraph spacing',
+                Object.fromEntries(Array.from({length:25}, (_,i) => [i/20, i/20+' em']))),
             setting('width', 'Line width', options('Comfortable', 'Full')),
             setting('typewriter', 'Typewriter mode'),
             setting('readFirst', 'Read first'),
             writing,
             button('Restore writing defaults', () =>
-                defaults({ font: 'System', size: 16, leading: 1.55, width: 'Comfortable' }),
+                defaults(writingDefaults),
             ),
         ),
         group('Downloads and background sync'),
@@ -2360,7 +2443,7 @@ function mergeSections(rows) {
             if (!/^:\/[a-f0-9]{32}$/i.test(src)) throw Error('Review external images before merging.');
             image.setAttribute('src', src);
             image.alt = node.dataset.lonAlt || '';
-            for (const key of ['width', 'height', 'attachmentMode', 'attachmentStyle', 'framing']) {
+            for (const key of ['width', 'height', 'attachmentMode', 'attachmentStyle', 'framing', 'ink', 'percent']) {
                 const value = node.dataset['lon' + key[0].toUpperCase() + key.slice(1)];
                 if (value) image.dataset['lon' + key[0].toUpperCase() + key.slice(1)] = value;
             }
@@ -2738,7 +2821,7 @@ function recovery() {
         el('p', 'syncSummary', syncLabel()),
         offlineRecovery && text('Offline recovery mode. Restart normally to resume sync.'),
         autoRunning && el('p','liveTransfer',transferMessage()),
-        prefs.retryAt > Date.now() && text('Next automatic retry after ' + new Date(prefs.retryAt).toLocaleTimeString()),
+        prefs.connected && prefs.retryAt > Date.now() && text('Next automatic retry after ' + new Date(prefs.retryAt).toLocaleTimeString()),
         prefs.removalReview && card(
             text('Server removals are paused. ' + prefs.removalReview.count + ' items would be affected.'),
             button('Review server removals', reviewRemovals)),
@@ -2906,6 +2989,7 @@ function refreshSyncPage() {
             listTop = column.scrollTop;
         refresh();
         rail.scrollTop = top;
+        column.reach?.(listTop);
         column.scrollTop = listTop;
     }
     pendingRefresh = false;
@@ -3137,7 +3221,12 @@ matchMedia('(prefers-color-scheme: dark)').onchange = appearance;
         await runJob(+jobArgs[1], jobArgs[2] === '5102');
         return;
     }
-    window.LotsFonts.set(await native('fontFamilies').catch(() => ['sans-serif','serif','monospace','cursive']));
+    // Android lists aliases such as "arial" in lowercase. Families match in any case.
+    const generic = new Set(['serif', 'monospace', 'cursive', 'fantasy', 'casual']);
+    window.LotsFonts.set((await native('fontFamilies').catch(() => ['sans-serif','serif','monospace','cursive']))
+        .map((name) => generic.has(name) || name.includes('-') ? name : name.replace(/(^| )[a-z]/g, (c) => c.toUpperCase())));
+    // Housekeeping must never keep the library from opening.
+    try { dropPicked(); } catch {}
     let timer;
     lib.onSave = (items) => {
         if (lib.recordingAttempt) return;
@@ -3248,9 +3337,11 @@ async function transformFile(id, size, ring, inbound, repair = false) {
         if (output && output !== handle) await native('discard', { handle: output });
     }
 }
-async function verifyTarget() {
-    const result = checked(await requestServer('info')),
-        info = JSON.parse(result.body);
+async function verifyTarget(setup = false) {
+    const result = await requestServer('info');
+    // The sync pass sets up a new, empty account.
+    if (setup && result.status === 404 && !prefs.encrypted) return result;
+    const info = JSON.parse(checked(result).body);
     if (info.version !== 3 || typeof info.e2ee?.value !== 'boolean')
         throw Error('This server requires a different sync format.');
     if (prefs.encrypted && !info.e2ee.value)
@@ -3265,7 +3356,7 @@ async function verifyTarget() {
     return result;
 }
 async function server(action, data = {}) {
-    if (action === 'info') return verifyTarget();
+    if (action === 'info') return verifyTarget(true);
     if (['attach', 'write', 'binary', 'delete'].includes(action)) await verifyTarget();
     if (!prefs.encrypted || !['attach', 'binary', 'read', 'write'].includes(action))
         return requestServer(action, data);
@@ -3279,11 +3370,18 @@ async function server(action, data = {}) {
     if (action === 'read') {
         const result = await requestServer(action, data);
         if (result.status !== 200) return result;
-        const outer = decode(result.body, data.id, true);
-        if (!+outer.f.encryption_applied) return result;
-        if (outer.f.share_id) throw Error('Encrypted shared items require Joplin.');
-        const inner = decode(await ring.string(outer.f.encryption_cipher_text, true), data.id);
-        if (inner.type !== outer.type || inner.f.share_id) throw Error('Invalid encrypted metadata.');
+        let outer, inner;
+        try {
+            outer = decode(result.body, data.id, true);
+            if (!+outer.f.encryption_applied) return result;
+            if (outer.f.share_id) throw Error('Encrypted shared items require Joplin.');
+            inner = decode(await ring.string(outer.f.encryption_cipher_text, true), data.id);
+            if (inner.type !== outer.type || inner.f.share_id) throw Error('Invalid encrypted metadata.');
+        } catch (error) {
+            // Only this item is affected while the unlocked keys are current.
+            if (keyring !== ring) throw new UnlockNeeded('Unlock notes to continue.');
+            throw Object.assign(Error(error.message || 'This item could not be decrypted.'), { item: true });
+        }
         if (outer.f.updated_time) inner.f.updated_time = outer.f.updated_time;
         if (+outer.f.is_locked) inner.f.is_locked = '1';
         result.body = encode(inner);

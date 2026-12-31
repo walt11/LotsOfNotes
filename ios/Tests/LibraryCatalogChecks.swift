@@ -43,6 +43,23 @@ import Foundation
         sample.body = "A considerably longer sentence about café reservations"
         let clip = LibraryQuery("cafe").excerpt(in:sample,tags:[])
         precondition(clip == "…sentence about café reservations")
+        // Tags are removed by hand for speed. Compare with the original pattern.
+        let tags = try NSRegularExpression(pattern: #"(?is)<!--.*?(?:-->|\z)|</?[a-z][\w:-]*(?:[^<>\"\x27]|\"[^\"]*\"|\x27[^\x27]*\x27)*>"#)
+        let pieces = ["<", ">", "\"", "'", "/", "a", "p class", "=", " ", "\n", "<!--", "-->", "--", "é", "🎯", "<B>", "</b>", "<a href=\"x>y\">", "1", "&amp;"]
+        var generator = SystemRandomNumberGenerator()
+        for _ in 0..<20000 {
+            let html = (0..<Int.random(in:0...14,using:&generator)).map { _ in pieces.randomElement(using:&generator)! }.joined()
+            let expected = tags.stringByReplacingMatches(in:html,range:NSRange(html.startIndex...,in:html),withTemplate:" ")
+            precondition(MobileNoteText.withoutTags(html) == expected, "Tags differ: " + html.debugDescription)
+        }
+        precondition(MobileNoteText.plain("<p>One</p>\u{a0}<script>x</script>\n two &lt;b&gt; ",markup:2) == "One two <b>")
+        for text in ["plain words", "<p>Check</p>".lowercased().replacingOccurrences(of:"check",with:"chek")] {
+            precondition(!MobileNoteText.mayHaveTasks(text))
+        }
+        for text in ["- [ ] a", "<INPUT TYPE=CHECKBOX>", "<li data-list=\"unchecked\">", "<li class=\"Task-list-item\">"] {
+            precondition(MobileNoteText.mayHaveTasks(text), text)
+        }
+        precondition(MobileNoteText.contains(MobileNoteText.folded("CAFE"),in:MobileNoteText.folded("Un café")))
         // The same ID may be projected again after an edit or privacy change.
         precondition(store.searchBody(sample) { "original" } == "original")
         precondition(store.searchBody(sample) { "miss" } == "original")

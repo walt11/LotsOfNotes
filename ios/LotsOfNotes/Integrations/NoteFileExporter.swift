@@ -102,14 +102,23 @@ enum NoteFileExporter {
             let mime = imageType?.preferredMIMEType ?? fileType?.preferredMIMEType ?? "application/octet-stream"
             var preview = ""
             if isImage {
-                guard let source = CGImageSourceCreateWithURL(file as CFURL,nil),
-                      let cg = CGImageSourceCreateThumbnailAtIndex(source,0,[
-                        kCGImageSourceCreateThumbnailFromImageAlways:true,kCGImageSourceCreateThumbnailWithTransform:true,
-                        kCGImageSourceThumbnailMaxPixelSize:4096] as CFDictionary) else {
+                if let source = CGImageSourceCreateWithURL(file as CFURL,nil),
+                   let cg = CGImageSourceCreateThumbnailAtIndex(source,0,[
+                    kCGImageSourceCreateThumbnailFromImageAlways:true,kCGImageSourceCreateThumbnailWithTransform:true,
+                    kCGImageSourceThumbnailMaxPixelSize:4096] as CFDictionary) {
+                    guard let png = UIImage(cgImage:cg).pngData() else { throw CaptureProblem.invalidCapture }
+                    preview = "data:image/png;base64," + png.base64EncodedString()
+                } else if fileType == .svg {
+                    // ImageIO cannot draw SVG. WebKit can, and it runs no scripts inside an image.
+                    preview = "data:image/svg+xml;base64," + (try Data(contentsOf:file)).base64EncodedString()
+                } else if let offlineLabel {
+                    // One damaged picture must not stop the export of a whole collection.
+                    _ = try await web.callAsyncJavaScript(Self.resolve,
+                        arguments:["key":id,"filename":"","missing":offlineLabel(id) ?? "Image"],in:nil,contentWorld:.defaultClient)
+                    continue
+                } else {
                     throw CaptureProblem.unsupported("An image in this note could not be exported.")
                 }
-                guard let png = UIImage(cgImage:cg).pngData() else { throw CaptureProblem.invalidCapture }
-                preview = "data:image/png;base64," + png.base64EncodedString()
             }
             var original = ""
             if format == .html {

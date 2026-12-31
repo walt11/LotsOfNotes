@@ -1,0 +1,10 @@
+<!-- WebView reports this theme as the system color scheme. Without it, Brightness: System stays light. -->
+<resources>
+    <style name="App" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
+        <item name="android:windowBackground">#161619</item>
+        <item name="android:colorAccent">#63b0ff</item>
+        <item name="android:fontFamily">sans</item>
+    </style>
+</resources>

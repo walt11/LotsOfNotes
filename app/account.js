@@ -229,10 +229,16 @@
         async function run() {
             checkConnection();
             const previous = Number(engine.store.getState().syncReport?.completedTime);
-            try { await engine.reg.waitForSyncFinishedThenSync(); }
-            catch (error) { throw safeSyncError(error); }
-            checkConnection();
-            const state = engine.store.getState();
+            let state;
+            // Joplin's own schedule can start a pass just before this one. The
+            // request then returns at once. Wait for that pass and ask again.
+            for (let tries = 0; tries < 5; tries++) {
+                try { await engine.reg.waitForSyncFinishedThenSync(); }
+                catch (error) { throw safeSyncError(error); }
+                checkConnection();
+                state = engine.store.getState();
+                if (!state.syncStarted || syncFailure(state)) break;
+            }
             const error = syncFailure(state);
             if (error) throw new SyncError(error);
             const completed = Number(state.syncReport?.completedTime);

@@ -934,8 +934,9 @@ private struct MobileNoteRow: View {
             if !compact || typeSize.isAccessibilitySize {
                 HStack(spacing:5) {
                     if let book {
-                        Text(book).font(.caption.weight(.medium)).lineLimit(typeSize.isAccessibilitySize ? nil : 1).truncationMode(.middle)
-                            .frame(maxWidth: preview.isEmpty || typeSize.isAccessibilitySize ? nil : 108, alignment: .leading)
+                        AtMost(width: preview.isEmpty || typeSize.isAccessibilitySize ? .infinity : 108) {
+                            Text(book).font(.caption.weight(.medium)).lineLimit(typeSize.isAccessibilitySize ? nil : 1).truncationMode(.middle)
+                        }
                         if !preview.isEmpty { Text("·") }
                     }
                     if !preview.isEmpty { marked(preview).lineLimit(typeSize.isAccessibilitySize ? 3 : 1) }
@@ -944,6 +945,21 @@ private struct MobileNoteRow: View {
         }
         .padding(.vertical, compact ? 3 : 6)
         .frame(minHeight: compact ? 44 : 48, alignment: .leading)
+    }
+}
+
+/// As wide as its content, up to a limit. A frame with a maximum width would always take the whole limit.
+private struct AtMost: Layout {
+    let width: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let view = subviews.first else { return .zero }
+        let room = min(width, proposal.width ?? .infinity, view.sizeThatFits(.unspecified).width)
+        return view.sizeThatFits(.init(width: room, height: proposal.height))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews.first?.place(at: bounds.origin, proposal: .init(bounds.size))
     }
 }
 

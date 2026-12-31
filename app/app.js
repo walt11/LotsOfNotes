@@ -158,7 +158,8 @@
                             .replace(/(^|\n)\s{0,3}[#>*-]+\s?/g, ' ')
                             .replace(/[*_`~]/g, '');
     let imageId, hasTask;
-    if (rich) {
+    if (rich && !/<img|<input|joplin-checklist|data-checked|data-list/i.test(body)) hasTask = false;
+    else if (rich) {
       const template = document.createElement('template');
       template.innerHTML = body;
       const img = [...template.content.querySelectorAll('img[src]')].find(
@@ -413,8 +414,9 @@
     if (keys.has('is:task') && !preview(n).hasTask) return false;
     if (keys.has('has:attachment') && !hasAttachment(n)) return false;
     if (!words.length) return true;
-    const {text,labels} = preview(n);
-    return searches.includes(words,[n.title,text,...labels,...(n.tags || []),path]);
+    const entry = preview(n);
+    entry.folded ??= searches.scan(entry.text);
+    return searches.includes(words,[n.title,...entry.labels,...(n.tags || []),path],entry.folded);
   }
   function visibleNotes(query, viewState=state) {
     query ??= searches.parse(viewState.query);
@@ -1019,7 +1021,7 @@
             .map(n => {
               const {text, imageId, labels} = preview(n);
               const file = searching && labels.find(label=>query.words.some(w=>label.toLocaleLowerCase().normalize('NFD').replace(/\p{M}/gu,'').includes(w)));
-              const summary = searching ? (file ? 'File · '+file : searches.excerpt(query.words,text,n.tags || [])) :
+              const summary = searching ? (file ? 'File · '+file : searches.excerpt(query.words,text,n.tags || [],preview(n).folded)) :
                 (imageId ? 'Image · ' : '')+text.slice(0,260);
               const sameBook = state.view === 'book' && n.notebookId === state.book;
               const path = (searching && !sameBook) || state.view === 'conflicts' ? notebookPath(n.notebookId,true) : '';
@@ -1382,7 +1384,16 @@
       (receipt?row('Latest Joplin sync record',receipt):'')+'<h3>Recent activity on this Mac</h3>'+
       (events.map(e=>row(e.action,e.time)).join('')||'<p>Activity will appear after the next change.</p>'),'Done');
   }
+  // A background refresh can overtake one that was asked to open a note. The note is
+  // still opened, and callers wait until the library they asked for is on screen.
+  let latestRefresh = null, wantedNote = null;
+  const place = () => [state.spaceId,state.view,state.book,state.tag,state.query,state.selected].join('\n');
   async function refresh(preferId, force = false) {
+    if (preferId) wantedNote = {id:preferId,place:place()};
+    let run = latestRefresh = readLibrary(force);
+    while (await run === false && latestRefresh !== run) run = latestRefresh;
+  }
+  async function readLibrary(force) {
     const serial = ++refreshSerial;
     // A completed draft can make a snapshot stale without superseding the
     // user's request (e.g. refresh after applying a tag). Read again after a
@@ -1390,13 +1401,16 @@
     let token, snapshot, templateIds, pending, version;
     do {
       token = await api.changeToken?.();
-      if (serial !== refreshSerial) return;
+      if (serial !== refreshSerial) return false;
       version = saveRevision;
       [snapshot, templateIds, pending] = await Promise.all([api.snapshot(), window.LotsTemplates.folderIds(),
         api.pendingNoteIds?.().catch(() => null)]);
-      if (serial !== refreshSerial) return;
+      if (serial !== refreshSerial) return false;
     } while (version !== saveRevision);
     snapshotToken = token;
+    // Moving elsewhere in the meantime wins over the earlier request.
+    const preferId = wantedNote?.place === place() ? wantedNote.id : '';
+    wantedNote = null;
     state.pendingKnown = Array.isArray(pending);
     const earlier=state.receipts;
     state.pendingIds = new Set(pending || []);
@@ -1848,7 +1862,7 @@
     state.query = '';
     $('[data-action="search"]').value = '';
     await refresh(created);
-    editor.focusTitle();
+    if (state.selected === created) editor.focusTitle();
   }
   function bookDialog(rename, initial = '') {
     const current = book(state.book);
@@ -3365,7 +3379,8 @@
       case 'filters': {
         const {keys} = searches.parse(state.query);
         const start = searchStart && permittedScope(searchStart) && !isShelf(searchStart.view) ? searchStart : null;
-        const symbols = {'is:task':'tasks','has:attachment':'attach','is:pinned':'pinned','is:starred':'starred','is:conflict':'copy','is:pending':'sync'};
+        const symbols = {'is:task':'tasks','has:attachment':'attach','is:pinned':'pinned','is:starred':'starred','is:conflict':'copy','is:pending':'sync',
+          'is:uncategorized':'envelope','is:today':'clock','is:untagged':'tags','is:published':'globe'};
         return openMenu(anchor,[
           state.view !== 'all' && !isShelf() && ['search-all','notes','Search in '+state.spaceTitle],
           start && start.view !== 'all' && state.view === 'all' && ['search-original','back','Return to original scope'],
@@ -4358,7 +4373,7 @@
   }
   window.addEventListener('lots-privacy-change', () => {
     if (!drafts) return;
-    refreshSerial++;
+    refreshSerial++; wantedNote = null;
     closeMenu(); inspector?.close(false);
     previews.clear(); thumbnails.clear(); observeImages?.disconnect();
     editedSelection = '';

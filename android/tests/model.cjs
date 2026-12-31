@@ -238,6 +238,24 @@ test('shared notebooks require refreshed permission before sending queued edits'
     assert.ok(!items.has(n.id));
     assert.ok(!lib.writable(lib.get(n.id)));
 });
+test('a failed permission check holds shared edits without making the notebook read-only', async () => {
+    const lib = new Memory(), { call, items } = mock();
+    lib.prefs.upload = true;
+    const book = make(2, 'Team', { share_id: 'team' }), old = make(1, 'Old', { parent_id: book.id, share_id: 'team' });
+    for (const r of [book, old]) await call('write', { id: r.id, body: encode(r) });
+    call.grants = async () => new Set(['team']);
+    await run(lib, call);
+    const n = await lib.note(book.id, 'Draft');
+    call.grants = async () => null;
+    await call('write', { id: old.id, body: encode({ ...old, title: 'Renamed' }) });
+    await assert.rejects(run(lib, call), /could not be verified/);
+    assert.ok(!items.has(n.id));
+    assert.equal(lib.get(old.id).title, 'Renamed');
+    for (const id of [n.id, old.id, book.id]) assert.ok(lib.writable(lib.get(id)));
+    call.grants = async () => new Set(['team']);
+    await run(lib, call);
+    assert.ok(items.has(n.id));
+});
 test('encryption cannot silently fall back to plaintext', async () => {
     const lib = new Memory();
     lib.prefs.upload = true;
@@ -1299,6 +1317,40 @@ test('portable Android exports skip code examples and include the actual attachm
     assert.equal(packed,1);
 });
 
+test('a copy of a protected note is protected too', async () => {
+    const lib = new Memory(), book = await lib.notebook('Book'), n = await lib.note(book.id, 'Secret', 'text', 1);
+    const open = await lib.duplicate(n.id);
+    assert.ok(!lib.protected(open));
+    lib.prefs.locked = [n.id];
+    await assert.rejects(lib.duplicate(n.id), /cannot be copied/);
+    lib.unlocked = true;
+    const copy = await lib.duplicate(n.id);
+    assert.deepEqual([copy.title, copy.body, copy.f.parent_id], ['Secret copy', 'text', book.id]);
+    const older = await lib.duplicate(n.id, { title: 'Before', body: 'old', format: 2 });
+    assert.deepEqual([older.title, older.body, older.f.markup_language], ['Before', 'old', '2']);
+    lib.unlocked = false;
+    assert.ok(!lib.visible(copy));
+    assert.ok(!lib.visible(older));
+});
+
+test('restored tags join existing ones in any case, once per note', async () => {
+    const fs = require('node:fs');
+    require('../../app/portable-format.js');
+    const db = new Memory(), tag = make(5, 'Work');
+    db.db = { commit: () => true };
+    await db.save(tag);
+    const restoreRows = new Function('make', 'uid', 'namespace', 'release',
+        fs.readFileSync(require.resolve('../web/portable.js'), 'utf8') + '\nreturn restoreRows;')(
+        make, () => make(1).id, 'x', () => {});
+    const book = make(2).id, id = make(1).id;
+    await restoreRows({ books: [{ id: book, title: 'B', parent: '' }], files: [], notes: [
+        { id, title: 'N', books: [book], tags: ['work', 'Work', 'Trips'], language: 1, source: '' }] }, db);
+    const note = db.all(1).find((n) => n.title === 'N');
+    assert.deepEqual(db.tags(note.id).map((t) => t.title).sort(), ['Work', 'trips']);
+    assert.equal(db.all(5).length, 2);
+    assert.equal(db.all(6).length, 2);
+});
+
 test('per-note receipts survive saves and stay out of the Joplin item', async () => {
     const db = new Library(), peer = mock();
     const disk = new Map();
@@ -1621,4 +1673,182 @@ test('tag lookup refreshes on committed links and never shows removed or duplica
     success = true;
     await db.save({id:copy.id,remove:true});
     assert.deepEqual(db.tags('n'),[]);
+});
+
+test('Trash, restore, move and edits only keep a copy when writing would be lost', async () => {
+    const copies = new Set(['trash.text', 'move.removed', 'editMove.text', 'editMove.removed', 'editMove.trashed',
+        'editTrash.text', 'editTrash.removed', 'restore.removed']);
+    for (const shared of [false, true])
+        for (const locked of [false, true])
+            for (const local of ['trash', 'move', 'restore', 'editMove', 'editTrash'])
+                for (const remote of ['clock', 'index', 'text', 'removed', 'trashed', 'moved'])
+                    for (const delta of [true, false]) {
+                        if (!delta && remote === 'removed') continue;
+                        const name = local + '.' + remote,
+                            detail = [name, shared, locked, delta].join(' ');
+                        const db = new Memory(),
+                            peer = mock();
+                        db.prefs.upload = true;
+                        const send = Object.assign((...a) => peer.call(...a), { grants: async () => new Set(['s1']) });
+                        db.grants = new Set(['s1']);
+                        const books = [];
+                        for (const title of ['Home', 'Away', 'Other']) {
+                            const book = await db.notebook(title);
+                            if (shared) await db.save({ ...book, writableShare: true, f: { ...book.f, share_id: 's1' } });
+                            books.push(db.get(book.id));
+                        }
+                        const [home, away, other] = books,
+                            note = await db.note(home.id, 'Title', 'Base');
+                        await run(db, send);
+                        if (local === 'restore') {
+                            await db.save(edit(db.get(note.id), {}, { deleted_time: '555' }));
+                            await run(db, send);
+                        }
+                        if (locked) db.prefs.locked.push(home.id);
+                        db.unlocked = true;
+                        const synced = db.get(note.id);
+                        if (local.startsWith('edit')) await db.change(note.id, 'Title', 'Unsent', 2);
+                        const place = { trash: { deleted_time: '888' }, editTrash: { deleted_time: '888' },
+                            move: { parent_id: away.id }, editMove: { parent_id: away.id }, restore: { deleted_time: '0' } };
+                        await db.save(JSON.parse(JSON.stringify(edit(db.get(note.id), {}, place[local]))));
+                        if (remote === 'removed') {
+                            peer.items.delete(note.id);
+                            peer.changes.push({ item_name: note.id + '.md', type: 3 });
+                        } else {
+                            const change = { clock: {}, text: {}, index: { extracted_resource_ids: home.id },
+                                trashed: { deleted_time: '777' }, moved: { parent_id: other.id } };
+                            const body = encode(edit(synced, remote === 'text' ? { body: 'Elsewhere' } : {}, change[remote]));
+                            if (delta) await peer.call('write', { id: note.id, body });
+                            else peer.items.set(note.id, body);
+                        }
+                        await run(db, send);
+                        await run(db, send);
+                        assert.equal(db.syncQueue().conflicts, copies.has(name) ? 1 : 0, detail);
+                        assert.equal(db.syncQueue().waiting, 0, detail);
+                        if (local.startsWith('edit')) assert.ok(db.all(1).some((r) => r.body === 'Unsent'), detail);
+                        const row = db.get(note.id);
+                        if (remote === 'text') assert.equal(row.body, 'Elsewhere', detail);
+                        if (locked && row && !/move/i.test(local)) assert.ok(db.protected(row), detail);
+                        if (copies.has(name) || !row) continue;
+                        if (remote !== 'removed') {
+                            const sent = decode(peer.items.get(note.id), note.id);
+                            assert.equal(sent.f.parent_id, row.f.parent_id, detail);
+                            assert.equal(sent.body, row.body, detail);
+                        }
+                        const trashed = local !== 'restore' && (/trash/i.test(local) || remote === 'trashed');
+                        assert.equal(!!+row.f.deleted_time, trashed, detail);
+                        assert.equal(row.f.parent_id, remote === 'moved' ? other.id : /move/i.test(local) ? away.id : home.id, detail);
+                    }
+});
+test('notebook moves, names and Trash combine with other changes and never form a loop', async () => {
+    const setup = async () => {
+        const db = new Memory(), peer = mock();
+        db.prefs.upload = true;
+        const a = await db.notebook('A'), b = await db.notebook('B');
+        await run(db, peer.call);
+        return { db, peer, a: db.get(a.id), b: db.get(b.id) };
+    };
+    for (const fields of [{ parent_id: 'b' }, { deleted_time: '99' }]) {
+        const { db, peer, a, b } = await setup();
+        if (fields.parent_id) fields.parent_id = b.id;
+        await db.save(edit(a, {}, fields));
+        await peer.call('write', { id: a.id, body: encode(edit(a, { title: 'Renamed' })) });
+        await run(db, peer.call);
+        const sent = decode(peer.items.get(a.id), a.id);
+        assert.equal(sent.title, 'Renamed');
+        for (const key in fields) assert.equal(sent.f[key], fields[key]);
+        assert.equal(db.syncQueue().waiting, 0);
+    }
+    const { db, peer, a, b } = await setup();
+    await db.save(edit(a, {}, { parent_id: b.id }));
+    await peer.call('write', { id: b.id, body: encode(edit(b, {}, { parent_id: a.id })) });
+    await run(db, peer.call).catch(() => {});
+    await run(db, peer.call).catch(() => {});
+    const remote = new Map([a.id, b.id].map((id) => [id, decode(peer.items.get(id), id).f.parent_id]));
+    assert.ok(!(remote.get(a.id) === b.id && remote.get(b.id) === a.id), 'server loop');
+    assert.equal(db.get(a.id).f.parent_id, '');
+    assert.equal(db.get(b.id).f.parent_id, a.id);
+    assert.equal(db.syncQueue().waiting, 0);
+});
+test('an outage stops the upload pass early while one bad item does not', async () => {
+    const setup = async () => {
+        const db = new Memory(), peer = mock();
+        db.prefs.upload = true;
+        const folder = await db.notebook('F'), notes = [];
+        await run(db, peer.call);
+        await run(db, peer.call);
+        for (let i = 0; i < 12; i++) notes.push(await db.note(folder.id, 'N' + i));
+        return { db, peer, notes };
+    };
+    let { db, peer } = await setup(), reads = 0;
+    await assert.rejects(run(db, async (action, data) => {
+        if (action === 'read') { reads++; throw Error('Could not complete this action.'); }
+        return peer.call(action, data);
+    }), /Could not complete/);
+    assert.equal(reads, 3);
+    assert.equal(db.syncQueue().waiting, 12);
+    for (const status of [401, 429, 503]) {
+        let writes = 0;
+        ({ db, peer } = await setup());
+        const error = await run(db, async (action, data) => {
+            if (action === 'write') { writes++; return { status, retryAfter: '90' }; }
+            return peer.call(action, data);
+        }).then(() => null, (e) => e);
+        assert.equal(writes, 1, String(status));
+        assert.equal(error.retryAfter, '90');
+    }
+    let notes;
+    ({ db, peer, notes } = await setup());
+    await assert.rejects(run(db, async (action, data) =>
+        action === 'write' && data.id === notes[0].id ? { status: 500 } : peer.call(action, data)), /500/);
+    assert.equal(db.syncQueue().waiting, 1);
+});
+test('an unreadable encrypted item does not stop other downloads', async () => {
+    const db = new Memory(), other = new Memory(), peer = mock();
+    other.prefs.upload = true;
+    const folder = await other.notebook('F'), bad = await other.note(folder.id, 'Encrypted'), good = await other.note(folder.id, 'Plain');
+    await run(other, peer.call);
+    await assert.rejects(run(db, async (action, data) => {
+        if (action === 'read' && data.id === bad.id)
+            throw Object.assign(Error('Encrypted shared items require Joplin.'), { item: true });
+        return peer.call(action, data);
+    }), /1 item\(s\) paused/);
+    assert.ok(db.get(good.id));
+    assert.deepEqual(db.prefs.unreadable, [bad.id]);
+    await run(db, peer.call);
+    assert.ok(db.get(bad.id));
+});
+// Joplin Server 3.8 fills in blank numbers when it updates a stored item.
+function normalized(wire) {
+    return wire
+        .replace(/^(is_conflict|is_todo|todo_due|todo_completed|order|is_shared):\s*$/gm, '$1: 0')
+        .replace(/^(latitude|longitude):\s*$/gm, '$1: 0.00000000')
+        .replace(/^altitude:\s*$/gm, 'altitude: 0.0000');
+}
+test('an upload the server returns with formatted numbers is confirmed', async () => {
+    const db = new Memory(), peer = mock();
+    db.prefs.upload = true;
+    const server = (change = (v) => v) => async (action, data) => {
+        const result = await peer.call(action, data);
+        if (action === 'write') peer.items.set(data.id, change(normalized(data.body)));
+        return result;
+    };
+    // The iPhone app leaves unused numbers blank when it creates a note.
+    const folder = await db.notebook('F'), note = make(1, 'Note',
+        { parent_id: folder.id, latitude: '', todo_due: '', order: '', is_conflict: '', is_shared: '' }, 'one');
+    const wire = encode(note);
+    assert.notEqual(wire, normalized(wire));
+    await peer.call('write', { id: note.id, body: wire });
+    await run(db, server());
+    for (const body of ['two', 'three']) {
+        await db.change(note.id, 'Note', body, 1);
+        await run(db, server());
+        assert.equal(db.syncQueue().waiting, 0);
+        assert.equal(decode(peer.items.get(note.id), note.id).body, body);
+        assert.equal(db.all().filter((r) => +r.f.is_conflict).length, 0);
+    }
+    // A number that really differs is still not accepted as our upload.
+    await db.change(note.id, 'Note', 'four', 1);
+    await assert.rejects(run(db, server((v) => v.replace('todo_due: 0', 'todo_due: 5'))), /paused/);
+    assert.equal(db.syncQueue().waiting, 1);
 });

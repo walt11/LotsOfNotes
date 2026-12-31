@@ -8,10 +8,36 @@ import XCTest
 @MainActor
 final class AttachmentWritingTests: XCTestCase {
     func testWritingFontCatalog() {
+        XCTAssertEqual(WritingFonts.defaultFamily, "Arial")
+        XCTAssertTrue(WritingFonts.families.contains(WritingFonts.defaultFamily))
+        XCTAssertEqual(WritingFonts.defaultSize, 14)
+        XCTAssertEqual(WritingFonts.defaultLeading, 1)
+        XCTAssertEqual(WritingFonts.defaultParagraph, 0.5)
         let expected = Set(UIFont.familyNames.filter { !$0.hasPrefix(".") })
         XCTAssertTrue(expected.isSubset(of:Set(WritingFonts.presets + WritingFonts.families)))
         XCTAssertGreaterThan(WritingFonts.families.count, 10)
         XCTAssertEqual(Set(WritingFonts.families).count, WritingFonts.families.count)
+    }
+
+    func testLeavingEarlyIsNotAFailedLaunch() throws {
+        let name = "launch-health-" + UUID().uuidString
+        let previous = LaunchHealth.defaults
+        LaunchHealth.defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer {
+            LaunchHealth.defaults.removePersistentDomain(forName: name)
+            LaunchHealth.defaults = previous
+        }
+        // Two processes that ended before notes opened.
+        for _ in 0..<2 { LaunchHealth.begin(); LaunchHealth.failed() }
+        XCTAssertTrue(LaunchHealth.requiresRecovery)
+        LaunchHealth.begin()
+        LaunchHealth.succeeded()
+        // Brief visits that reached the background before the startup timer.
+        for _ in 0..<3 {
+            LaunchHealth.begin()
+            LaunchHealth.succeeded()
+            XCTAssertFalse(LaunchHealth.requiresRecovery)
+        }
     }
 
     func testFindFieldEscapeRouting() {
@@ -96,6 +122,25 @@ final class AttachmentWritingTests: XCTestCase {
         let image = try XCTUnwrap(UIImage(data:bytes))
         XCTAssertEqual(image.size,CGSize(width:80,height:60))
         XCTAssertFalse(result.contains("data-lon-framing"))
+    }
+
+    func testExportSurvivesVectorAndDamagedImages() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)
+        defer { try? FileManager.default.removeItem(at:folder) }
+        let drawing = folder.appendingPathComponent("drawing.svg"), damaged = folder.appendingPathComponent("damaged.png")
+        try Data(#"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"><rect width="40" height="20"/></svg>"#.utf8).write(to:drawing)
+        try Data("not a picture".utf8).write(to:damaged)
+        let first = String(repeating:"a",count:32), second = String(repeating:"b",count:32)
+        let html = #"<p>Start</p><img src=":/\#(first)" alt="Plan"><img src=":/\#(second)" alt="Scan"><p>End</p>"#
+        let file = try await NoteFileExporter.export(title:"Example",html:html,format:.html,offlineLabel:{ _ in nil }) {
+            $0 == first ? drawing : damaged
+        }
+        defer { NoteFileExporter.discard(file) }
+        let result = try String(contentsOf:file,encoding:.utf8)
+        XCTAssertTrue(result.contains("data:image/svg+xml;base64,"))
+        XCTAssertTrue(result.contains("Scan (attachment unavailable offline)"))
+        XCTAssertTrue(result.contains("End"))
     }
 
     func testEditPhotoInPlaceAndUndo() async throws {
@@ -691,15 +736,9 @@ final class AttachmentWritingTests: XCTestCase {
     }
 
     func testSharedAttachmentRegressionInIOSWebKit() async throws {
-        let page = try await openEditor()
-        defer { page.close() }
-        // The normal phone bridge authorizes the same synthetic note used by the shared suite.
-        try await page.open(noteID: String(repeating: "d", count: 32), html: "<p>Test host</p>")
-        let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "attachment-tail-browser", withExtension: "js"))
-        let script = try String(contentsOf: url, encoding: .utf8)
-        let result = try await page.web.callAsyncJavaScript(script + "\nreturn await runAttachmentTailBrowserRegression();",
-            arguments: [:], in: nil, contentWorld: .page)
-        XCTAssertTrue((result as? String)?.contains("native undo/redo") == true)
+        try await runSharedWritingRegression(resource: "attachment-tail-browser",
+            entryPoint: "runAttachmentTailBrowserRegression", expectedReport: "native undo/redo",
+            noteID: String(repeating: "d", count: 32))
     }
 
     func testRapidTypingCommitsBeforeLibraryRedraw() async throws {
@@ -943,6 +982,35 @@ final class AttachmentWritingTests: XCTestCase {
         }
     }
 
+    func testFitWideTableAndResetZoom() async throws {
+        let page = try await openEditor()
+        defer { page.close() }
+        let cells = String(repeating:"<td>1234567890</td>", count:30)
+        let note = "<details open><summary>Wide table</summary><div><table><tr>"+cells+"</tr></table></div></details>"
+        try await page.open(noteID:String(repeating:"a", count:32), html:note)
+        let result = try await page.web.callAsyncJavaScript("""
+            const t=document.querySelector('.lon-rich table'),toolbar=document.querySelector('.lon-tools');
+            const paper=document.querySelector('.lon-page'),width=t.clientWidth;
+            const controls=toolbar.offsetHeight, original=t.outerHTML;
+            const change=(action,extra={})=>phoneWriter.zoom({session:'fixture',action,...extra});
+            if(t.scrollWidth<=width) return 'expected overflow';
+            change('fit');
+            if(t.scrollWidth>t.clientWidth+1 || t.clientWidth<=width) return 'table still clipped';
+            if(toolbar.offsetHeight!==controls || t.outerHTML!==original) return 'unexpected change';
+            change('reset');
+            if(t.clientWidth!==width) return 'wrong reset width';
+            const box=paper.parentElement.getBoundingClientRect();
+            change('start',{x:80,y:box.top+20});
+            change('pinch',{scale:0.5});
+            if(t.clientWidth<=width) return 'pinch did not expand layout';
+            phoneWriter.zoom({session:'stale',action:'reset'});
+            if(t.clientWidth<=width) return 'stale command';
+            change('reset');
+            return t.outerHTML===original && t.clientWidth===width ? 'ok' : 'table changed';
+            """,arguments:[:],in:nil,contentWorld:.page)
+        XCTAssertEqual(result as? String, "ok")
+    }
+
     func testChecklistReturnInPackagedWebKit() async throws {
         try await runSharedWritingRegression(resource: "checklist-return-browser",
             entryPoint: "runChecklistReturnBrowserRegression", expectedReport: "empty-list exits")
@@ -1036,10 +1104,11 @@ final class AttachmentWritingTests: XCTestCase {
         }
     }
 
-    private func runSharedWritingRegression(resource: String, entryPoint: String, expectedReport: String) async throws {
+    private func runSharedWritingRegression(resource: String, entryPoint: String, expectedReport: String,
+                                            noteID: String = String(repeating: "e", count: 32)) async throws {
         let page = try await openEditor()
         defer { page.close() }
-        try await page.open(noteID: String(repeating: "e", count: 32), html: "<p>Writing test host</p>")
+        try await page.open(noteID: noteID, html: "<p>Writing test host</p>")
         let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: resource, withExtension: "js"))
         let script = try String(contentsOf: url, encoding: .utf8)
         // Retain the asynchronous browser check in the fixture until its final

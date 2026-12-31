@@ -30,15 +30,16 @@ const JED = (() => {
         const key = await derive(password, salt, rounds);
         return new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-GCM', iv }, key, ct));
     }
-    const fingerprint = (info) =>
-        JSON.stringify([
-            info.version,
-            info.e2ee,
-            info.activeMasterKeyId,
-            info.masterKeys,
-            info.ppk,
-            info.noteLockKey,
-        ]);
+    // Joplin also records in this file when it first uses a key, and adds sharing
+    // keys. That changes no key held here. Compare only what decides which keys
+    // are used, or each such note would lock sync.
+    const unusable = (row) => !!row.share_id || row.enabled === false || row.enabled === 0;
+    const fingerprint = (info) => {
+        const rows = (info.masterKeys || []).map((row) =>
+            unusable(row) ? [row.id] : [row.id, row.encryption_method, row.content]);
+        rows.sort((a, b) => (a[0] < b[0] ? -1 : 1));
+        return JSON.stringify([info.version, info.e2ee?.value, info.activeMasterKeyId?.value, rows]);
+    };
     async function unlock(info, passphrase) {
         const active = info.activeMasterKeyId?.value,
             seen = new Set(),
@@ -54,7 +55,7 @@ const JED = (() => {
         for (const row of info.masterKeys) {
             check(/^[a-f0-9]{32}$/.test(row.id) && !seen.has(row.id));
             seen.add(row.id);
-            if (row.share_id || row.enabled === false || row.enabled === 0) continue;
+            if (unusable(row)) continue;
             check(row.encryption_method === 8 && row.content.length < 8192);
             const raw = await unseal(JSON.parse(row.content), pass, 220000);
             check(raw.length === 256);

@@ -7,7 +7,7 @@
     rounded: 'ui-rounded,"Hiragino Maru Gothic ProN",-apple-system,sans-serif',
     mono: 'ui-monospace,Menlo,monospace'
   };
-  const defaults = Object.freeze({lineLength:17, font:'system', size:16, leading:1.5, paragraph:0.55,
+  const defaults = Object.freeze({lineLength:17, font:'Arial', size:14, leading:1, paragraph:0.5,
     appearance:'light', skin:'classic', tree:'classic', theme:'blue', showTutorials:false});
   const number = (value, min, max, fallback) =>
     Number.isFinite(value) && value >= min && value <= max ? value : fallback;
@@ -180,6 +180,7 @@
       function populateFonts() {
         const selected = normalize(get()).font;
         const names = window.LotsFonts?.list() || [];
+        if (!names.includes(defaults.font)) names.unshift(defaults.font);
         while (fontPicker.options.length > 4) fontPicker.remove(4);
         for (const name of names) fontPicker.append(new Option(name,name));
         if (!Object.hasOwn(fonts,selected) && !names.includes(selected))

@@ -77,10 +77,12 @@ struct JoplinE2EE: Sendable {
                 entries.append((id, Data(content.utf8)))
             }
             guard ids.contains(active) else { throw Failure.configuration }
-            let securityFields = ["version", "e2ee", "activeMasterKeyId", "ppk", "noteLockKey"]
-            var security = info.filter { securityFields.contains($0.key) }
-            security["masterKeys"] = rows.sorted { ($0["id"] as? String ?? "") < ($1["id"] as? String ?? "") }
-            let encoded = try JSONSerialization.data(withJSONObject: security, options: [.sortedKeys])
+            // Joplin also records in this file when it first uses a key, and adds
+            // sharing keys. That changes no key held here. Compare only what
+            // decides which keys are used, or each such note would lock sync.
+            let security: [Any] = [active, unavailable.sorted(), entries.sorted { $0.0 < $1.0 }.map {
+                [$0.0, String(decoding: $0.1, as: UTF8.self)] }]
+            let encoded = try JSONSerialization.data(withJSONObject: security)
             self.active = active
             wrapped = entries
             self.unavailable = unavailable

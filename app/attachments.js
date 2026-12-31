@@ -749,11 +749,17 @@
       let drag;
       handle.onpointerdown = e=>{
         if (drag || !editable() || !live(r) || e.button!==0) return;
-        const width=r.chip.parentElement.clientWidth;
-        if (!width) return;
+        // Match the pointer's screen coordinates even when the note is zoomed.
+        const initial=r.chip.getBoundingClientRect().width;
+        // offsetWidth rounds to whole pixels. Keep the authored percentage as
+        // the baseline to avoid a jump on narrow, zoomed WebKit layouts.
+        const percent=r.chip.style.width.endsWith('%') ? parseFloat(r.chip.style.width) : 0;
+        const width=percent ? initial*100/percent :
+          r.chip.parentElement.clientWidth * (initial/r.chip.offsetWidth);
+        if (!width || !Number.isFinite(width)) return;
         e.preventDefault(); e.stopPropagation();
         handle.setPointerCapture(e.pointerId);
-        drag = {id:e.pointerId,start:e.clientX,width,initial:r.chip.getBoundingClientRect().width,
+        drag = {id:e.pointerId,start:e.clientX,width,initial,
           sign:getComputedStyle(r.chip).direction==='rtl'?-1:1};
       };
       handle.onpointermove = e=>{
@@ -782,6 +788,7 @@
     function displayPhotoWidth(r,percent) {
       const enabled = percent>=10 && percent<=100;
       r.chip.style.width = enabled ? percent+'%' : '';
+      r.chip.style.setProperty('--photo-fraction',enabled ? String(percent/100) : '');
       r.widget.toggleAttribute('data-percent',enabled);
       if (r.sizes) for (const [i,button] of [...r.sizes.children].entries())
         button.setAttribute('aria-pressed',String(percent===[50,75,100][i]));
@@ -1437,7 +1444,6 @@
     window.addEventListener('lots-privacy-change', clear);
     function reevaluate() {
       for (const r of records.values()) {
-        if (document.hidden) r.cancelCrop?.();
         if (!r.checked && needsInfo(r)) resolveInfo(r);
         else considerAuto(r);
       }

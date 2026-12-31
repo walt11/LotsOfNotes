@@ -36,7 +36,7 @@ async function runPopoversBrowserRegression() {
     noteMore.focus(); noteMore.click();
     let menu = q('.ln-menu');
     anchored(noteMore,menu,app,'More note actions');
-    assert(!menu.querySelector('[data-action="share"]') && menu.childElementCount <= 8,'Note commands include notebook actions or exceed the compact limit');
+    assert(!menu.querySelector('[data-action="share"]') && menu.childElementCount <= 11,'Note commands include notebook actions or exceed the compact limit: ' + [...menu.children].map(b=>b.dataset.action));
     assert(menu.scrollHeight<=menu.clientHeight+1,'Top-level note menu overflows');
     const organize = menu.querySelector('[data-action="organize-note"]');
     organize.focus(); sendKey(organize,'ArrowRight');

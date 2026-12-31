@@ -236,6 +236,10 @@ async function restorePackage(id, manifestHash, selection, password) {
     if (locked) throw Error('Unlock before restoring a backup.');
     return restoreRows(pkg, lib);
 }
+// Joplin stores tags in lowercase.
+function tagName(title) {
+    return title.trim().normalize('NFC').toLowerCase();
+}
 async function restoreRows(pkg, target) {
     const root = make(2, 'Imported notes', { parent_id: '' }),
         rows = [root],
@@ -272,8 +276,8 @@ async function restoreRows(pkg, target) {
                 todo_completed: String(n.task.completed),
             });
         rows.push(make(1, n.title, fields, LotsPortableFormat.restore(n.source, n.language, map), map[n.id]));
-        for (const t of n.tags) {
-            if (!tags.has(t)) tags.set(t, target.all(5).find((tag) => tag.title === t) || make(5, t));
+        for (const t of new Set(n.tags.map(tagName))) {
+            if (!tags.has(t)) tags.set(t, target.all(5).find((tag) => tagName(tag.title) === t) || make(5, t));
             rows.push(make(6, '', { note_id: map[n.id], tag_id: tags.get(t).id }));
         }
         for (const b of n.books.slice(1)) memberships.push('member.' + map[n.id] + '.' + map[b]);
@@ -297,7 +301,12 @@ async function restoreRows(pkg, target) {
             }),
         );
     for (const tag of tags.values()) if (!target.get(tag.id)) rows.push(tag);
-    await target.saveBatch(rows);
+    try {
+        await target.saveBatch(rows);
+    } catch (e) {
+        release(pkg.files.map((f) => ({ id: f.key })));
+        throw e;
+    }
     return root;
 }
 async function importZip() {
@@ -306,7 +315,21 @@ async function importZip() {
 async function importPortable(folder) {
     const id = folder ? await native('folder') : (await native('pick', { mime: 'application/zip' }))?.[0]?.id;
     if (!id) return;
-    return openBackup(folder, id);
+    if (folder) return openBackup(folder, id);
+    dropPicked();
+    // Kept across launches, so an interrupted import cannot strand the copy.
+    localStorage.setItem('lots.pickedBackup', id);
+    try {
+        await openBackup(folder, id);
+    } catch (e) {
+        dropPicked(id);
+        throw e;
+    }
+}
+function dropPicked(id = localStorage.getItem('lots.pickedBackup')) {
+    if (!id || localStorage.getItem('lots.pickedBackup') !== id) return;
+    localStorage.removeItem('lots.pickedBackup');
+    release([{ id }]);
 }
 async function openBackup(folder, id, password) {
     let result;
@@ -362,9 +385,20 @@ async function openBackup(folder, id, password) {
                 if (checking) return toast('Wait for verification to finish.');
                 checking = true;
                 close();
-                await go((await restorePackage(id, manifestHash, pick.value, password)).id);
+                try {
+                    await go((await restorePackage(id, manifestHash, pick.value, password)).id);
+                } finally {
+                    dropPicked(id);
+                }
             }),
             button('Cancel', close),
         ),
     );
+    const header = sheet.firstElementChild;
+    sheet.addEventListener('close', function closed() {
+        // The password dialog's close event can arrive after this one opens.
+        if (sheet.open && sheet.firstElementChild === header) return;
+        sheet.removeEventListener('close', closed);
+        if (!checking) dropPicked(id);
+    });
 }
