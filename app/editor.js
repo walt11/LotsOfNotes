@@ -166,6 +166,59 @@
       box.after(plain('br'));
   }
 
+  // Text decoration propagates through nested lists. Only decorate a whole
+  // row when it has a single label. In mixed rows stop at the first hard
+  // break or child block, keeping soft wrapping and inline formatting intact.
+  function paintTaskLabels(root) {
+    const previous = new Set(root.querySelectorAll('[data-lon-done]'));
+    function decorate(node) {
+      if (!previous.delete(node)) node.setAttribute('data-lon-done','');
+    }
+    const selection = root.isConnected ? getSelection() : null;
+    const anchor=selection?.anchorNode, focus=selection?.focusNode;
+    const a=selection?.anchorOffset, f=selection?.focusOffset;
+    let moved=false;
+    function paint(container, task) {
+      for (const node of [...container.childNodes]) {
+        if (node===task.marker) { task.started=true; continue; }
+        if (node.nodeType===Node.TEXT_NODE) {
+          if (!task.started || !node.data.trim()) continue;
+          task.hasText=true;
+          if (container.hasAttribute('data-lon-task-text') && container.childNodes.length===1) {
+            decorate(container);
+          } else {
+            const span=plain('span');
+            span.setAttribute('data-lon-task-text','');
+            node.before(span);
+            span.append(node);
+            decorate(span);
+            if (node===anchor || node===focus) moved=true;
+          }
+        } else if (node.nodeType===Node.ELEMENT_NODE) {
+          if (!task.started && !node.contains(task.marker)) continue;
+          if (node.matches('br,ul,ol,table,details,pre,hr,blockquote,input')) return false;
+          if (node.matches('[contenteditable=false]')) continue;
+          const block=node.matches('p,div,h1,h2,h3,h4,h5,h6');
+          if (block && task.hasText) return false;
+          if (!paint(node,task) || block) return false;
+        }
+      }
+      return true;
+    }
+    for (const marker of root.querySelectorAll('input[type=checkbox]:checked')) {
+      const line=marker.closest('li,p,div');
+      if (!line || line===root || !root.contains(line) || marker.closest('[data-lon-attachment-ui]')) continue;
+      if (marker.classList.contains('lon-task-marker') &&
+          !line.querySelector('br,ul,ol,table,details,pre,hr,blockquote,p,div,input:not(.lon-task-marker)')) {
+        decorate(line);
+      } else {
+        paint(line,{marker,started:false,hasText:false});
+      }
+    }
+    for (const el of previous) el.removeAttribute('data-lon-done');
+    if (moved && anchor && focus) selection.setBaseAndExtent(anchor,a,focus,f);
+  }
+
   function importedTaskState(item) {
     const list = item.parentElement;
     const flag = item.getAttribute('data-checked') ?? list?.getAttribute('data-checked');
@@ -421,6 +474,11 @@
       }
       for (const child of node.childNodes)
         out.append(clean(child));
+      if (!forDisplay && name==='span' && node.hasAttribute('data-lon-task-text') && !out.attributes.length) {
+        const fragment=newFragment();
+        fragment.append(...out.childNodes);
+        return fragment;
+      }
       if (forDisplay && name === 'details') {
         const title = out.querySelector(':scope > summary');
         const first = title?.nextSibling;
@@ -451,7 +509,10 @@
     const result = newFragment();
     for (const node of source.childNodes)
       result.append(clean(node));
-    if (forDisplay) normalizeTaskParagraphs(result);
+    if (forDisplay) {
+      normalizeTaskParagraphs(result);
+      paintTaskLabels(result);
+    }
     return result;
   }
 
@@ -1651,6 +1712,7 @@
       if (!editable || isComposing || changingCode || changingChecklist)
         return;
       updateWritingTail();
+      paintTaskLabels(visual);
       const html = serializeEdit();
       if (html !== renderedBody) {
         renderedBody = html;

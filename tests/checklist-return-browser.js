@@ -422,6 +422,62 @@ async function runChecklistReturnBrowserRegression(useDatabase = true) {
         'The checkbox moved onto another line: '+body.innerHTML);
     }
 
+    // A decoration on an ancestor strikes through descendants even when
+    // getComputedStyle(child).textDecorationLine is "none". Check the path.
+    const struck = node=>{
+      for (let el=node.parentElement; el && el!==body; el=el.parentElement)
+        if (getComputedStyle(el).textDecorationLine.includes('line-through')) return true;
+      return false;
+    };
+    const label = text=>{
+      const walker=document.createTreeWalker(body,NodeFilter.SHOW_TEXT);
+      while (walker.nextNode()) if (walker.currentNode.data===text) return walker.currentNode;
+      throw Error('Missing label '+text);
+    };
+    const style=body.dataset.done;
+    body.dataset.done='Gray and strikethrough';
+    open('<ul><li><p><input type="checkbox">Wrapped</p></li><li><label><input type="checkbox">Label</label></li></ul>');
+    for (const [i,text] of ['Wrapped','Label'].entries()) {
+      body.querySelectorAll('input')[i].click();
+      assert(struck(label(text)), 'Wrapped task did not strike through: '+text);
+    }
+    open('<ul><li><input type="checkbox" checked><div>Label</div><div>Second line</div></li></ul>');
+    assert(struck(label('Label')) && !struck(label('Second line')), 'Block continuation inherited parent decoration');
+    open('<div><input type="checkbox" checked>Imported<ul><li>Plain</li></ul></div>');
+    assert(struck(label('Imported')) && !struck(label('Plain')), 'Imported checkbox leaked into its list');
+    open('<ul><li><input type="checkbox">Parent <strong>bold</strong><br>Continuation'+
+      '<ol><li>Plain</li><li><input type="checkbox">Child<ul><li>Grandchild</li></ul></li></ol>'+
+      '</li><li>Sibling</li></ul>');
+    const checkLines=(parent,child)=>{
+      for(const [text,done] of [['Parent ',parent],['bold',parent],['Continuation',false],
+        ['Plain',false],['Child',child],['Grandchild',false],['Sibling',false]])
+        assert(struck(label(text))===done,'Incorrect completion formatting: '+text+' '+body.innerHTML);
+    };
+    body.querySelector('input').click();
+    checkLines(true,false);
+    body.querySelectorAll('input')[1].click();
+    checkLines(true,true);
+    const both=editor.snapshot().body;
+    assert(!both.includes('data-lon-task') && !both.includes('<span') && !both.includes('line-through'),
+      'Display formatting leaked into storage');
+    open(both);
+    checkLines(true,true);
+    body.dataset.done='Gray';
+    checkLines(false,false);
+    body.dataset.done='None';
+    checkLines(false,false);
+    body.dataset.done='Strikethrough';
+    checkLines(true,true);
+    body.querySelector('input').click();
+    checkLines(false,true);
+    assert(editor.undo(),'Undo parent toggle');
+    checkLines(true,true);
+    assert(editor.redo(),'Redo parent toggle');
+    checkLines(false,true);
+    open(both,true);
+    checkLines(true,true);
+    body.dataset.done=style;
+
     return 'Checked and unchecked items, rich splits, native undo/redo, empty-list exits, task deletion and reopen, Shift-Return, rich reload and read-only guards passed.';
   } finally {
     editor.clear();
