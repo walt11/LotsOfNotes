@@ -224,7 +224,7 @@
     }
     host.addEventListener('touchstart', event => {
         toolTouch = null;
-        if (event.target.closest('.lon-av-player,.lon-recording')) return;
+        if (event.target.closest('.lon-av-player,.lon-recording,.lon-photo-resize')) return;
         if (event.touches.length !== 1) return;
         // A tap on any part of an attachment can focus its editable parent.
         // Consume completed taps even on blank space. Only replay controls,
@@ -303,11 +303,7 @@
         noteScale=next;
         if (next===1) paper.classList.remove('lon-fold-tables');
         paper.style.zoom=next===1?'':String(next);
-        paper.style.maxWidth=next<1?'none':'';
-        // Tables can fill the expanded canvas. Photos still size against the
-        // original writing column, including the indentation of nested sections.
-        paper.style.setProperty('--zoom-extra',next<1 ? ((1/next-1)*100)+'vw' : '');
-        paper.style.width=next>1?(next*100)+'%':'';
+        paper.style.setProperty('--note-zoom',next===1?'':String(next));
         page.scrollTop=top*next-y;
         page.scrollLeft=left*next-x;
     }

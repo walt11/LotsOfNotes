@@ -3561,6 +3561,28 @@ async function keepOffline(r, retry = false) {
     if (!retry) toast(ids.size+' files available offline');
 }
 
+// The note owns two-finger zoom. Keep the toolbar and app navigation fixed.
+let notePinch;
+writer.addEventListener('touchstart', event => {
+    notePinch = null;
+    if (event.touches.length !== 2 || !current.note || !event.target.closest('.lon-page-scroll') ||
+        event.target.closest('.lon-photo-resize,.lon-file-grip')) return;
+    const [a,b] = event.touches;
+    const distance = Math.hypot(a.clientX-b.clientX,a.clientY-b.clientY);
+    if (!distance) return;
+    event.preventDefault();
+    notePinch = { distance, generation };
+    phoneWriter.zoom({ session:generation, action:'start', x:(a.clientX+b.clientX)/2, y:(a.clientY+b.clientY)/2 });
+}, { passive:false });
+writer.addEventListener('touchmove', event => {
+    if (event.touches.length !== 2 || notePinch?.generation !== generation || !notePinch) return;
+    event.preventDefault();
+    const [a,b] = event.touches;
+    phoneWriter.zoom({ session:generation, action:'pinch',
+        scale:Math.hypot(a.clientX-b.clientX,a.clientY-b.clientY) / notePinch.distance });
+}, { passive:false });
+for (const type of ['touchend','touchcancel']) writer.addEventListener(type, () => { notePinch = null; });
+
 // Chromium may refocus a contenteditable ancestor before the iOS touchend
 // handler replays the control click. Leave scroll, drag and select native.
 writer.addEventListener(
@@ -3568,7 +3590,7 @@ writer.addEventListener(
     (event) => {
         if (
             !event.target.closest('[data-lon-attachment-ui],input[type=checkbox]') ||
-            event.target.closest('select,.lon-file-grip')
+            event.target.closest('select,.lon-file-grip,.lon-photo-resize')
         )
             return;
         event.preventDefault();

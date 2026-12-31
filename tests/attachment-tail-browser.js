@@ -147,6 +147,12 @@ async function runAttachmentTailBrowserRegression() {
         handle.setPointerCapture=()=>{};
         const drag={pointerId:1,button:0,clientX:0,preventDefault(){},stopPropagation(){}};
         handle.onpointerdown(drag);
+        handle.onpointermove({...drag,clientX:span*0.26});
+        assert(nestedChip.querySelector('.lon-photo-width').textContent==='63%' &&
+          editor.snapshot().body===nestedPhoto, 'Custom drag did not preview without saving');
+        handle.onpointercancel({...drag,type:'pointercancel'});
+        assert(nestedChip.style.width==='50%' && !changes.length,'Canceled drag changed the image');
+        handle.onpointerdown(drag);
         handle.onpointermove({...drag,clientX:span/2});
         handle.onpointerup({...drag,type:'pointerup'});
         delete handle.setPointerCapture;

@@ -746,6 +746,12 @@
       }
       const handle = control('↘','Resize image');
       handle.className='lon-photo-resize';
+      handle.title='Drag to resize. Arrow keys adjust width.';
+      handle.setAttribute('role','slider');
+      handle.setAttribute('aria-valuemin','10');
+      handle.setAttribute('aria-valuemax','100');
+      const reading = element('span','lon-photo-width');
+      reading.setAttribute('aria-hidden','true');
       let drag;
       handle.onpointerdown = e=>{
         if (drag || !editable() || !live(r) || e.button!==0) return;
@@ -754,11 +760,22 @@
         // offsetWidth rounds to whole pixels. Keep the authored percentage as
         // the baseline to avoid a jump on narrow, zoomed WebKit layouts.
         const percent=r.chip.style.width.endsWith('%') ? parseFloat(r.chip.style.width) : 0;
-        const width=percent ? initial*100/percent :
-          r.chip.parentElement.clientWidth * (initial/r.chip.offsetWidth);
+        // Measure the actual column for a photo that starts at its natural
+        // size. A parent span may be inline and have a clientWidth of zero.
+        let width;
+        if (percent) width=initial*100/percent;
+        else {
+          const savedWidth = r.chip.style.width;
+          displayPhotoWidth(r,100);
+          width=r.chip.getBoundingClientRect().width;
+          displayPhotoWidth(r,0);
+          r.chip.style.width=savedWidth;
+        }
         if (!width || !Number.isFinite(width)) return;
         e.preventDefault(); e.stopPropagation();
         handle.setPointerCapture(e.pointerId);
+        r.widget.dataset.resizing='';
+        reading.textContent=Math.round(initial*100/width)+'%';
         drag = {id:e.pointerId,start:e.clientX,width,initial,
           sign:getComputedStyle(r.chip).direction==='rtl'?-1:1};
       };
@@ -766,11 +783,13 @@
         if (!drag || e.pointerId!==drag.id) return;
         drag.percent=Math.max(10,Math.min(100,Math.round(100*(drag.initial+drag.sign*(e.clientX-drag.start))/drag.width)));
         displayPhotoWidth(r,drag.percent);
+        reading.textContent=drag.percent+'%';
       };
       handle.onpointerup = handle.onpointercancel = handle.onlostpointercapture = e=>{
         if (!drag || e.pointerId!==drag.id) return;
         const percent=drag.percent;
         drag=null;
+        delete r.widget.dataset.resizing;
         if (!live(r)) return;
         if (percent && e.type==='pointerup' && editable()) options.setPhotoWidth(r.chip,percent);
         updateMode(r);
@@ -782,7 +801,7 @@
         options.setPhotoWidth(r.chip,Math.min(100,Math.max(10,current+(e.key==='ArrowLeft'?-5:5))));
         updateMode(r);
       };
-      r.widget.append(bar,handle);
+      r.widget.append(bar,reading,handle);
       r.sizes=bar; r.resize=handle;
     }
     function displayPhotoWidth(r,percent) {
@@ -790,6 +809,11 @@
       r.chip.style.width = enabled ? percent+'%' : '';
       r.chip.style.setProperty('--photo-fraction',enabled ? String(percent/100) : '');
       r.widget.toggleAttribute('data-percent',enabled);
+      if (r.resize) {
+        if (enabled) r.resize.setAttribute('aria-valuenow',String(percent));
+        else r.resize.removeAttribute('aria-valuenow');
+        r.resize.setAttribute('aria-valuetext',enabled ? percent+'%' : 'Original size');
+      }
       if (r.sizes) for (const [i,button] of [...r.sizes.children].entries())
         button.setAttribute('aria-pressed',String(percent===[50,75,100][i]));
     }

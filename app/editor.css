@@ -20,9 +20,9 @@
 .lon-editor .lon-page {
   box-sizing:border-box;
   width:100%;
-  max-width:var(--writing-max,none);
+  max-width:calc(var(--writing-max,none) / var(--note-zoom,1));
   margin-inline:auto;
-  padding:22px var(--writing-margin,12px) 36px;
+  padding:22px calc(var(--writing-margin,12px) / var(--note-zoom,1)) 36px;
 }
 .lon-editor .lon-heading {display:flex;align-items:flex-start;gap:9px;margin-bottom:14px;}
 .lon-editor .lon-readonly {display:inline-block;flex:none;max-width:35%;padding:4px 8px;margin-top:5px;font-size:13px;color:var(--le-muted);background:var(--hover,#f3f5f7);border-radius:7px;overflow-wrap:anywhere;}
@@ -53,6 +53,8 @@
 .lon-editor .lon-rich ol {list-style:decimal;}
 .lon-editor .lon-rich li {margin:.08em 0;}
 .lon-editor .lon-rich ul.joplin-checklist,.lon-editor .lon-rich :is(ul,ol):has(> li.lon-task-row):not(:has(> li:not(.lon-task-row))) {padding-inline-start:.15em;}
+/* Keep the hierarchy visible when every sub-bullet is a task. */
+.lon-editor .lon-rich :is(ul,ol) :is(ul,ol):has(> li.lon-task-row) {padding-inline-start:1.65em;}
 .lon-editor .lon-rich {--lon-task-box:15px;}
 .lon-editor .lon-rich li.lon-task-row {
   list-style:none; position:relative; padding-inline-start:calc(var(--lon-task-box) + .5em);
@@ -75,14 +77,17 @@
 /* Keep words whole and let a wide table scroll. The cell limit still folds long links. */
 .lon-editor .lon-rich table {border-collapse:collapse; max-width:100%; width:fit-content; margin:1em 0; overflow-wrap:break-word;
   display:block; overflow-x:auto; overscroll-behavior-inline:contain; scrollbar-width:thin;
-  /* The covers scroll with the cells and expose an edge shadow only where
-     there is more content. Leave the table, row and cell DOM intact. */
-  background:
-    linear-gradient(to right,var(--le-paper) 40%,transparent) left center / 26px 100% local,
-    linear-gradient(to left,var(--le-paper) 40%,transparent) right center / 26px 100% local,
-    linear-gradient(to right,#29486844,transparent) left center / 11px 100% scroll,
-    linear-gradient(to left,#29486844,transparent) right center / 11px 100% scroll;
-  background-repeat:no-repeat;}
+  /* A scrollbar stays outside the text. Paper-colored gradients obscured
+     the edge columns of tables with their own background in dark mode. */
+  scrollbar-color:var(--le-muted) transparent;}
+/* Imported tables sometimes pin the default white paper and light header.
+   Adapt those defaults in the editor without rewriting the saved colors. */
+.lon-editor .lon-rich table:is([style*="background-color: white;"],[style*="background-color: rgb(255, 255, 255)"]) {
+  background-color:var(--le-paper) !important;
+}
+.lon-editor .lon-rich table th:is([style*="background-color: rgb(233, 238, 243)"],[style*="background-color: rgb(232, 238, 245)"]) {
+  background-color:var(--hover,#f4f6f8) !important;
+}
 .lon-editor .lon-rich td,.lon-editor .lon-rich th {border:1px solid var(--le-line);padding:5px 10px; min-width:54px;max-width:max(16em,45vw);text-align:start;vertical-align:top;}
 .lon-editor .lon-rich th {background:var(--hover,#f4f6f8);}
 .lon-editor .lon-rich code {font:.89em/1.5 ui-monospace,Menlo,monospace;background:var(--hover,#f4f6f8);padding:.06em .26em;border-radius:4px;}
@@ -252,6 +257,11 @@
 }
 .lon-editor .lon-rich details > summary + div {
   -webkit-user-select:text; user-select:text;
+}
+/* Oversized pictures pan within their own section. Keep the surrounding
+   frame and sibling sections within the writing column. */
+.lon-editor .lon-rich details > summary + div:has([data-lon-image]) {
+  overflow-x:auto;
 }
 .lon-editor .lon-rich details:not([open]) {padding-block-end:.75em;}
 .lon-editor .lon-rich details > summary {

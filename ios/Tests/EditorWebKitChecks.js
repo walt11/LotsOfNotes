@@ -345,9 +345,14 @@ function run() {
         const photo=document.createElement('span');
         photo.dataset.lonImage='test';
         photo.style.cssText='width:50%;--photo-fraction:0.5';
-        photo.innerHTML='<span class="lon-file" data-photo data-lon-attachment-ui></span>';
+        photo.innerHTML='<span class="lon-file" data-photo data-percent data-lon-attachment-ui></span>';
         wide.before(photo);
         const photoWidth=photo.getBoundingClientRect().width;
+        const frameWidth=rich.querySelector('details').offsetWidth;
+        phoneWriter.zoom({session:'zoom',action:'in'});
+        assert(Math.abs(rich.querySelector('details').offsetWidth*1.25-frameWidth)<2 &&
+            Math.abs(photo.getBoundingClientRect().width-photoWidth*1.25)<2,'Zoom in changed section width or photo scale');
+        phoneWriter.zoom({session:'zoom',action:'reset'});
         phoneWriter.zoom({session:'zoom',action:'out'});
         assert(photoWidth>0 && Math.abs(photo.getBoundingClientRect().width-photoWidth*0.8)<2,'Nested photo zoom failed');
         assert(wide.scrollWidth>originalWidth,'Expected overflowing table');

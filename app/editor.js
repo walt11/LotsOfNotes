@@ -3087,14 +3087,126 @@
       (direction < 0 ? first : last).scrollIntoView({block:'nearest'});
       remember(); updateBody();
     }
+    // A checkbox belongs to a line, not the list containing it. Keep ordinary
+    // lists intact so unchecking the format restores the same bullet or number.
+    function setRowTask(row, enabled) {
+      const box = checklistBox(row);
+      if (enabled && !box) {
+        const marker = newChecklistBox();
+        row.prepend(marker);
+        prepareTaskRow(row,marker);
+      } else if (!enabled && box) {
+        // On reopen a list-wide flag would synthesize the removed marker.
+        row.parentElement.classList.remove('joplin-checklist');
+        box.remove();
+        row.classList.remove('checked','lon-task-row');
+      }
+    }
+    function selectedListTasks(range) {
+      const first = listItemAt(range.startContainer), last = listItemAt(range.endContainer);
+      const atList = node=>node.matches?.('ul,ol');
+      if ((!first && !atList(range.startContainer)) || (!last && !atList(range.endContainer)) ||
+          (first===last && !atList(range.commonAncestorContainer))) return false;
+      // intersectsNode(li) also matches every ancestor of a selected child.
+      // Only include items whose own label intersects the selection.
+      const rows = [...visual.querySelectorAll('li')].filter(row => {
+        if (!range.intersectsNode(row) || row.closest('pre,summary,[contenteditable=false]')) return false;
+        const label = document.createRange();
+        label.selectNodeContents(row);
+        const nested = row.querySelector(':scope > ul,:scope > ol');
+        if (nested) label.setEndBefore(nested);
+        return range.compareBoundaryPoints(Range.END_TO_START,label)<0 &&
+          range.compareBoundaryPoints(Range.START_TO_END,label)>0;
+      });
+      if (!rows.length) return false;
+      const enable = rows.some(row=>!checklistBox(row));
+      for (const row of rows) setRowTask(row,enable);
+      remember(); updateBody(); reflect();
+      return true;
+    }
+
+    // Shift+Return and pasted HTML can put several lines in one list item.
+    // Extract the active run only, retaining formatted nodes and nested lists.
+    function checklistLine(el, range, row, restore) {
+      const block = el.closest('p,div,li,h1,h2,h3,h4,h5,h6,blockquote,td,th');
+      if (!block || !visual.contains(block)) return false;
+      // WebKit can keep a soft break inside a bold or colored span. Split
+      // only the inline wrappers, keeping the original text nodes for the caret.
+      const origin = range.startContainer;
+      if (origin.nodeType===Node.TEXT_NODE && block!==visual) {
+        for (const br of block.querySelectorAll('br')) {
+          if (br.parentElement===block || br.closest('[contenteditable=false]')) continue;
+          let wrapper=br.parentElement;
+          while (wrapper!==block && wrapper.matches('strong,b,em,i,u,s,span,font,sub,sup,mark,code,a'))
+            wrapper=wrapper.parentElement;
+          if (wrapper!==block) continue;
+          while (br.parentElement!==block) {
+            const before=br.parentElement, after=before.cloneNode(false);
+            after.removeAttribute('id');
+            while (br.nextSibling) after.append(br.nextSibling);
+            before.after(br);
+            if (after.hasChildNodes()) br.after(after);
+            if (!before.hasChildNodes()) before.remove();
+          }
+        }
+      }
+      const nodes = [...block.childNodes];
+      const boundary = n=>n?.matches?.('br,ul,ol,p,div,blockquote,details,pre,table,hr,h1,h2,h3,h4,h5,h6');
+      let at = range.startOffset;
+      if (origin!==block) {
+        at = nodes.findIndex(n=>n.contains(origin));
+        if (at<0 || boundary(nodes[at])) return false;
+      }
+      let start=at, end=at;
+      while (start>0 && !boundary(nodes[start-1])) start--;
+      while (end<nodes.length && !boundary(nodes[end])) end++;
+      const previous = nodes[start-1], next = nodes[end];
+      if (!range.collapsed && range.comparePoint(block,end)<0) return false;
+      if (row && block===row && !previous) return false;
+      if (row && block!==row && block.matches('p,div') && block.parentNode===row &&
+          !block.previousSibling && !previous) return false;
+      const container = block===visual || block.matches('li,blockquote,td,th,details > summary + div');
+      if (!row && !container && !previous && !next) return false;
+      if (!container && !previous && end===0 && nodes.length===1) return false;
+      const run=nodes.slice(start,end);
+      if (run.some(n=>n.matches?.('input') || n.querySelector?.('input'))) return false;
+      const list=plain('ul','joplin-checklist'), item=plain('li');
+      list.append(item);
+      if (container) {
+        block.insertBefore(list,nodes[start] || null);
+      } else {
+        block.after(list);
+        if (next) {
+          const after=block.cloneNode(false);
+          after.removeAttribute('id');
+          after.append(...nodes.slice(end+(next.matches('br') ? 1 : 0)));
+          if (after.childNodes.length) list.after(after);
+        }
+      }
+      item.append(...run);
+      if (previous?.matches('br')) previous.remove();
+      if (next?.matches('br')) next.remove();
+      if (!container && !block.childNodes.length) block.remove();
+      setRowTask(item,true);
+      restore(item);
+      normalizeTaskCaret();
+      return true;
+    }
     // UpNote applies list tools to the current line, but inserts an empty
     // quote or code block at the caret when there is no selection.
     function paragraphAction(action) {
       const selection = getSelection();
-      if (!selection?.isCollapsed || !selection.rangeCount) return false;
+      if (!selection?.rangeCount || (!selection.isCollapsed && action!=='checklist')) return false;
       const el = activeElementInNote();
-      if (!el || el.closest('summary,pre,blockquote,[contenteditable=false]')) return false;
+      if (!el || el.closest('summary,pre,[contenteditable=false]') ||
+          (action!=='checklist' && el.closest('blockquote'))) return false;
       const range = selection.getRangeAt(0);
+      if (!range.collapsed) {
+        if (selectedListTasks(range)) return true;
+        const blocks='p,div,li,h1,h2,h3,h4,h5,h6,blockquote,td,th';
+        const owner=node=>(node.nodeType===3 ? node.parentElement : node)?.closest(blocks);
+        if (owner(range.startContainer)!==owner(range.endContainer)) return false;
+      }
       const originalNode = range.startContainer, offset = range.startOffset;
       const row = el.closest('li');
       const restore = target=>{
@@ -3102,12 +3214,14 @@
         else focusLineStart(target);
         remember(); updateBody(); reflect();
       };
+      if (action==='checklist' && checklistLine(el,range,row,restore)) return true;
       if (row && action==='checklist') {
         const existing = checklistBox(row);
-        if (!existing) {
-          const box = newChecklistBox();
-          row.prepend(box); prepareTaskRow(row,box);
+        if (!existing || !row.parentElement.matches('ul.joplin-checklist') ||
+            row.parentElement.closest('li') || row.querySelector('ul,ol')) {
+          setRowTask(row,!existing);
           restore(row);
+          normalizeTaskCaret();
           return true;
         }
         const list = row.parentElement;

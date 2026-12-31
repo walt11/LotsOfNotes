@@ -162,6 +162,19 @@ try{
     const {sections}=w.mergeSections([photo,a]);
     for(const part of ['src=":/'+image.id+'"','alt="Scan"','data-lon-framing="1,0,0,500000,500000"','data-lon-ink="'+INK+'"','data-lon-percent="40"'])
       if(!sections[0].includes(part))throw Error('Merging notes dropped '+part+' '+sections[0]);
+    await w.openNote(a);
+    const paper=d.querySelector('#lots-app .lon-page'), area=paper.parentElement;
+    const gesture=(type,distance)=>{
+        const event=new w.Event(type,{bubbles:true,cancelable:true});
+        const y=area.getBoundingClientRect().top;
+        Object.defineProperty(event,'touches',{value:distance ? [{clientX:10,clientY:y},{clientX:10+distance,clientY:y}] : []});
+        paper.dispatchEvent(event);
+    };
+    gesture('touchstart',100);
+    gesture('touchmove',75);
+    gesture('touchend',0);
+    if(Number(paper.style.zoom)!==0.75 || d.querySelector('.lon-tools').style.zoom)
+        throw Error('Android pinch did not zoom only the note');
     frameTest.remove();
     return 'PASS Android settings font selection, preview and reopening (memory bridge), '+checked+' preference choices, restore and undo, nested notebooks, a merge that keeps photo edits, pins, Quick Access, combined search and library reload';
  })()`)

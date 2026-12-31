@@ -3,7 +3,7 @@
 * {box-sizing:border-box;}
 html,body,#lots-app {height:100%;width:100%;margin:0;}
 body {background:var(--paper);overflow:hidden;}
-.lon-editor .lon-page {padding:16px clamp(16px,5vw,26px) 40px;} 
+.lon-editor .lon-page {padding:16px calc(clamp(16px,5vw,26px) / var(--note-zoom,1)) 40px;}
 .lon-editor .lon-title {font-size:calc(var(--writing-size,14px) * 1.65);line-height:1.24;}
 .lon-editor .lon-rich {min-height:48vh; font-size:var(--writing-size,14px); line-height:var(--writing-leading,1); --lon-task-box:22px;}
 .lon-editor .lon-rich input[type=checkbox] {vertical-align:-5px;touch-action:manipulation;}
@@ -15,11 +15,8 @@ body {background:var(--paper);overflow:hidden;}
 .lon-editor .lon-format-menu button {min-height:44px;font-size:15px;}
 .lon-editor .lon-foot :is(.lon-leave-code,.lon-ungroup) {min-height:32px;color:var(--accent);}
 .lon-editor .lon-file {max-width:100%;}
-#lots-app .lon-editor .lon-rich :is([data-lon-image],[data-lon-href]):has(> .lon-file[data-photo]) {
-  max-width:calc(clamp(min(44px, 100%), 100% - var(--zoom-extra, 0px), 100%) * var(--photo-fraction, 1));
-}
 .lon-editor .lon-page-scroll {scroll-padding-block:14px;}
-.lon-editor .lon-rich table {max-width:100%; --zoom-extra:0px;}
+.lon-editor .lon-rich table {max-width:100%;}
 .lon-editor .lon-fold-tables .lon-rich table {overflow-wrap:anywhere;}
 .lon-editor .lon-tools input,.lon-editor .lon-link-dialog input,.lon-editor .lon-formula-dialog textarea {font-size:16px;}
 
@@ -47,3 +44,8 @@ body {background:var(--paper);overflow:hidden;}
 #lots-app .lon-touch .ln-find .lf-row {gap:3px;padding-left:0;}
 #lots-app .lon-touch .ln-find .lf-row input {flex:1 1 90px;font-size:16px;height:36px;background:var(--paper);color:var(--ink);border:1px solid var(--rule);border-radius:6px;}
 #lots-app .lon-touch .ln-find .lf-row button {min-width:32px;height:36px;font-size:14px;touch-action:manipulation;}
+/* WebKit resolves container query units differently inside a zoomed editor.
+   Use the width of the phone writing column, excluding its fixed margins. */
+#lots-app .lon-editor .lon-rich [data-lon-image]:has(> .lon-file[data-photo]) {
+  --photo-column:max(24px, 100% + (100vw - 2 * clamp(16px,5vw,26px)) * (1 - 1 / var(--note-zoom,1)));
+}

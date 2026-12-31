@@ -345,6 +345,17 @@ async function runTableEditBrowserRegression(useDatabase = true) {
     locate(table().rows[0].cells[0]); tab(); await tick();
     assert(!body.isContentEditable && (tools()?.hidden || !tools()) && rows().length === 1 && !writes.length,
       'Read-only transition left an active table control or allowed an edit');
+    const imported = '<table style="background-color:#fff"><tr><th style="background-color:#e9eef3">First</th>'+
+      '<th>Last</th></tr><tr><td>Label</td><td style="background-color:#ffe49a">Value</td></tr></table>';
+    host.style.setProperty('--paper','#1b2129');
+    host.style.setProperty('--hover','#2b3340');
+    host.style.setProperty('--ink','#edf2fa');
+    open(imported);
+    assert(getComputedStyle(table()).backgroundImage==='none' &&
+      getComputedStyle(table()).backgroundColor==='rgb(27, 33, 41)' &&
+      getComputedStyle(table().querySelector('th')).backgroundColor==='rgb(43, 51, 64)' &&
+      getComputedStyle(table().querySelector('td:last-child')).backgroundColor==='rgb(255, 228, 154)' &&
+      editor.snapshot().body===imported, 'Theme failed to preserve readable table edges and custom fills: '+table().outerHTML);
     open(source,true);
     locate(table().rows[2].cells[1]); tab(); await tick();
     assert(editor.snapshot().body === source && !writes.length && (!tools() || tools().hidden),

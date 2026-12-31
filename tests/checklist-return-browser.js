@@ -378,6 +378,50 @@ async function runChecklistReturnBrowserRegression(useDatabase = true) {
     open('<p>Inline option <input type="checkbox"> inside ordinary prose.</p>');
     assert(!body.querySelector('li'), 'An inline checkbox in ordinary prose became a checklist');
 
+    const formatTask = ()=>host.querySelector('[data-writer-action=checklist]').click();
+    const nested = '<ol start="4"><li>Parent<ul><li>First</li><li><strong>Second</strong></li><li>Last</li></ul></li><li>Other</li></ol>';
+    open(nested);
+    place(body.querySelector('strong').firstChild,2);
+    formatTask();
+    const verifyNested = checked=>{
+      const child=body.querySelector('strong').closest('li');
+      assert(body.querySelectorAll('input').length===1 && child.querySelector(':scope > input')?.checked===checked &&
+        !body.querySelector('ol > li').classList.contains('lon-task-row') && body.querySelector('ol').start===4 &&
+        body.querySelectorAll('ol > li > ul > li').length===3, 'Wrong nested checkbox target: '+body.innerHTML);
+    };
+    verifyNested(false);
+    assert(editor.undo() && !body.querySelector('input'), 'Undo changed the parent bullet');
+    assert(editor.redo(), 'Redo subtask');
+    verifyNested(false);
+    body.querySelector('input').click();
+    open(editor.snapshot().body);
+    verifyNested(true);
+    place(body.querySelector('strong').firstChild,1);
+    formatTask();
+    open(editor.snapshot().body);
+    assert(!body.querySelector('input') && body.querySelectorAll('ol > li > ul > li').length===3 &&
+      body.querySelector('strong').textContent==='Second', 'Removing checkbox dropped the sub-bullet');
+    open(nested);
+    place(body.querySelector('strong').firstChild,3);
+    getSelection().extend(body.querySelector('ul li').firstChild,1);
+    document.dispatchEvent(new Event('selectionchange'));
+    formatTask();
+    open(editor.snapshot().body);
+    assert(body.querySelectorAll('ul > li > input').length===2 &&
+      !body.querySelector('ol > li > input,ul > li:last-child > input'), 'A backwards selection changed unselected bullets: '+body.innerHTML);
+    for (const html of ['<ul><li>Main<br><em>Child</em><br>Tail</li></ul>',
+        '<ul><li><strong>Main<br><em>Child</em><br>Tail</strong></li></ul>',
+        '<ul><li>Main<div><em>Child</em></div>Tail</li></ul>',
+        '<details open><summary>Main</summary><div><p>Before<br><em>Child</em><br>Tail</p></div></details>']) {
+      open(html);
+      place(body.querySelector('em').firstChild,2);
+      formatTask();
+      open(editor.snapshot().body);
+      assert(body.querySelectorAll('input').length===1 && body.querySelector('em').closest('li')?.textContent==='Child' &&
+        body.querySelector('em').closest('li').querySelector(':scope > input') && body.textContent.includes('Tail'),
+        'The checkbox moved onto another line: '+body.innerHTML);
+    }
+
     return 'Checked and unchecked items, rich splits, native undo/redo, empty-list exits, task deletion and reopen, Shift-Return, rich reload and read-only guards passed.';
   } finally {
     editor.clear();

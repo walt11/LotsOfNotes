@@ -839,6 +839,7 @@ def main():
             for module, check in [("editor-behavior", "runEditorBehaviorRegression"),
                                   ("link-editing", "runLinkEditingRegression"),
                                   ("table-edit", "runTableEditBrowserRegression"),
+                                  ("checklist-return", "runChecklistReturnBrowserRegression"),
                                   ("attachment-tail", "runAttachmentTailBrowserRegression"),
                                   ("select-spacing", "runSelectSpacingBrowserRegression"),
                                   ("attachments", "runAttachmentsBrowserRegression")]:

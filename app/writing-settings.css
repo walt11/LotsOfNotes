@@ -12,7 +12,7 @@
 #lots-app[data-theme] button:focus-visible {outline-color:var(--accent);}
 #lots-app.focus-mode[data-measure="automatic"] .lon-page {
   font-family:var(--writing-font); font-size:var(--writing-size);
-  max-width:calc(72ch + 2 * var(--writing-margin));
+  max-width:calc((72ch + 2 * var(--writing-margin)) / var(--note-zoom,1));
 }
 #lots-app .ln-settings-overlay {position:absolute;inset:0;z-index:6;display:grid;place-items:center;background:var(--veil);}
 #lots-app .ln-settings-panel {
