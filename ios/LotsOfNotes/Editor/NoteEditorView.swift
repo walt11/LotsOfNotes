@@ -33,6 +33,7 @@ private struct VideoPlayerSheet: UIViewRepresentable {
 }
 
 struct NoteEditorView<LibraryActions: View>: View {
+    private let moveNote: (String) -> Void
     private let libraryActions: (LibraryNote) -> LibraryActions
     let noteID: String
     var initialCapture: String? = nil
@@ -62,7 +63,9 @@ struct NoteEditorView<LibraryActions: View>: View {
     @AppStorage("appAccent") private var accent = "Ocean"
 
     init(noteID: String, initialCapture: String? = nil, anchor:String = "",
+         moveNote: @escaping (String) -> Void,
          @ViewBuilder libraryActions: @escaping (LibraryNote) -> LibraryActions) {
+        self.moveNote = moveNote
         self.libraryActions = libraryActions
         let instance = MobileWriter()
         instance.anchor = anchor
@@ -227,7 +230,7 @@ struct NoteEditorView<LibraryActions: View>: View {
         .quickLookPreview($writer.quickLook)
         .navigationDestination(isPresented:linked) {
             if let next = writer.linkedNote {
-                NoteEditorView(noteID: next, anchor: writer.linkedAnchor, libraryActions: libraryActions)
+                NoteEditorView(noteID: next, anchor: writer.linkedAnchor, moveNote: moveNote, libraryActions: libraryActions)
             }
         }
         .alert("Note editor",isPresented:Binding(get:{ writer.issue != nil },set:{if !$0 {writer.issue = nil}})) {
@@ -242,6 +245,16 @@ struct NoteEditorView<LibraryActions: View>: View {
             .accessibilityHint("Searches within this note.")
         Button { writer.showDetails() } label: { Label("Note information",systemImage:"info.circle") }
         Menu {
+            if store.canMoveNote(note) {
+                Button("Move to Notebook", systemImage: "folder") {
+                    // The menu can open before WebKit accepts its first edit.
+                    if writer.ready {
+                        writer.afterFlush { current in moveNote(current.id) }
+                    } else {
+                        moveNote(note.id)
+                    }
+                }
+            }
             Button("Copy App Link", systemImage: "link") { routes.copy(.note, id: note.id, from: store) }
             if note.markupLanguage == 1 && !note.readOnly && !note.isConflict && note.deletedAt == 0 {
                 Button("Edit Markdown source") { writer.openAfterFlush(.markdown) }

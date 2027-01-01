@@ -784,6 +784,9 @@ extension LibraryView {
                 }
             }
             .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                if store.canMoveNote(note) {
+                    Button("Move", systemImage: "folder") { sheet = .moveNote(note.id) }.tint(.blue)
+                }
                 if canManageTrash(note) {
                     if filter == .trash {
                         if library.byID[note.notebookID]?.deletedAt == 0 {

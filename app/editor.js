@@ -1649,6 +1649,7 @@
       if (/^delete(Content|Word|SoftLine|HardLine)Backward$/.test(event.inputType) && sectionBackspace(event)) return;
       if (event.inputType === 'insertText' && event.cancelable && /^[ \u00a0]$/.test(event.data) && lineShortcut(event)) return;
       if (event.inputType === 'insertLineBreak' && !event.shiftKey && compact && sectionReturn(event)) return;
+      if (event.inputType==='deleteContentForward' && protectListBoundary(event)) return;
       if (isTaskDeletion(event) && deleteChecklistRow(event)) return;
       if (editable && !changingChecklist && !isComposing && !event.isComposing &&
           event.inputType.startsWith('insert')) normalizeTaskCaret();
@@ -1718,6 +1719,13 @@
       if (!editable || isComposing || changingCode || changingChecklist)
         return;
       updateWritingTail();
+      // WebKit merges adjacent lists when bullets are added or removed. The
+      // list-wide import flag would recreate a checkbox on each plain row.
+      // Real tasks already carry individual markers in the editing surface.
+      for (const list of visual.querySelectorAll('ul.joplin-checklist:has(> li:not(.lon-task-row))')) {
+        if ([...list.children].some(row=>row.matches('li') && !checklistBox(row)))
+          list.classList.remove('joplin-checklist');
+      }
       paintTaskLabels(visual);
       const html = serializeEdit();
       if (html !== renderedBody) {
@@ -3209,13 +3217,6 @@
         row.append(child);
         return child;
       }
-      // A Joplin list-wide flag turns plain bullets into tasks on reopen.
-      // Existing tasks already have individual checkboxes in the editor.
-      function allowMixedRows(destination) {
-        if (destination.classList.contains('joplin-checklist') &&
-            [...destination.children].some(row=>row.matches('li') && !checklistBox(row)))
-          destination.classList.remove('joplin-checklist');
-      }
       const moved = document.createDocumentFragment();
       const after = last.nextElementSibling;
       for (let row=first; row!==after;) {
@@ -3234,18 +3235,49 @@
             tail.append(row);
             row = next;
           }
-          allowMixedRows(tail);
         }
         parent.after(moved);
         if (!list.children.length) list.remove();
       }
-      allowMixedRows(destination);
       selection.setBaseAndExtent(anchorNode,anchorOffset,focusNode,focusOffset);
       remember();
       updateBody();
       reflect();
     }
 
+    // Native list toggles can leave the noneditable checkbox outside the
+    // new list, or merge a plain row into an adjacent Joplin checklist.
+    function convertTaskRows(action) {
+      const selected = selectedRows();
+      if (!selected) return false;
+      const {first,last,list} = selected;
+      const rows = [];
+      for (let row=first; row; row=row.nextElementSibling) {
+        rows.push(row);
+        if (row===last) break;
+      }
+      if (!rows.some(checklistBox)) return false;
+      const selection = getSelection();
+      const {anchorNode,anchorOffset,focusNode,focusOffset} = selection;
+      const kind = action==='numbers' ? 'ol' : 'ul';
+      if (list.localName!==kind) {
+        const replacement = plain(kind);
+        const rest = list.cloneNode(false);
+        if (rest.matches('ol')) rest.start = list.start+[...list.children].indexOf(last)+1;
+        while (last.nextSibling) rest.append(last.nextSibling);
+        list.after(replacement);
+        if (rest.children.length) replacement.after(rest);
+        replacement.append(...rows);
+        if (!list.children.length) list.remove();
+      }
+      for (const row of rows) if (checklistBox(row)) setRowTask(row,false);
+      const limit = (node,offset)=>Math.min(offset,node.length??node.childNodes.length);
+      if (visual.contains(anchorNode) && visual.contains(focusNode))
+        selection.setBaseAndExtent(anchorNode,limit(anchorNode,anchorOffset),focusNode,limit(focusNode,focusOffset));
+      else focusLineStart(first);
+      remember(); updateBody(); reflect();
+      return true;
+    }
     function selectedListTasks(range) {
       const first = listItemAt(range.startContainer), last = listItemAt(range.endContainer);
       const atList = node=>node.matches?.('ul,ol');
@@ -3527,6 +3559,7 @@
         document.execCommand('insertLineBreak');
         remember(); updateBody(); return;
       }
+      if (['bullets','numbers'].includes(action) && convertTaskRows(action)) return;
       if (['checklist','quote','code'].includes(action) && paragraphAction(action)) return;
       if (['inline-code','quote','code'].includes(action) && groupLines(action)) return;
       if (action === 'inline-code') return inlineCode();
@@ -4097,10 +4130,38 @@
       if (!selection?.rangeCount) return false;
       const range = selection.getRangeAt(0);
       const row = listItemAt(range.startContainer);
+      // When WebKit joins two rows it materializes their computed color
+      // and strike as inline styles. Strip only our temporary completion
+      // decoration before the native edit. Repaint even if it was canceled.
+      if (event.type!=='input' && !range.collapsed && row!==listItemAt(range.endContainer) &&
+          visual.contains(range.commonAncestorContainer)) {
+        const painted = [...visual.querySelectorAll('[data-lon-done]')].filter(el=>range.intersectsNode(el));
+        if (painted.length) {
+          for (const el of painted) el.removeAttribute('data-lon-done');
+          const generation = rev;
+          requestAnimationFrame(()=>{ if (generation===rev) paintTaskLabels(visual); });
+        }
+        return false;
+      }
       if (!row || !visual.contains(row) || listItemAt(range.endContainer) !== row ||
           !row.parentElement?.matches('ul,ol')) return false;
       const marker = checklistBox(row);
       if (!marker && !(event.type === 'input' && row.classList.contains('lon-task-row'))) return false;
+      if (marker && range.collapsed && event.type!=='input' &&
+          (event.inputType==='deleteContentBackward' || event.key==='Backspace')) {
+        if (emptyChecklistRow(row) && row.parentElement.parentElement.matches('li')) {
+          event.preventDefault();
+          markBody(); changeDepth(false); return true;
+        }
+        if (row.querySelector('ul,ol')) {
+          const start=range.cloneRange();
+          start.setStartAfter(marker);
+          if (!start.toString() && !start.cloneContents().querySelector('br,img,input,hr,table,ul,ol,[contenteditable=false]')) {
+            event.preventDefault();
+            markBody(); setRowTask(row,false); focusLineStart(row); updateBody(); reflect(); return true;
+          }
+        }
+      }
       // Don't turn a row containing a nested list, attachment or second
       // control into a blank paragraph when its label is deleted.
       if (row.querySelector('ul,ol,table,hr,[data-lon-image],[data-lon-formula],[data-lon-resource],[data-lon-attachment-ui]') ||
@@ -4149,6 +4210,61 @@
       reflect();
       return true;
     }
+    // Keep the row that owns the label and its children intact. In WebKit
+    // splitting at either edge can transfer the marker or children to a blank row.
+    function insertSiblingAtEdge(row, box, range) {
+      if (!range.collapsed) return false;
+      const nested = row.querySelector(':scope > ul,:scope > ol');
+      if ((!box && !nested) || emptyChecklistRow(row)) return false;
+      const prefix = range.cloneRange(), suffix = range.cloneRange();
+      if (box) prefix.setStartAfter(box);
+      else prefix.setStart(row,0);
+      if (nested) {
+        if (range.comparePoint(row,[...row.childNodes].indexOf(nested))<0) return false;
+        suffix.setEndBefore(nested);
+      } else suffix.setEnd(row,row.childNodes.length);
+      const empty = part=>!part.toString() &&
+        !part.cloneContents().querySelector('br,img,table,hr,input,[contenteditable=false]');
+      const above = empty(prefix);
+      if (!above && !empty(suffix)) return false;
+      markBody();
+      const sibling = plain('li');
+      if (box) setRowTask(sibling,true);
+      else sibling.append(plain('br'));
+      if (above) row.before(sibling);
+      else row.after(sibling);
+      focusLineStart(sibling);
+      normalizeTaskCaret();
+      return true;
+    }
+    // Forward Delete must never consume another row's checkbox or append
+    // unchecked content to a completed label. Remove a blank separator if
+    // present, otherwise move to the next label without changing either.
+    function protectListBoundary(event) {
+      if (!editable || !event.cancelable || event.defaultPrevented || changingChecklist ||
+          isComposing || event.isComposing || event.target!==visual) return false;
+      const selection = getSelection();
+      if (!selection?.isCollapsed || !selection.rangeCount) return false;
+      const row = activeElementInNote()?.closest('li');
+      if (!row) return false;
+      const next = row.nextElementSibling;
+      if (!next?.matches('li') || (!checklistBox(row) && !checklistBox(next))) return false;
+      const suffix = selection.getRangeAt(0).cloneRange();
+      suffix.setEnd(row,row.childNodes.length);
+      const rest = suffix.cloneContents();
+      if (rest.textContent || rest.querySelector('img,table,ul,ol,hr,input,[contenteditable=false]') ||
+          rest.querySelectorAll('br').length>1) return false;
+      event.preventDefault();
+      if (emptyChecklistRow(row)) {
+        markBody(); row.remove(); focusLineStart(next); normalizeTaskCaret(); updateBody();
+      } else if (emptyChecklistRow(next) && !checklistBox(next)) {
+        markBody(); next.remove(); updateBody();
+      } else {
+        focusLineStart(next); normalizeTaskCaret();
+      }
+      remember(); reflect();
+      return true;
+    }
     function checklistReturn(event) {
       if (!editable || changingChecklist || isComposing || event.isComposing || event.keyCode === 229 ||
           event.shiftKey || event.altKey || event.ctrlKey || event.metaKey) return false;
@@ -4160,7 +4276,16 @@
       const range = selection.getRangeAt(0), row = listItemAt(range.startContainer);
       if (!row || !visual.contains(row) || listItemAt(range.endContainer) !== row) return false;
       const box = checklistBox(row);
-      if (!box || !row.parentElement?.matches('ul,ol')) return false;
+      if (!row.parentElement?.matches('ul,ol')) return false;
+      if (emptyChecklistRow(row) && row.parentElement.parentElement.matches('li')) {
+        event.preventDefault();
+        markBody(); changeDepth(false); return true;
+      }
+      if (insertSiblingAtEdge(row,box,range)) {
+        event.preventDefault();
+        remember(); updateBody(); reflect(); return true;
+      }
+      if (!box) return false;
       event.preventDefault();
       changingChecklist = true;
       try {
@@ -4539,7 +4664,7 @@
       if (formatKey(e)) return;
       if ((e.key === 'Backspace' || e.key === 'Enter') && blockBoundary(e)) return;
       if (e.key === 'Backspace' && sectionBackspace(e)) return;
-      if (e.key === 'Delete' && sectionForwardDelete(e)) return;
+      if (e.key === 'Delete' && (sectionForwardDelete(e) || protectListBoundary(e))) return;
       if (desktopTypingKey(e)) return;
       if (editable && !isComposing && !e.isComposing && !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey &&
           (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) normalizeTaskCaret(e.key);

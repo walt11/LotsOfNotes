@@ -306,6 +306,85 @@ async function runChecklistReturnBrowserRegression(useDatabase = true) {
       body.dispatchEvent(event);
       if (!event.defaultPrevented && body.isContentEditable) document.execCommand('delete');
     };
+    const checkedTask = '<li><input type="checkbox" checked>Done</li>';
+    const plainItem = '<li>Plain</li>';
+    const mixed = items=>'<ul>'+items+'</ul>';
+    const labelNode = li=>document.createTreeWalker(li,NodeFilter.SHOW_TEXT).nextNode();
+    const listTool = name=>host.querySelector('.lon-tools [data-writer-action="'+name+'"]').click();
+    const forward = soft=>{
+      const event = soft ? new InputEvent('beforeinput',{inputType:'deleteContentForward',bubbles:true,cancelable:true}) :
+        new KeyboardEvent('keydown',{key:'Delete',bubbles:true,cancelable:true});
+      if (body.dispatchEvent(event)) document.execCommand('forwardDelete');
+    };
+    for (const items of [checkedTask+plainItem,plainItem+checkedTask]) {
+      for (const soft of [true,false]) {
+        open(mixed(items));
+        const firstLabel = labelNode(body.querySelector('li'));
+        place(firstLabel,firstLabel.length);
+        forward(soft);
+        assert(body.querySelectorAll('li').length===2 && body.querySelector('input:checked')?.closest('li').textContent==='Done' &&
+          body.querySelector('li:last-child').contains(activeElement()) && !edits.length,'Delete crossed a checkbox boundary');
+      }
+    }
+    open(mixed(plainItem+checkedTask+plainItem));
+    const adjacent = body.querySelectorAll('li');
+    place(labelNode(adjacent[0]),1);
+    getSelection().extend(labelNode(adjacent[1]),2);
+    softDelete();
+    const joined = editor.snapshot().body;
+    open(joined);
+    assert(!/line-through|<strike|<s>/.test(joined) && body.textContent==='PnePlain' &&
+      !body.querySelector('input,[data-lon-done]'),'Range deletion copied a completed task style to a plain bullet: '+joined);
+    open(mixed(checkedTask+'<li><br></li>'+plainItem));
+    place(labelNode(body.querySelector('li')),4);
+    forward(true);
+    assert(body.querySelectorAll('li').length===2 && body.querySelector('input:checked') &&
+      body.lastElementChild.textContent==='DonePlain','Removing a blank separator changed its neighbors');
+    const parent = mixed('<li><input type="checkbox" checked>Done<ul>'+plainItem+'</ul></li>'+plainItem);
+    for (const at of [0,4]) {
+      open(parent);
+      place(labelNode(body.querySelector('li')),at);
+      enter(); typed('New');
+      open(editor.snapshot().body);
+      const original=body.querySelector('input:checked')?.closest('li');
+      const added=body.querySelector('input:not(:checked)')?.closest('li');
+      assert(original?.querySelector('ul li')?.textContent==='Plain' && original.textContent==='DonePlain' &&
+        added?.textContent==='New' && !added.querySelector('s,strike,[data-lon-done]') &&
+        (at ? original.nextElementSibling : original.previousElementSibling)===added,
+        'Return transferred children or completion to the new task: '+body.innerHTML);
+    }
+    open(mixed('<li>Parent<ul>'+checkedTask+'</ul></li>'));
+    place(body.querySelector('li').firstChild,6);
+    enter(); typed('Next');
+    assert(body.querySelector('li:first-child > ul input:checked') && body.querySelector('li:nth-child(2)').textContent==='Next',
+      'Adding a bullet moved the existing subtask');
+    for (const action of ['bullets','numbers']) {
+      open(mixed(checkedTask+checkedTask));
+      place(labelNode(body.querySelector('li')),2);
+      listTool(action);
+      const result = editor.snapshot().body;
+      assert(editor.undo() && body.querySelectorAll('input:checked').length===2,'Undo lost the original checkbox');
+      open(result);
+      assert(body.querySelector((action==='numbers'?'ol':'ul')+' > li')?.textContent==='Done' &&
+        body.querySelectorAll('input').length===1 && body.querySelector('li:last-child input:checked'),
+        'List conversion left a detached checkbox or changed a sibling: '+result);
+    }
+    open(list(checkedTask)+'<p>New bullet</p>'+list(checkedTask));
+    place(body.querySelector('p').firstChild,2);
+    listTool('bullets');
+    open(editor.snapshot().body);
+    assert(body.querySelectorAll('input:checked').length===2 && body.querySelectorAll('input').length===2 &&
+      body.querySelectorAll('li')[1].textContent==='New bullet','A bullet between checklists became a task on reopen');
+    open(parent);
+    place(labelNode(body.querySelector('li')),0);
+    softDelete();
+    assert(!body.querySelector('input') && body.querySelector('li > ul > li')?.textContent==='Plain',
+      'Backspace removed children or left a stray checkbox');
+    open(mixed('<li>Parent<ul><li><input type="checkbox"><br></li></ul></li>'+plainItem));
+    place(body.querySelector('li li'),1);
+    enter(); typed('Promoted');
+    assert(body.querySelector('li:nth-child(2) input') && body.querySelector('li:nth-child(2)').textContent==='Promoted' &&
+      !body.querySelector('li ul'),'Empty nested Return escaped more than one level');
     open(list('<li>Passport</li><li>Charger</li><li><br></li>'));
     place(rows()[2],1);
     softDelete();

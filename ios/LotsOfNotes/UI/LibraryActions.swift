@@ -1,5 +1,11 @@
 import SwiftUI
 
+extension LibraryStore {
+    func canMoveNote(_ note: LibraryNote) -> Bool {
+        note.deletedAt == 0 && !note.readOnly && data.items[note.notebookID].map(Self.isTemplates) != true
+    }
+}
+
 extension LibraryView {
     @ViewBuilder func bookActions(_ book: LibraryNotebook, _ data: LibraryCatalog, includeDelete: Bool = true) -> some View {
         Button("Copy App Link", systemImage: "link") { routes.copy(.notebook, id: book.id, from: store) }
@@ -56,6 +62,9 @@ extension LibraryView {
     }
 
     @ViewBuilder func noteActions(_ note: LibraryNote, _ data: LibraryCatalog) -> some View {
+        if store.canMoveNote(note) {
+            Button("Move to Notebook", systemImage: "folder") { sheet = .moveNote(note.id) }
+        }
         Button("Copy App Link", systemImage: "link") { routes.copy(.note, id: note.id, from: store) }
         Button { sheet = .portableNote(note.id) } label: { Label("Markdown with files and folders (ZIP)…",systemImage:"square.and.arrow.up") }
         organizeNoteActions(note, data)
@@ -86,7 +95,6 @@ extension LibraryView {
             }
             if !note.readOnly {
                 if !template {
-                    Button { sheet = .moveNote(note.id) } label: { Label("Move home notebook", systemImage: "folder") }
                     Button { sheet = .memberships(note.id) } label: { Label("Also show in…", systemImage: "books.vertical") }
                     Divider()
                 }

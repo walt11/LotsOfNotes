@@ -103,7 +103,7 @@ extension LibraryView {
             if let note = store.note(id: id), privacy.allows(noteID: id, notebookID: note.notebookID) {
                 let usingTemplate: Bool = { if case .useTemplate = item { true } else { false } }()
                 let options = bookOptions(data,selected:usingTemplate ? nil : note.notebookID,share:usingTemplate ? nil : note.shareID)
-                MobileChoiceSheet(title:usingTemplate ? "Create note in" : "Move note to", context:usingTemplate ? "" : "Moving changes the home notebook. Other links still open the same note.", options:options, recent:recentDestinations) { target in
+                MobileChoiceSheet(title:usingTemplate ? "Create note in" : "Move note to", context:usingTemplate ? "" : "Choose a notebook to move this note to. Existing links will still work.", options:options, recent:recentDestinations) { target in
                     let placed: LibraryNote
                     if usingTemplate { placed = try store.createFromTemplate(id: id, notebookID: target) }
                     else {

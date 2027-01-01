@@ -707,15 +707,29 @@ final class LibraryFlowUITests: XCTestCase {
         XCTAssertTrue(row.waitForExistence(timeout: 10))
         row.tap()
         app.buttons["library.noteActions"].tap()
-        app.buttons["Move home notebook"].tap()
+        app.buttons["Move to Notebook"].tap()
         let target = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Equipment")).firstMatch
-        XCTAssertTrue(target.waitForExistence(timeout: 10))
+        XCTAssertTrue(target.waitForExistence(timeout: 10), app.debugDescription)
         target.tap()
         showList(app)
         let moved = app.buttons.matching(NSPredicate(
             format: "identifier BEGINSWITH %@ AND label CONTAINS %@ AND label CONTAINS %@", "library.note.", "Site sample", "Equipment"
         )).firstMatch
         XCTAssertTrue(moved.waitForExistence(timeout: 10))
+        moved.press(forDuration: 1)
+        XCTAssertTrue(app.buttons["Move to Notebook"].waitForExistence(timeout: 5))
+        app.buttons["Move to Notebook"].tap()
+        app.buttons["Cancel"].tap()
+        moved.swipeLeft()
+        let move = app.buttons["Move"]
+        XCTAssertTrue(move.waitForExistence(timeout: 5))
+        move.tap()
+        let original = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Fieldwork")).firstMatch
+        XCTAssertTrue(original.waitForExistence(timeout: 10))
+        original.tap()
+        showList(app)
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        XCTAssertTrue(row.label.contains("Fieldwork"), row.label)
     }
 
     @MainActor

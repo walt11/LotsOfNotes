@@ -384,7 +384,7 @@ struct LibraryView: View {
     @ViewBuilder func editor(_ id: String, _ library: LibraryCatalog) -> some View {
         if let note = store.note(id: id), privacy.allows(noteID: id, notebookID: note.notebookID),
            (note.deletedAt > 0) == (scope == .trash) {
-            NoteEditorView(noteID: id) { current in
+            NoteEditorView(noteID: id, moveNote: { sheet = .moveNote($0) }) { current in
                 organizeNoteActions(current, library)
             }
             .id(id)

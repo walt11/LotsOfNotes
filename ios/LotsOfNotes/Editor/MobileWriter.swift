@@ -967,16 +967,23 @@ final class MobileWriter: NSObject, ObservableObject, WKNavigationDelegate, WKSc
     }
 
     func openAfterFlush(_ target: WriterSheet) {
+        afterFlush { [self] note in
+            guard target != .markdown || note.markupLanguage == 1 || store?.sourceDraft(for:note.id) != nil
+            else { throw LibraryError.stale }
+            sheet = target
+        }
+    }
+
+    func afterFlush(_ action: @escaping (LibraryNote) throws -> Void) {
         guard let web, let store, let loaded, let privacy else { return }
         let expected = session
         Task {
             do {
                 _ = try await web.callAsyncJavaScript("await phoneWriter.flush(); return true",arguments:[:],in:nil,contentWorld:.page)
                 guard expected == session, let note = store.note(id:loaded.id),
-                      privacy.allows(noteID:note.id,notebookID:note.notebookID),
-                      target != .markdown || note.markupLanguage == 1 || store.sourceDraft(for:note.id) != nil
+                      privacy.allows(noteID:note.id,notebookID:note.notebookID)
                 else { throw LibraryError.stale }
-                sheet = target
+                try action(note)
             } catch { issue = error.localizedDescription }
         }
     }
