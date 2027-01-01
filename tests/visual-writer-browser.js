@@ -60,7 +60,7 @@ async function runVisualWriterRegression() {
         assert(control('more').offsetWidth,'missing overflow button at '+width);
         if (compactToolbar) {
           const bar = tools.getBoundingClientRect();
-          assert(!control('next') && [...tools.querySelectorAll('button')].every(b=>b.offsetWidth>=44),
+          assert(!control('next') && [...tools.querySelectorAll('button:not(.lon-depth)')].every(b=>b.offsetWidth>=44),
             'Touch toolbar hid a command or shrank its tap target at '+width);
           assert(q('.lon-style-field').getBoundingClientRect().left>=bar.left-1 &&
               control(width>=320?'redo':'attach').getBoundingClientRect().right<=bar.right+1,'first tools clipped at '+width);
@@ -73,6 +73,19 @@ async function runVisualWriterRegression() {
           }
         }
         if (!compactToolbar || width>=752) assert(tools.scrollWidth<=tools.clientWidth+1,'toolbar clipped at '+width);
+      }
+      assert(control('list-indent').hidden && control('list-outdent').hidden,'Depth buttons outside list');
+      open('<ul><li>First</li><li>Next</li></ul>');
+      rich.focus();
+      getSelection().collapse(rich.querySelector('li:last-child').firstChild,1);
+      document.dispatchEvent(new Event('selectionchange'));
+      for (const width of widths) {
+        host.style.width=width+'px';
+        for (const action of ['list-indent','list-outdent']) {
+          const rect=control(action).getBoundingClientRect(), bar=tools.getBoundingClientRect();
+          assert(rect.width>=(compactToolbar?44:30) && rect.left>=bar.left-1 && rect.right<=bar.right+1,
+            'Unreachable '+action+' at '+width);
+        }
       }
       host.style.width='390px';
       open('<p>Choose text</p>');

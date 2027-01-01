@@ -1011,6 +1011,47 @@ final class AttachmentWritingTests: XCTestCase {
         XCTAssertEqual(result as? String, "ok")
     }
 
+    func testContextualListDepthAndReopen() async throws {
+        let page = try await openEditor()
+        defer { page.close() }
+        let id = String(repeating:"c",count:32)
+        try await page.open(noteID:id, html:"<p>Intro</p><ul><li>Parent</li><li><strong>Child</strong></li><li>Sibling</li></ul>")
+        _ = try await page.web.callAsyncJavaScript("""
+            const rich = document.querySelector('.lon-rich');
+            const indent = document.querySelector('.lon-tools [aria-label="Indent"]');
+            const outdent = document.querySelector('.lon-tools [aria-label="Outdent"]');
+            const select = async el => {
+                rich.focus();
+                getSelection().collapse(el.firstChild,2);
+                await new Promise(requestAnimationFrame);
+                await new Promise(requestAnimationFrame);
+            };
+            await select(rich.querySelector('p'));
+            if (!indent.hidden || !outdent.hidden) throw Error('Tools outside list');
+            await select(rich.querySelector('li'));
+            if (indent.hidden || !indent.disabled || !outdent.disabled) throw Error('First row');
+            await select(rich.querySelector('strong'));
+            if (indent.disabled || indent.offsetWidth<44 || indent.getBoundingClientRect().right>innerWidth)
+                throw Error('Unreachable indent');
+            indent.click();
+            if (!rich.querySelector('li > ul > li > strong') || getSelection().focusOffset!==2 ||
+                getSelection().focusNode.data!=='Child' || outdent.disabled) throw Error('Nesting or caret');
+            outdent.click();
+            if (rich.querySelectorAll('ul > li').length!==3 || rich.querySelector('li ul') ||
+                !outdent.disabled || indent.disabled) throw Error('Return to parent level');
+            indent.click();
+            await phoneWriter.flush();
+            """,arguments:[:],in:nil,contentWorld:.page)
+        let html = try XCTUnwrap(page.bridge?.changes.last?["body"] as? String)
+        try await page.open(noteID:String(repeating:"d",count:32),html:"<p>Other</p>")
+        try await page.open(noteID:id,html:html)
+        let intact = try await page.web.evaluateJavaScript("""
+            document.querySelector('.lon-rich li > ul > li > strong')?.textContent==='Child' &&
+            document.querySelector('.lon-rich > ul > li:last-child')?.textContent==='Sibling'
+            """)
+        XCTAssertEqual(intact as? Bool,true,html)
+    }
+
     func testChecklistReturnInPackagedWebKit() async throws {
         try await runSharedWritingRegression(resource: "checklist-return-browser",
             entryPoint: "runChecklistReturnBrowserRegression", expectedReport: "empty-list exits")

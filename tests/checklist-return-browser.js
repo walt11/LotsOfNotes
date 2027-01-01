@@ -97,6 +97,30 @@ async function runChecklistReturnBrowserRegression(useDatabase = true) {
       id = await window.notesAPI.createNote(notebookId, title, source, 2);
       version = (await window.notesAPI.snapshot()).notes.find(note => note.id === id).updatedAt;
     }
+    open('<ul><li>Parent</li><li>Child<ul><li>Detail</li></ul></li><li>Next</li></ul><p>End</p>');
+    const indent = host.querySelector('.lon-list-indent'), outdent = host.querySelector('.lon-list-outdent');
+    place(body.querySelector('li'),0);
+    assert(!indent.hidden && indent.disabled && outdent.disabled,'Cannot nest before the first item');
+    place(body.querySelector('li:nth-child(2)').firstChild,2);
+    assert(indent.offsetWidth && !indent.disabled && outdent.disabled,'Depth controls missing');
+    indent.click();
+    assert(body.querySelector('li > ul > li > ul > li')?.textContent==='Detail' &&
+      getSelection().anchorNode.data==='Child' && getSelection().anchorOffset===2,'Indent lost subtree or caret');
+    open(editor.snapshot().body);
+    const child = body.querySelector('li > ul > li');
+    assert(child?.firstChild.data==='Child','Nested item did not reopen');
+    place(child.firstChild,2);
+    outdent.click();
+    assert(body.querySelector('li:nth-child(2) > ul > li')?.textContent==='Detail' &&
+      body.querySelector('li:nth-child(3)')?.textContent==='Next','Outdent lost children or reordered items');
+    place(body.querySelector('p').firstChild,0);
+    assert(indent.hidden && outdent.hidden,'Unexpected depth controls outside lists');
+    open(list('<li class="checked">Done<ul><li>Plain bullet</li></ul></li>'));
+    place(body.querySelector('li li').firstChild,2);
+    outdent.click();
+    open(editor.snapshot().body);
+    assert(body.querySelectorAll('input').length===1 && body.querySelector('input').checked &&
+      body.querySelector('li:nth-child(2)')?.textContent==='Plain bullet','Outdent turned a plain bullet into a task');
     open(source);
     verifyRows([['Completed', true], ['Pending', false]], 'Opening class-only checklist');
     assert(edits.length === 0 && editor.snapshot().body === source, 'Opening a checklist rewrote its source');

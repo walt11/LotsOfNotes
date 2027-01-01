@@ -666,6 +666,8 @@
     };
     const paths = {
       highlight:'M5 14 16 3l5 5-11 11-5-5ZM8 11l5 5M6 15l-4 5h5l2-2',
+      'list-indent':'M3 4h18M3 20h18M12 9h9M12 15h9M4 9l4 3-4 3',
+      'list-outdent':'M3 4h18M3 20h18M12 9h9M12 15h9M8 9l-4 3 4 3',
       bullets:'M9 6h12M9 12h12M9 18h12M3 6h1M3 12h1M3 18h1',
       numbers:'M10 6h11M10 12h11M10 18h11M3 5l2-1v5M2.5 15c0-3 4-3 4-.8 0 1.6-3 3.1-4 4.8h4',
       checklist:'M6 3h12q3 0 3 3v12q0 3-3 3H6q-3 0-3-3V6q0-3 3-3ZM7 12l3.5 3.5L17 9',
@@ -708,6 +710,9 @@
     addTool('numbers','Numbered list','primary');
     addTool('checklist','Checklist','primary');
     addTool('attach',compact ? 'Insert file, photo, scan or drawing' : 'Attach file','primary');
+    const outdent = addTool('list-outdent','Outdent','depth');
+    const indent = addTool('list-indent','Indent','depth');
+    indent.hidden = outdent.hidden = true;
     const undoButton = addTool('undo','Undo','primary');
     const redoButton = addTool('redo','Redo','primary');
     divider();
@@ -1483,6 +1488,7 @@
       readBadge.hidden = !compact || !guarded || !note;
       setToolbar(toolbarOpen);
       if (guarded) closeDialog();
+      indent.hidden = outdent.hidden = true;
       style.disabled = !editable;
       for (const button of tools.querySelectorAll('button'))
         button.disabled = !editable;
@@ -2777,7 +2783,7 @@
           commands.push(['paragraph','Paragraph style…']);
         for (const b of tools.querySelectorAll('.lon-tool')) {
           const action = b.dataset.writerAction;
-          if (b.offsetWidth || ['more','table'].includes(action)) continue;
+          if (b.hidden || b.offsetWidth || ['more','table'].includes(action)) continue;
           commands.push([action, b.getAttribute('aria-label')]);
         }
         if (callbacks.localLink) commands.push(['local-link','Link local file or folder…']);
@@ -2950,7 +2956,7 @@
       placeDialog(panel,'more');
     }
     const layoutKey = 'lots.editor.toolbar.v1';
-    const toolbarItems = [...tools.children].filter(item=>item!==more && !item.matches('.lon-divider'));
+    const toolbarItems = [...tools.children].filter(item=>item!==more && !item.matches('.lon-divider,.lon-depth'));
     const itemID = el=>el.dataset.writerAction || 'paragraph';
     const defaultLayout = toolbarItems.map(itemID);
     let layout = defaultLayout.slice();
@@ -3164,6 +3170,82 @@
         row.classList.remove('checked','lon-task-row');
       }
     }
+    // WebKit's native indent can create a UL beside its parent LI. Move whole
+    // rows instead so nested tasks, formatting and descendants stay together.
+    function selectedRows() {
+      const selection = getSelection();
+      if (!editable || !selection?.rangeCount) return;
+      const range = selection.getRangeAt(0);
+      function rowAt(node) {
+        const el = node.nodeType===1 ? node : node.parentElement;
+        if (!visual.contains(el) || el.closest('pre,summary,[contenteditable=false]')) return;
+        return listItemAt(el);
+      }
+      const first = rowAt(range.startContainer), last = rowAt(range.endContainer);
+      const list = first?.parentElement;
+      if (!list?.matches('ul,ol') || last?.parentElement!==list) return;
+      const previous = first.previousElementSibling;
+      const parent = list.parentElement;
+      return {first,last,list,previous:previous?.matches('li') ? previous : null,
+        parent:parent.matches('li') && parent.parentElement.matches('ol,ul') ? parent : null};
+    }
+    function showDepthButtons() {
+      const rows = selectedRows();
+      if (rows && indent.hidden) tools.scrollLeft = 0;
+      indent.hidden = outdent.hidden = !rows;
+      indent.disabled = !rows?.previous;
+      outdent.disabled = !rows?.parent;
+    }
+    function changeDepth(deeper) {
+      const rows = selectedRows();
+      if (!(deeper ? rows?.previous : rows?.parent)) return;
+      const {first,last,list,previous,parent} = rows;
+      const selection = getSelection();
+      const {anchorNode,anchorOffset,focusNode,focusOffset} = selection;
+      function sublist(row) {
+        const tail = row.lastElementChild;
+        if (tail?.localName===list.localName) return tail;
+        const child = document.createElement(list.localName);
+        row.append(child);
+        return child;
+      }
+      // A Joplin list-wide flag turns plain bullets into tasks on reopen.
+      // Existing tasks already have individual checkboxes in the editor.
+      function allowMixedRows(destination) {
+        if (destination.classList.contains('joplin-checklist') &&
+            [...destination.children].some(row=>row.matches('li') && !checklistBox(row)))
+          destination.classList.remove('joplin-checklist');
+      }
+      const moved = document.createDocumentFragment();
+      const after = last.nextElementSibling;
+      for (let row=first; row!==after;) {
+        const next = row.nextElementSibling;
+        moved.append(row);
+        row = next;
+      }
+      const destination = deeper ? sublist(previous) : parent.parentElement;
+      if (deeper) destination.append(moved);
+      else {
+        // Keep subsequent siblings below the promoted item in reading order.
+        if (after) {
+          const tail = sublist(last);
+          for (let row=after; row;) {
+            const next = row.nextElementSibling;
+            tail.append(row);
+            row = next;
+          }
+          allowMixedRows(tail);
+        }
+        parent.after(moved);
+        if (!list.children.length) list.remove();
+      }
+      allowMixedRows(destination);
+      selection.setBaseAndExtent(anchorNode,anchorOffset,focusNode,focusOffset);
+      remember();
+      updateBody();
+      reflect();
+    }
+
     function selectedListTasks(range) {
       const first = listItemAt(range.startContainer), last = listItemAt(range.endContainer);
       const atList = node=>node.matches?.('ul,ol');
@@ -3423,6 +3505,9 @@
         return;
       }
       restoreSelection();
+      if (action==='list-indent' || action==='list-outdent') return changeDepth(action==='list-indent');
+      if (action==='indent' && selectedRows()?.previous) return changeDepth(true);
+      if (action==='outdent' && selectedRows()?.parent) return changeDepth(false);
       const paint = /^paint-(ink|highlight)-(\d+)$/.exec(action);
       if (paint) {
         const value = palettes[paint[1]][Number(paint[2])]?.[1];
@@ -3645,6 +3730,7 @@
     function reflect() {
       if (!editable || !visual.contains(window.getSelection()?.anchorNode))
         return;
+      showDepthButtons();
       colorsAtSelection();
       for (const name of ['bold', 'italic', 'underline']) {
         tools.querySelector('[data-writer-action=' + name + ']')
@@ -3702,6 +3788,7 @@
       if (dialog && !dialog.contains(e.target) && !e.target.closest('.lon-tools,.lon-block-options'))
         closeDialog();
     });
+    title.addEventListener('focus',()=>{indent.hidden = outdent.hidden = true;});
     title.addEventListener('beforeinput', event => {
       if (event.isComposing || !['insertLineBreak','insertParagraph'].includes(event.inputType)) return;
       event.preventDefault();

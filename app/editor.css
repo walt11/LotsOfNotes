@@ -173,6 +173,19 @@
   min-height:44px;min-width:0;padding:0;overflow-x:auto;overflow-y:hidden;
   overscroll-behavior-x:contain;scrollbar-width:none;touch-action:pan-x pinch-zoom;
 }
+/* Keep nesting controls visible without pushing More off the right edge. */
+.lon-editor .lon-tools .lon-depth {order:-1;color:var(--le-accent);}
+.lon-desktop .lon-tools:has(.lon-depth:not([hidden])) {overflow-x:auto;scrollbar-width:none;}
+.lon-desktop .lon-tools:has(.lon-depth:not([hidden])) button {
+  width:clamp(30px,calc((100cqw - 138px) / 17),40px);
+}
+.lon-desktop .lon-tools:has(.lon-depth:not([hidden])) .lon-more {
+  position:sticky;inset-inline-end:0;background:var(--le-paper);
+}
+@container formatting (width < 648px) {
+  .lon-desktop .lon-tools:has(.lon-depth:not([hidden])) .lon-style {width:84px;}
+  .lon-desktop .lon-tools:has(.lon-depth:not([hidden])) .lon-divider {display:none;}
+}
 .lon-touch .lon-tools::-webkit-scrollbar {display:none;}
 /* Auto margins share spare space on iPad and collapse to zero on phones.
    Keep both ends of the row reachable even in a narrow split view. */

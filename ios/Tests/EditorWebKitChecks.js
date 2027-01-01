@@ -156,6 +156,34 @@ function run() {
         const language = footer.querySelector('.lon-code-language');
         assert(language.value==='python' && language.offsetHeight && footer.scrollWidth<=footer.clientWidth,
             'Phone language menu lost the Markdown hint or clipped the footer');
+        phoneWriter.open({id,title:'Depth',body:'<ol><li>First</li><li><input type="checkbox" checked>Second</li><li>Third</li></ol><p>End</p>',
+            markupLanguage:2,readOnly:false,generation:'depth'});
+        const deeper=tools.querySelector('[aria-label="Indent"]'), shallower=tools.querySelector('[aria-label="Outdent"]');
+        rich.focus();
+        const rows=rich.querySelectorAll('li');
+        getSelection().setBaseAndExtent(rows[2].firstChild,3,rows[1].lastChild.firstChild || rows[1].lastChild,1);
+        await new Promise(done=>setTimeout(done,50));
+        assert(!deeper.hidden && !deeper.disabled && shallower.disabled,'List depth selection');
+        const tapDepth=button=>{
+            const rect=button.getBoundingClientRect();
+            const points=[{clientX:rect.left+22,clientY:rect.top+22}];
+            for (const type of ['touchstart','touchend']) {
+                const event=new Event(type,{bubbles:true,cancelable:true});
+                Object.defineProperties(event,{touches:{value:type==='touchend'?[]:points},changedTouches:{value:points}});
+                button.dispatchEvent(event);
+            }
+        };
+        tapDepth(deeper);
+        assert(rich.querySelectorAll('li > ol > li').length===2 && rich.querySelector('li > ol input:checked') &&
+            getSelection().anchorNode===rows[2].firstChild && document.activeElement===rich,'Touch indent lost tasks, selection or focus');
+        tapDepth(shallower);
+        assert(!rich.querySelector('li ol') && rich.querySelectorAll('ol > li').length===3,'Touch outdent');
+        tools.querySelector('.lon-undo').click();
+        assert(rich.querySelectorAll('li > ol > li').length===2,'Undo list depth');
+        tools.querySelector('.lon-redo').click();
+        assert(!rich.querySelector('li ol') && rich.querySelector('input:checked'),'Redo list depth');
+        title.focus();
+        assert(deeper.hidden && shallower.hidden,'List controls stayed in the title');
         phoneWriter.open({id,title:'Formatting',body:'<p>Select these words</p>',markupLanguage:2,readOnly:false,generation:'format'});
         const selected=document.createRange();
         selected.setStart(rich.firstChild.firstChild,7);selected.setEnd(rich.firstChild.firstChild,12);

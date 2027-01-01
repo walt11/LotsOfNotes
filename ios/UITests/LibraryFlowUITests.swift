@@ -769,7 +769,14 @@ final class LibraryFlowUITests: XCTestCase {
         }
         pressReturn()
         XCTAssertTrue(boxes.element(boundBy:1).waitForExistence(timeout:15))
+        let indent = app.webViews.buttons["Indent"], outdent = app.webViews.buttons["Outdent"]
+        XCTAssertTrue(indent.waitForExistence(timeout: 10))
+        XCTAssertTrue(indent.isEnabled)
+        indent.tap()
+        XCTAssertTrue(outdent.isEnabled)
         enterLine("Charger")
+        outdent.tap()
+        XCTAssertFalse(outdent.isEnabled)
         pressReturn()
         // WebKit publishes the new accessibility tree after the key event.
         let third = boxes.element(boundBy: 2)

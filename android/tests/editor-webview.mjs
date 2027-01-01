@@ -175,8 +175,23 @@ try{
     gesture('touchend',0);
     if(Number(paper.style.zoom)!==0.75 || d.querySelector('.lon-tools').style.zoom)
         throw Error('Android pinch did not zoom only the note');
+    const nested=await lib.note(book.id,'List depth','<ul><li>Parent</li><li>Child</li></ul>');
+    await w.openNote(nested);
+    const rich=d.querySelector('#lots-app .lon-rich');
+    rich.focus();
+    w.getSelection().collapse(rich.querySelector('li:last-child').firstChild,2);
+    d.dispatchEvent(new w.Event('selectionchange'));
+    const indent=d.querySelector('.lon-tools .lon-list-indent'),outdent=d.querySelector('.lon-tools .lon-list-outdent');
+    if(indent.hidden||indent.disabled||!outdent.disabled)throw Error('Android list toolbar');
+    indent.click();
+    await w.flush();
+    if(!lib.get(nested.id).body.includes('<ul><li>Child</li></ul>') || outdent.disabled)
+        throw Error('Android nested item save');
+    outdent.click();
+    await w.flush();
+    if(rich.querySelector('li ul') || !outdent.disabled)throw Error('Android outdent');
     frameTest.remove();
-    return 'PASS Android settings font selection, preview and reopening (memory bridge), '+checked+' preference choices, restore and undo, nested notebooks, a merge that keeps photo edits, pins, Quick Access, combined search and library reload';
+    return 'PASS Android list depth, settings font selection, preview and reopening (memory bridge), '+checked+' preference choices, restore and undo, nested notebooks, a merge that keeps photo edits, pins, Quick Access, combined search and library reload';
  })()`)
  console.log(result)
 }finally{socket?.close();adb('forward','--remove','tcp:'+port)}
