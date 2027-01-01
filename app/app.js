@@ -1818,15 +1818,37 @@
     }
     return parts.join(' / ');
   }
-  function notebookOptions(selected, rootOption = false, moving = false) {
+  function notebookOptions(selected, rootOption = false) {
     return (rootOption ? '<option value="">Top level</option>' : '') +
         state.notebooks.filter(b => !b.readOnly && !b.privacyLocked)
             .map(b => [b, notebookPath(b.id)])
             .sort((a, b) => inboxFirst(a[0],b[0]) || a[1].localeCompare(b[1]))
             .map(
                 ([b, name]) => '<option value="' + escape(b.id) + '" ' +
-                    (b.id === selected ? 'selected' : '') + '>' + escape(name) + (moving && organization.scope(b.id) ? " · Shared" : "") + '</option>')
+                    (b.id === selected ? 'selected' : '') + '>' + escape(name) + '</option>')
             .join('');
+  }
+  function moveDialog(title, description, choices, current, onMove, topLevel = false) {
+    const items = choices.slice().sort((a,b) => inboxFirst(a,b) || a.title.localeCompare(b.title))
+        .map(b => ({id:b.id, title:pretty(b.title), parent:b.parentId, path:notebookPath(b.id,true),
+                    shared:Boolean(organization.scope(b.id))}));
+    if (topLevel) items.unshift({id:'',title:'Top level',path:'Top level'});
+    let selection;
+    const close = modal(title, description + '<div data-move-tree></div><p data-destination-path aria-live="polite"></p>',
+        'Move', async () => {
+          if (!selection || selection.id === current) throw Error('Select a destination.');
+          await onMove(selection.id);
+        });
+    const form = $('.ln-dialog');
+    const submit = form.querySelector('[type=submit]');
+    submit.disabled = true;
+    const search = window.LotsMoveTree(form.querySelector('[data-move-tree]'),items,current,b => {
+      selection = b;
+      form.querySelector('[data-destination-path]').textContent = b ? 'Move to ' + b.path : '';
+      submit.disabled = !b;
+    },true);
+    search.focus();
+    return close;
   }
   async function moveWithReview(id, target, done) {
     await drafts.flush(id);
@@ -3040,15 +3062,13 @@
         if (!target || !privateNotebook(target)) return;
         const tree = notebookTree(target.id);
         const choices = state.notebooks.filter(b => !tree.has(b.id) && privateNotebook(b));
-        return modal('Move notebook',treeSummary(tree)+'<label for="ln-parent">Move '+escape(target.title)+' to</label>'+
-          '<select name="parent" id="ln-parent"><option value="">Top level</option>'+
-          choices.map(b=>'<option value="'+escape(b.id)+'" '+(target.parentId===b.id?'selected':'')+'>'+escape(notebookPath(b.id))+'</option>').join('')+
-          '</select><p>Notebooks without a space assignment inherit the new parent’s space.</p>','Move',async data=>{
-            const parent=String(data.get('parent') || '');
+        return moveDialog('Move notebook',treeSummary(tree)+
+          '<p>Move “'+escape(target.title)+'”. Notebooks without a space assignment inherit the new parent’s space.</p>',
+          choices,target.parentId || '',async parent=>{
             if(parent && !choices.some(b=>b.id===parent)) throw Error('Select an available notebook.');
             await api.moveNotebook(target.id,parent,target.parentId||'');
             await refresh(); await openAppLink('notebook',target.id);
-          });
+          },true);
       }
       case 'book-space':
         if (book(state.book)) {
@@ -3622,12 +3642,8 @@
       case 'move':
         if (!n || n.readOnly)
           return;
-        return modal(
-            'Move note',
-            '<p>Moving changes the home notebook. To keep the current home, choose Add to notebooks.</p><label for="ln-to">Notebook</label><select name="to" id="ln-to">' +
-                notebookOptions(n.notebookId, false, true) + '</select>',
-            'Move', async data => {
-              const target = String(data.get('to'));
+        return moveDialog('Move note','<p>Currently in '+escape(notebookPath(n.notebookId,true))+'</p>',
+            state.notebooks.filter(b => !b.readOnly && !b.privacyLocked),n.notebookId,async target => {
               const location = {...currentLocation(), ...capturePosition()}, space = state.spaceId;
               await moveWithReview(n.id, target, async (live, sameAccess) => {
                 selectView('book', target);

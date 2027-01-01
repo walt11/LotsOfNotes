@@ -88,6 +88,41 @@ async function runVisualWriterRegression() {
         }
       }
       host.style.width='390px';
+      {
+        open('<p><span style="font-family:Georgia;font-size:22px;color:#226cb0;background-color:#ffe49a"><b><u>Source</u></b></span></p>');
+        rich.focus();
+        getSelection().selectAllChildren(rich.querySelector('u'));
+        document.dispatchEvent(new Event('selectionchange'));
+        control('more').click();
+        const brush=q('.lon-format-menu [data-writer-action="copy-format"]');
+        assert(brush && !brush.hidden,'copy formatting missing from More');
+        const original=editor.snapshot().body;
+        brush.click();
+        assert(editor.snapshot().body===original,'copy formatting edited the source');
+        open('<p><i><s>Keep Target</s></i> <a href="https://example.org/">Link</a> End</p>');
+        const first=rich.querySelector('s').firstChild, link=rich.querySelector('a');
+        rich.focus();
+        getSelection().setBaseAndExtent(first,5,link.firstChild,4);
+        document.dispatchEvent(new Event('selectionchange'));
+        control('more').click();
+        const paste=q('.lon-format-menu [data-writer-action="paste-format"]');
+        assert(paste && !paste.disabled,'paste formatting not enabled');
+        paste.click();
+        const verifyBrush=()=>{
+          const target=[...rich.querySelectorAll('span')].find(s=>s.textContent==='Target');
+          assert(rich.textContent==='Keep Target Link End' && rich.querySelector('s').textContent==='Keep ' &&
+            target && !target.closest('i,s') && target.style.fontFamily==='Georgia' && target.style.fontSize==='22px' &&
+            target.style.backgroundColor && target.style.color && +getComputedStyle(target).fontWeight>=600 &&
+            target.style.textDecoration.includes('underline') && rich.querySelector('a span')?.style.fontSize==='22px' &&
+            rich.querySelector('a').dataset.lonHref==='https://example.org/', 'formatting failed: '+rich.innerHTML);
+        };
+        verifyBrush();
+        editor.undo();
+        assert(rich.querySelector('s').textContent==='Keep Target','format paste not one undo');
+        editor.redo();
+        open(editor.snapshot().body);
+        verifyBrush();
+      }
       open('<p>Choose text</p>');
       rich.focus();
       getSelection().setBaseAndExtent(rich.firstChild.firstChild,0,rich.firstChild.firstChild,6);

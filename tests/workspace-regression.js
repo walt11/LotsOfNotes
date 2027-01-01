@@ -351,8 +351,9 @@ async function runWorkspaceRegression(phase) {
     await wait(atHome,'Undo drag did not restore the home notebook');
     await openNote(linked);
     await action('note-menu'); await action('move');
-    $('#ln-to').value = dest;
-    $('#ln-to').closest('form').requestSubmit();
+    const destination = $('.lm-book[data-destination="'+dest+'"]');
+    destination.click();
+    destination.closest('form').requestSubmit();
     await wait(async () => (await api.snapshot()).notes.find(n => n.title === linked)?.notebookId === dest,
         'Move from the note menu failed');
     await click('.ln-bookrow [data-book-id="' + dest + '"]');

@@ -16,7 +16,7 @@ assets="$work/assets"
 mkdir -p "$work/classes" "$work/dex" "$assets" "$work/res"
 cp -R android/res/ "$work/res/"
 cp -R app/covers "$assets/"
-cp app/{editor,attachments,table-editor,find-replace}.{js,css} app/{saved-searches,media,conflict-compare,portable-format,markdown,popovers,inspector,formula,xps,code-syntax}.js app/vendor/* app/privacy-policy.txt "$assets/"
+cp app/{move-tree,editor,attachments,table-editor,find-replace}.{js,css} app/{saved-searches,media,conflict-compare,portable-format,markdown,popovers,inspector,formula,xps,code-syntax}.js app/vendor/* app/privacy-policy.txt "$assets/"
 cp ios/LotsOfNotes/Editor/{PhoneWriter.js,PhoneWriter.css,Vendor/*} android/web/* "$assets/"
 python3 - "$assets" <<'PY'
 import sys,json
@@ -27,9 +27,9 @@ marker='<script defer src="marked.min.js">'
 shell='<main id="lots-app"></main>'
 assert marker in html and shell in html and 'img-src data:' in html
 html=html.replace("img-src data:", "img-src 'self' data:")
-html=html.replace(marker, '<link rel="stylesheet" href="mobile.css"><script defer src="bridge.js"></script>'+marker)
+html=html.replace(marker, '<link rel="stylesheet" href="mobile.css"><link rel="stylesheet" href="move-tree.css"><script defer src="bridge.js"></script>'+marker)
 html=html.replace(shell,Path('android/web/shell.html').read_text())
-scripts=['saved-searches','capture','widgets','portable','encryption','conflict-compare','portable-format','config','model','background','mobile','sharing']
+scripts=['move-tree','saved-searches','capture','widgets','portable','encryption','conflict-compare','portable-format','config','model','background','mobile','sharing']
 tags=''.join(f'<script defer src="{name}.js"></script>' for name in scripts)
 (out/'index.html').write_text(html.replace('</head>', tags+'</head>'))
 covers=sorted(p.stem for p in (out/'covers').glob('*.webp'))

@@ -632,6 +632,42 @@ final class LibraryFlowUITests: XCTestCase {
     }
 
     @MainActor
+    func testFontSheetWithTouchSelection() {
+        let app = newLibrary()
+        let compose = app.buttons["library.newNote"]
+        XCTAssertTrue(compose.waitForExistence(timeout:20))
+        compose.tap()
+        let web = app.webViews.firstMatch
+        func element(_ label:String) -> XCUIElement {
+            web.descendants(matching:.any).matching(NSPredicate(format:"label == %@",label)).firstMatch
+        }
+        let body = element("Note contents")
+        XCTAssertTrue(body.waitForExistence(timeout:20))
+        body.tap()
+        body.typeText("Selected words")
+        body.coordinate(withNormalizedOffset:.zero).withOffset(CGVector(dx:35,dy:14)).doubleTap()
+        let font = element("Font and size")
+        let checklist = web.buttons["Checklist"]
+        let left = app.coordinate(withNormalizedOffset:.zero)
+            .withOffset(CGVector(dx:web.frame.minX+20,dy:checklist.frame.midY))
+        let right = left.withOffset(CGVector(dx:web.frame.width-82,dy:0))
+        for _ in 0..<3 where !font.isHittable {
+            right.press(forDuration:0.05,thenDragTo:left)
+        }
+        XCTAssertTrue(font.isHittable)
+        font.tap()
+        let plus = web.buttons["Increase font size"]
+        XCTAssertTrue(plus.waitForExistence(timeout:10))
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout:8))
+        plus.tap()
+        XCTAssertFalse(app.keyboards.firstMatch.exists)
+        let apply = web.buttons["Apply"]
+        XCTAssertTrue(apply.isEnabled)
+        apply.tap()
+        XCTAssertTrue(plus.waitForNonExistence(timeout:5))
+    }
+
+    @MainActor
     func testDeleteAndRestoreNotebook() {
         let app = newLibrary()
         let options = app.buttons["library.listOptions"]
@@ -679,11 +715,15 @@ final class LibraryFlowUITests: XCTestCase {
     @MainActor
     func testCreateNotebookAndMoveNote() throws {
         let app = newLibrary()
-        func addNotebook(_ name: String) {
+        func addNotebook(_ name: String, nested:Bool = false) {
             let options = app.buttons["library.listOptions"]
             XCTAssertTrue(options.waitForExistence(timeout: 12))
             options.tap()
-            app.buttons["New notebook"].tap()
+            if nested {
+                app.buttons["Notebook actions"].tap()
+                app.buttons["Organize"].tap()
+            }
+            app.buttons[nested ? "New subnotebook" : "New notebook"].tap()
             let field = app.textFields["Notebook name"]
             XCTAssertTrue(field.waitForExistence(timeout: 5))
             field.tap()
@@ -703,17 +743,26 @@ final class LibraryFlowUITests: XCTestCase {
         XCTAssertTrue(row.waitForExistence(timeout: 10))
         XCTAssertTrue(row.label.contains("Fieldwork"), row.label)
         addNotebook("Equipment")
+        addNotebook("Lenses", nested:true)
         showScope("all", in: app)
         XCTAssertTrue(row.waitForExistence(timeout: 10))
         row.tap()
         app.buttons["library.noteActions"].tap()
         app.buttons["Move to Notebook"].tap()
-        let target = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Equipment")).firstMatch
+        let target = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Lenses")).firstMatch
+        let expand = app.buttons["Expand Equipment"]
+        XCTAssertTrue(expand.waitForExistence(timeout:10))
+        XCTAssertFalse(target.exists)
+        expand.tap()
+        XCTAssertTrue(target.waitForExistence(timeout:5))
+        app.buttons["Collapse Equipment"].tap()
+        XCTAssertTrue(target.waitForNonExistence(timeout:5))
+        expand.tap()
         XCTAssertTrue(target.waitForExistence(timeout: 10), app.debugDescription)
         target.tap()
         showList(app)
         let moved = app.buttons.matching(NSPredicate(
-            format: "identifier BEGINSWITH %@ AND label CONTAINS %@ AND label CONTAINS %@", "library.note.", "Site sample", "Equipment"
+            format: "identifier BEGINSWITH %@ AND label CONTAINS %@ AND label CONTAINS %@", "library.note.", "Site sample", "Lenses"
         )).firstMatch
         XCTAssertTrue(moved.waitForExistence(timeout: 10))
         moved.press(forDuration: 1)

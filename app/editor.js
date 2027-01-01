@@ -595,6 +595,7 @@
     const b = plain('button', 'lon-tool ' + cls, typeof glyph==='string'?shortcut(glyph):glyph);
     b.type = 'button';
     b.dataset.writerAction = action;
+    if (action === 'paste-format') b.disabled = !copiedFormat;
     b.setAttribute('aria-label', label);
     b.title = label;
     return b;
@@ -614,6 +615,10 @@
       return Object.hasOwn(values,name) ? String(values[name]) : raw;
     });
   }
+  // The format brush contains only CSS values. It never reads or replaces the
+  // system clipboard, and no text or DOM nodes survive a change of notes.
+  let copiedFormat = null;
+  window.addEventListener('lots-privacy-change', () => { copiedFormat = null; });
   function mount(host, callbacks = {}) {
     const capabilities = callbacks.capabilities || {};
     const compact = !!callbacks.compactToolbar;
@@ -1268,10 +1273,11 @@
         [year,month,day].join('-'), [year,month,day].join('/'), format({timeStyle:'short',hourCycle:'h23'})
       ];
     }
+    const formatBrush = [['copy-format','Copy Formatting'],['paste-format','Paste Formatting']];
     const formatGroups = {
       headings: [...Array.from({length:6},(_,i)=>['h'+(i+1),'Heading '+(i+1)]),['body','Body']],
       format: [['bold','Bold'],['italic','Italic'],['underline','Underline'],['strike','Strikethrough'],
-        ['subscript','Subscript'],['superscript','Superscript']],
+        ['subscript','Subscript'],['superscript','Superscript'],...formatBrush],
       lists: [['checklist','Checklist'],['bullets','Bullet list'],['numbers','Number list'],
         ['indent','Indent'],['outdent','Outdent'],['toggle-task','Toggle checklist item']],
       alignment: [['left','Left'],['center','Center'],['right','Right'],['justify','Full justification']],
@@ -2322,7 +2328,51 @@
       }
       return runs;
     }
-    function applyFont(styles) {
+    function copyFormatting() {
+      remember();
+      const range = savedRange;
+      const run = range && !range.collapsed && fontRuns(range)[0];
+      const node = run?.node || (range?.collapsed && range.startContainer);
+      const el = node && (node.nodeType === 3 ? node.parentElement : node);
+      if (!el || !visual.contains(el) || el.closest(excluded)) {
+        status.textContent = 'Select text to copy its formatting.';
+        return;
+      }
+      const current = getComputedStyle(el);
+      // Resolve emphasis and size, but never freeze the theme's text or paper colors.
+      const styles = {fontFamily:current.fontFamily, fontSize:parseFloat(current.fontSize).toFixed(2)+'px',
+        fontWeight:current.fontWeight, fontStyle:current.fontStyle};
+      const decoration = new Set();
+      for (let n=el; n && n!==visual; n=n.parentElement) {
+        const css = getComputedStyle(n);
+        if (!styles.color) styles.color = color(n.style.color || (n.matches('font[color]') && n.getAttribute('color')));
+        if (!styles.backgroundColor) styles.backgroundColor = color(n.style.backgroundColor ||
+            (n.localName==='mark' && css.backgroundColor));
+        if (n.matches('li,td,th,details,blockquote')) break;
+        for (const line of css.textDecorationLine.split(' ')) {
+          if (line==='line-through' || line==='underline') decoration.add(line);
+        }
+      }
+      styles.textDecoration = [...decoration].join(' ');
+      copiedFormat = styles;
+      status.textContent = 'Formatting copied';
+    }
+    // Split formatting wrappers on both sides of a selected text run. Removing
+    // just an inner style cannot undo an ancestor's underline or highlight.
+    function stripRunFormatting(node) {
+      while (node.parentElement.matches('b,strong,i,em,u,s,strike,del,mark,font,sub,sup,span') &&
+          !node.parentElement.matches('[id],[data-lon-anchor],[data-lon-image],[data-lon-resource],[dir]')) {
+        const wrapper = node.parentElement;
+        if (node.nextSibling) {
+          const right = wrapper.cloneNode(false);
+          while (node.nextSibling) right.append(node.nextSibling);
+          wrapper.after(right);
+        }
+        wrapper.after(node);
+        if (!wrapper.hasChildNodes()) wrapper.remove();
+      }
+    }
+    function applyFont(styles, replace = false) {
       restoreSelection();
       const selection = getSelection();
       if (!selection.rangeCount || !visual.contains(selection.getRangeAt(0).commonAncestorContainer)) return;
@@ -2341,8 +2391,9 @@
       for (const run of runs) {
         if (run.to < run.node.length) run.node.splitText(run.to);
         if (run.from) run.node = run.node.splitText(run.from);
+        if (replace) stripRunFormatting(run.node);
         let span = run.node.parentElement;
-        if (span.localName !== 'span' || span.childNodes.length !== 1) {
+        if (replace || span.localName !== 'span' || span.childNodes.length !== 1) {
           span = plain('span');
           run.node.replaceWith(span);
           span.append(run.node);
@@ -2358,6 +2409,7 @@
     function fontDialog() {
       remember();
       closeDialog();
+      const selectionAtOpen = savedRange;
       const panel = plain('form','lon-link-dialog lon-font-dialog');
       panel.setAttribute('role','dialog');
       panel.setAttribute('aria-label','Font and size');
@@ -2386,16 +2438,23 @@
       const initial = family.value;
       Object.assign(size,{type:'number',min:'8',max:'96',step:'1',placeholder:String(Math.round(parseFloat(current.fontSize)))});
       faceLabel.append(family);
+      size.setAttribute('aria-label','Font size in pixels');
+      family.setAttribute('aria-label','Font family');
       sizeLabel.append(size);
       const cancel = plain('button','','Cancel'), apply = plain('button','lon-add','Apply');
       cancel.type = 'button';
-      cancel.onclick = () => {closeDialog();restoreSelection();};
+      cancel.onclick = () => {
+        if (panel !== dialog) return;
+        closeDialog();
+        savedRange = selectionAtOpen;
+        restoreSelection();
+      };
       apply.type = 'submit';
       const choices = () => ({
         ...(family.value && family.value !== initial && {fontFamily:family.value === '-apple-system' ? family.value : familyCSS(family.value)}),
         ...(size.value && {fontSize:size.value+'px'})
       });
-      panel.oninput = () => {
+      panel.onchange = panel.oninput = () => {
         sample.style.fontFamily = choices().fontFamily || current.fontFamily;
         sample.style.fontSize = size.value && size.validity.valid ? size.value+'px' : current.fontSize;
         apply.disabled = !Object.keys(choices()).length || !size.validity.valid;
@@ -2405,13 +2464,48 @@
         if (dialog !== panel || !editable || apply.disabled || !panel.checkValidity()) return;
         const styles = choices();
         closeDialog();
+        savedRange = selectionAtOpen;
         applyFont(styles);
       };
       panel.append(faceLabel,sizeLabel,sample,cancel,apply);
-      editBar.prepend(panel);
       panel.oninput();
-      placeDialog(panel,'font');
-      if (!compact) family.focus({preventScroll:true});
+      if (!compact) {
+        editBar.prepend(panel);
+        placeDialog(panel,'font');
+        family.focus({preventScroll:true});
+        return;
+      }
+      // A touch keyboard and the native family picker both resize WKWebView.
+      // Keep the controls independent of the moving toolbar and take the
+      // selection handles out of the hit-test path until Apply or Cancel.
+      const sheet = plain('dialog','lon-font-sheet');
+      sheet.setAttribute('aria-label','Font and size');
+      panel.removeAttribute('role');
+      panel.tabIndex = -1;
+      panel.autofocus = true;
+      const steps = plain('div','lon-font-steps');
+      for (const delta of [-1,1]) {
+        const step = plain('button','',delta < 0 ? 'A−' : 'A+');
+        step.type = 'button';
+        step.setAttribute('aria-label',delta < 0 ? 'Decrease font size' : 'Increase font size');
+        step.onclick = () => {
+          const px = Number(size.value || size.placeholder);
+          size.value = String(Math.max(8,Math.min(96,px+delta)));
+          panel.oninput();
+        };
+        steps.append(step);
+      }
+      panel.append(steps);
+      sheet.append(panel);
+      root.append(sheet);
+      if (visual.contains(document.activeElement) || document.activeElement === title)
+        document.activeElement.blur();
+      if (visual.contains(getSelection().anchorNode)) getSelection().removeAllRanges();
+      sheet.oncancel = e => { e.preventDefault(); cancel.click(); };
+      sheet.onclick = e => { if (e.target === sheet) cancel.click(); };
+      detachDialog = () => { sheet.close(); sheet.remove(); };
+      sheet.showModal();
+      panel.focus({preventScroll:true});
     }
     function linkDialog(video=false,target=null) {
       remember();
@@ -2784,7 +2878,7 @@
         }
       } else if (kind === 'more') {
         const context=contextualActions();
-        const commands = [...context,['strike','Strikethrough'],['section','Collapsible section'],
+        const commands = [...context,...formatBrush,['strike','Strikethrough'],['section','Collapsible section'],
           ['internal-link','Link to note…'],['datetime','Date and time'],['behavior','Editor preferences'],...extraCommands];
         // Desktop controls hidden by the pane width stay reachable in More.
         if (!style.offsetWidth)
@@ -2805,7 +2899,7 @@
           ['section', 'Collapsible section'], ['formula', 'TeX formula (⇧⌘M)'], ['code', 'Code block'],
           ['datetime', 'Date and time'], ['internal-link', 'Link to note…'], ['clear-format', 'Clear formatting']);
         const groups = new Map();
-        const quick = new Set([...context.map(([id])=>id),'strike','section','internal-link','datetime','table']);
+        const quick = new Set([...context.map(([id])=>id),'copy-format','paste-format','strike','section','internal-link','datetime','table']);
         for (const [action,label] of new Map(commands)) {
           if (!allowed(action)) continue;
           const b = tool(action, label, label);
@@ -3520,6 +3614,12 @@
         showFormatMenu(action);
         return;
       }
+      if (action === 'copy-format') return copyFormatting();
+      if (action === 'paste-format') {
+        if (!copiedFormat) return;
+        remember();
+        return applyFont(copiedFormat,true);
+      }
       if (action === 'font') return fontDialog();
       if (action==='local-link' && callbacks.localLink) {
         const source=note.id;
@@ -3818,7 +3918,7 @@
         command(b.dataset.writerAction, b);
     });
     root.addEventListener('pointerdown', e => {
-      if (dialog && !dialog.contains(e.target) && !e.target.closest('.lon-tools,.lon-block-options'))
+      if (dialog && !dialog.contains(e.target) && !e.target.closest('.lon-tools,.lon-block-options,.lon-font-sheet'))
         closeDialog();
     });
     title.addEventListener('focus',()=>{indent.hidden = outdent.hidden = true;});

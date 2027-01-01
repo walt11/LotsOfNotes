@@ -267,6 +267,20 @@ async function runDesktopLibraryRegression(ui, assert) {
   const late=refresh('fresh'); findNote(ids(6)); await late; await overtaken;
   assert(state.selected===ids(6),'a late refresh replaced the note opened by the user');
   Object.assign(api,{snapshot:originalSnapshot,createNote});
+  selectView('book','b2');
+  await act('move-book');
+  const parentPicker = $('.lm-tree');
+  parentPicker.querySelector('[aria-label="Expand Projects"]').click();
+  assert(parentPicker.querySelector('[data-destination=b1]:disabled') &&
+      !parentPicker.querySelector('[data-destination=b2]') &&
+      !parentPicker.querySelector('[data-destination=b3]'),'current parent and cycle guards');
+  parentPicker.querySelector('[data-destination=""]').click();
+  assert(!$('.ln-dialog [type=submit]').disabled,'returning a notebook to the top level');
+  const filter=parentPicker.querySelector('input');
+  filter.value='Unknown'; filter.dispatchEvent(new Event('input'));
+  assert($('.ln-dialog [type=submit]').disabled && parentPicker.textContent.includes('No matches'),
+      'search cannot submit a hidden previous destination');
+  $('.ln-dialog [data-cancel]').click();
   books.push({id:'team',title:'Team',shareId:'share1',shared:true});
   await refresh();
   findNote(ids(5));
@@ -274,9 +288,18 @@ async function runDesktopLibraryRegression(ui, assert) {
   api.saveNote=async (...args)=>moves.push(args);
   async function chooseTeam() {
     await act('move');
-    const picker=$('#ln-to');
+    const picker=$('.lm-tree');
     assert(picker && picker.textContent.includes('Team · Shared'),'writable shared destination');
-    picker.value='team';
+    const branch=picker.querySelector('[aria-label="Expand Projects"]');
+    assert(branch && !picker.querySelector('[data-destination=b1]'),'move branches start collapsed');
+    branch.click();
+    assert(picker.querySelector('[data-destination=b1]') && !picker.querySelector('[data-destination=b2]'),'one level at a time');
+    const search=picker.querySelector('input');
+    search.value='Inspection'; search.dispatchEvent(new Event('input'));
+    assert(picker.querySelector('[data-destination=b4]')?.textContent.includes('Projects'),'search through collapsed paths');
+    search.value=''; search.dispatchEvent(new Event('input'));
+    assert(picker.querySelector('[data-destination=b1]') && !picker.querySelector('[data-destination=b2]'),'search preserves disclosure');
+    picker.querySelector('[data-destination=team]').click();
     $('.ln-dialog [type=submit]').click();
     await new Promise(done=>setTimeout(done,30));
     assert($('.ln-dialog').textContent.includes('attachments') && !moves.length,'review before sharing attachments');

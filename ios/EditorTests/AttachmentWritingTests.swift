@@ -504,6 +504,12 @@ final class AttachmentWritingTests: XCTestCase {
             await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
             button.click();
             const dialog = document.querySelector('.lon-font-dialog');
+            if (!dialog.closest('dialog[open]') || document.activeElement===rich) throw Error('Keyboard focus retained');
+            dialog.querySelector('input').focus();
+            button.closest('.lon-tools').scrollLeft=0;
+            window.dispatchEvent(new Event('resize'));
+            await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+            if (!dialog.isConnected || document.activeElement!==dialog.querySelector('input')) throw Error('Lost font dialog on resize');
             dialog.querySelector('select').value='Georgia';
             dialog.querySelector('input').value='22';
             dialog.dispatchEvent(new Event('input'));

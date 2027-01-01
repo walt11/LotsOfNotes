@@ -445,3 +445,13 @@
 .lon-touch .lon-block-options::before {
   content:"";position:absolute;inset:-8px;
 }
+
+/* Let the touch font sheet follow the visible editor, independent of toolbar scrolling. */
+.lon-touch dialog.lon-font-sheet {padding:0;border:0;background:transparent;width:min(360px,94vw);max-width:94vw;max-height:90dvh;margin:auto;overflow:visible}
+.lon-touch .lon-font-sheet::backdrop {background:rgba(0,0,0,.28)}
+.lon-touch .lon-font-sheet .lon-font-dialog {position:relative;inset:auto;width:100%;max-height:90dvh;outline:none;padding:16px;gap:12px}
+.lon-touch .lon-font-sheet .lon-font-dialog :is(select,input,button) {min-height:44px;font-size:16px}
+.lon-touch .lon-font-sheet .lon-font-dialog button {min-width:80px}
+.lon-touch .lon-font-steps {display:flex;order:-1;gap:4px;margin-right:auto}
+.lon-touch .lon-font-sheet .lon-font-dialog .lon-font-steps button {min-width:44px;padding:4px}
+.lon-touch .lon-font-sheet .lon-font-dialog > label,.lon-touch .lon-font-sheet .lon-font-sample {order:-2}

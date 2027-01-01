@@ -199,9 +199,22 @@ try{
         btn.click();
         await new Promise(r=>setTimeout(r,70));
     };
+    w.actions(lib.get(book.id));
+    await clickMenu('Move to notebook');
+    if(!d.querySelector('#sheet [data-destination=""]') || d.querySelector('#sheet [data-destination="'+book.id+'"]'))
+        throw Error('Move notebook top level or cycle guard');
+    await clickMenu('Done');
     w.actions(lib.get(nested.id));
     await clickMenu('Move to notebook');
     if(d.querySelector('#sheet').textContent.includes('Read only'))throw Error('Read-only move offered');
+    if(d.querySelector('#sheet [data-destination="'+book.id+'"]'))throw Error('Move tree started expanded');
+    d.querySelector('#sheet [aria-label="Expand Fieldwork"]').click();
+    if(!d.querySelector('#sheet [data-destination="'+book.id+'"]:disabled'))throw Error('Current parent not marked');
+    d.querySelector('#sheet [aria-label="Collapse Fieldwork"]').click();
+    const search=d.querySelector('#sheet .lm-tree input');
+    search.value='Hills';search.dispatchEvent(new w.Event('input'));
+    if(!d.querySelector('#sheet .lm-book').textContent.includes('Fieldwork › Hills'))throw Error('Nested path search');
+    search.value='';search.dispatchEvent(new w.Event('input'));
     await clickMenu('Team · Shared');
     if(!d.querySelector('#sheet').textContent.includes('attachments'))throw Error('Missing access confirmation');
     await clickMenu('Done');

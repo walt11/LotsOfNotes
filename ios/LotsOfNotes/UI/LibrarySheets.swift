@@ -92,7 +92,7 @@ extension LibraryView {
             if let book = data.byID[id], !book.readOnly {
                 let roots: [MobileLibraryChoice] = book.shareID.isEmpty ? [.init(id: "", title: "Top level", selected: book.parentID == nil)] : []
                 let options = bookOptions(data, selected:book.parentID, share:book.shareID, excludingTree:id)
-                MobileChoiceSheet(title:"Move notebook", context:moveSummary(book,data), options:roots + options, recent:recentDestinations) { target in
+                MobileChoiceSheet(title:"Move notebook", context:moveSummary(book,data), options:roots + options, recent:recentDestinations, tree:true) { target in
                     try store.moveNotebook(id: id, parentID: target.isEmpty ? nil : target)
                     rememberDestination(target)
                     space = store.visibleNotebooks.first { $0.id == id }?.spaceID ?? "personal"
@@ -103,7 +103,7 @@ extension LibraryView {
             if let note = store.note(id: id), privacy.allows(noteID: id, notebookID: note.notebookID) {
                 let usingTemplate: Bool = { if case .useTemplate = item { true } else { false } }()
                 let options = bookOptions(data,selected:usingTemplate ? nil : note.notebookID,share:nil,markShared:!usingTemplate)
-                MobileChoiceSheet(title:usingTemplate ? "Create note in" : "Move note to", context:usingTemplate ? "" : "Choose a notebook to move this note to. Existing links will still work.", options:options, recent:recentDestinations, review: { target in
+                MobileChoiceSheet(title:usingTemplate ? "Create note in" : "Move note to", context:usingTemplate ? "" : "Choose a notebook to move this note to. Existing links will still work.", options:options, recent:recentDestinations, tree:!usingTemplate, review: { target in
                     guard !usingTemplate, let book = data.byID[target], book.shareID != note.shareID else { return nil }
                     let path = bookPath(book,data) + " › " + book.title
                     var message = "Move “" + displayTitle(note) + "” to “" + path + "”?"
@@ -204,7 +204,7 @@ extension LibraryView {
             ForEach(notes) { note in
                 NavigationLink {
                     let options = bookOptions(data,selected:note.notebookID,share:note.shareID,excludingTree:root,avoidProtected:true)
-                    MobileChoiceSheet(title:"Move note to",options:options,recent:recentDestinations,nested:true) { id in
+                    MobileChoiceSheet(title:"Move note to",options:options,recent:recentDestinations,nested:true,tree:true) { id in
                         guard let destination = data.byID[id] else { throw LibraryError.stale }
                         try catalog.moveEligibleNote(note,from:root,to:destination)
                         rememberDestination(id)
@@ -255,7 +255,8 @@ extension LibraryView {
             else if avoidProtected && item.locked { reason = "Protected notebook" }
             else { reason = nil }
             return MobileLibraryChoice(id:item.id,title:item.title,subtitle:bookPath(item,data) + (markShared && !item.shareID.isEmpty ? " · Shared" : ""),
-                selected:current || memberships?.contains(item.id) == true,reason:reason)
+                selected:current || memberships?.contains(item.id) == true,reason:reason,
+                parent:item.parentID, shared:!item.shareID.isEmpty)
         }
     }
 }
@@ -292,6 +293,10 @@ private struct MobileLibraryChoice: Identifiable {
     var subtitle = ""
     var selected = false
     var reason: String?
+    var parent: String?
+    var shared = false
+    var depth = 0
+    var branch = false
 }
 
 private struct MoveReview: Identifiable {
@@ -309,6 +314,9 @@ private struct MobileChoiceSheet: View {
     var emptyTitle = "No available notebooks"
     var recent: [String] = []
     var nested = false
+    var tree = false
+    @State private var expanded = Set<String>()
+    @State private var showRecent = false
     var review: ((String) -> MoveReview?)? = nil
     let onSelect: (String) throws -> Void
     @State private var pending: MoveReview?
@@ -339,6 +347,29 @@ private struct MobileChoiceSheet: View {
         }
     }
 
+    // Keep picker expansion local. The empty ID represents the separate
+    // "Top level" action and must never become a parent of the roots.
+    private var visibleTree: [MobileLibraryChoice] {
+        let ids = Set(options.map(\.id)).subtracting([""])
+        let groups = Dictionary(grouping:options) { item in
+            item.parent.flatMap { ids.contains($0) ? $0 : nil } ?? ""
+        }
+        var stack = (groups[""] ?? []).reversed().map { ($0,0) }
+        var result = [MobileLibraryChoice](), seen = Set<String>()
+        while let (row, depth) = stack.popLast() {
+            var item = row
+            guard seen.insert(item.id).inserted else { continue }
+            let children = item.id.isEmpty ? [] : groups[item.id] ?? []
+            item.depth = depth
+            item.branch = !children.isEmpty
+            result.append(item)
+            if expanded.contains(item.id) {
+                stack += children.reversed().map { ($0,depth+1) }
+            }
+        }
+        return result
+    }
+
     private var choices: some View {
         let tokens = search.split(whereSeparator:\.isWhitespace).map(String.init)
         let matching = options.filter { item in
@@ -356,13 +387,20 @@ private struct MobileChoiceSheet: View {
                     Text([home.subtitle, home.title].filter { !$0.isEmpty }.joined(separator:" › "))
                 }
             }
+            if tree && tokens.isEmpty {
+                if !recentItems.isEmpty {
+                    DisclosureGroup("Recent", isExpanded:$showRecent) { rows(recentItems) }
+                }
+                Section("Notebooks") { rows(visibleTree, hierarchy:true) }
+            } else {
             if !recentItems.isEmpty { Section("Recent") { rows(recentItems) } }
             if !rest.isEmpty {
                 if current.isEmpty && recentItems.isEmpty { rows(rest) }
                 else { Section("Available") { rows(rest) } }
             }
             if !unavailable.isEmpty { Section("Unavailable") { rows(unavailable) } }
-            if matching.isEmpty || (!multiple && rest.isEmpty && recentItems.isEmpty && unavailable.isEmpty) {
+            }
+            if matching.isEmpty || (!tree && !multiple && rest.isEmpty && recentItems.isEmpty && unavailable.isEmpty) {
                 ContentUnavailableView(search.isEmpty ? emptyTitle : "No matches",systemImage:"magnifyingglass")
             }
         }.navigationTitle(title).navigationBarTitleDisplayMode(.inline)
@@ -372,25 +410,46 @@ private struct MobileChoiceSheet: View {
             } message: { Text(error ?? "") }
     }
 
-    private func rows(_ items:[MobileLibraryChoice]) -> some View {
+    private func rows(_ items:[MobileLibraryChoice], hierarchy:Bool = false) -> some View {
         ForEach(items) { item in
-            Button {
-                if let move = review?(item.id) { pending = move; return }
-                do { try onSelect(item.id); if !multiple { dismiss() } }
-                catch { self.error = error.localizedDescription }
-            } label: {
-                HStack {
-                    VStack(alignment:.leading,spacing:3) {
-                        Text(item.title).foregroundStyle(.primary)
-                        if !item.subtitle.isEmpty { Text(item.subtitle).font(.caption).foregroundStyle(.secondary) }
-                        if let reason = item.reason, reason != "Current location" {
-                            Text(reason).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+            HStack(spacing:0) {
+                if hierarchy {
+                    if item.branch {
+                        let open = expanded.contains(item.id)
+                        Button {
+                            if open { expanded.remove(item.id) } else { expanded.insert(item.id) }
+                        } label: {
+                            Image(systemName:open ? "chevron.down" : "chevron.right")
+                                .font(.subheadline.weight(.semibold)).frame(width:44,height:44).contentShape(Rectangle())
+                        }.buttonStyle(.borderless)
+                         .accessibilityLabel((open ? "Collapse " : "Expand ") + item.title)
+                    } else { Color.clear.frame(width:44,height:1).accessibilityHidden(true) }
+                }
+                Button {
+                    if let move = review?(item.id) { pending = move; return }
+                    do { try onSelect(item.id); if !multiple { dismiss() } }
+                    catch { self.error = error.localizedDescription }
+                } label: {
+                    HStack {
+                        if hierarchy {
+                            Image(systemName:item.id.isEmpty ? "arrow.up.to.line" : item.shared ? "folder.badge.person.crop" : "folder")
+                                .foregroundStyle(Color.accentColor).accessibilityHidden(true)
                         }
-                    }
-                    Spacer()
-                    if item.selected { Image(systemName:"checkmark").accessibilityLabel("Selected") }
-                }.frame(minHeight:44).contentShape(Rectangle())
-            }.disabled(item.reason != nil || (item.selected && !multiple))
+                        VStack(alignment:.leading,spacing:3) {
+                            Text(item.title).foregroundStyle(.primary)
+                            if !item.subtitle.isEmpty && (!hierarchy || item.depth == 0 || item.shared) {
+                                Text(hierarchy && item.depth > 0 ? "Shared" : item.subtitle)
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
+                            if let reason = item.reason, reason != "Current location" {
+                                Text(reason).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                            }
+                        }
+                        Spacer()
+                        if item.selected { Image(systemName:"checkmark").accessibilityLabel("Selected") }
+                    }.frame(minHeight:44).contentShape(Rectangle())
+                }.buttonStyle(.plain).disabled(item.reason != nil || (item.selected && !multiple))
+            }.padding(.leading,CGFloat(min(item.depth,5))*14)
         }
     }
 }

@@ -10,7 +10,7 @@ function run(){
  win.setContentView(view)
  const execute=code=>ObjC.unwrap(view.stringByEvaluatingJavaScriptFromString(code))
  const read=p=>ObjC.unwrap($.NSString.stringWithContentsOfFileEncodingError('app/'+p,$.NSUTF8StringEncoding,null))
- const css=read('style.css').replace(/@import[^;]+;/g,'')+read('writing-settings.css')
+ const css=read('style.css').replace(/@import[^;]+;/g,'')+read('writing-settings.css')+read('move-tree.css')
  view.mainFrame.loadHTMLStringBaseURL('<!doctype html><style>'+css+'</style><body>Test</body>',$())
  function wait(ms){const start=Date.now();while(Date.now()-start<ms)$.NSRunLoop.currentRunLoop.runUntilDate($.NSDate.dateWithTimeIntervalSinceNow(.03))}
  const readyBy=Date.now()+15000
@@ -34,7 +34,7 @@ function run(){
  window.LotsTemplates={folderIds:async()=>[]};
  window.LotsInspector={mount:stub};
  window.LotsCovers={open:()=>({ready:Promise.resolve(),image:no,original:no})};window.LotsClipper={start:no};`)
- for (const script of ['tutorial.js','saved-searches.js','organization.js','library-state.js','popovers.js','find-replace.js','conflict-compare.js','writing-settings.js','app.js']) {
+ for (const script of ['tutorial.js','move-tree.js','saved-searches.js','organization.js','library-state.js','popovers.js','find-replace.js','conflict-compare.js','writing-settings.js','app.js']) {
     let code=read(script)
     if(script==='app.js') code=code.replace('  boot()','  window.testUI={modal,render,notify,backupAdvice,act,refresh,selectView,state,get prefs(){return prefs},findNote,openSavedSearch,starred,pinned};boot()')
     const error=execute('try{(0,eval)('+JSON.stringify(code)+');"ok"}catch(e){String(e)}')

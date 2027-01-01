@@ -22,8 +22,8 @@ MAC_NAME = "LotsOfNotes"
 PRODUCT_NAME = "LotsOfNotes"
 BUNDLE_ID = "net.lotsofnotes.mac-desktop"
 VERSION = "3.7.24"
-APP_VERSION = "1.1.25"
-APP_BUILD = "76"
+APP_VERSION = "1.1.26"
+APP_BUILD = "77"
 EXPECTED_HEADER = "d85f871a957954e20d13b017ed8e845097d1a6396a404b72a7afd8bfeb674343"
 BLOCK_SIZE = 4 * 1024 * 1024
 
@@ -198,7 +198,7 @@ html[data-lots-window] body > :not(#lots-app) { display:none !important }
 </head>''')
     for name in ['editor.css', 'style.css', 'account.css', 'writing-settings.css', 'inspector.css',
                  'note-tools.css', 'organization.css', 'privacy.css', 'history.css', 'templates.css',
-                 'export.css', 'find-replace.css', 'attachments.css', 'table-editor.css']:
+                 'move-tree.css', 'export.css', 'find-replace.css', 'attachments.css', 'table-editor.css']:
         if (folder / name).exists():
             markup = markup.replace('</head>', f'<link rel="stylesheet" href="lots/{name}">\n</head>')
     policy = html.escape((folder / 'privacy-policy.txt').read_text())
@@ -209,7 +209,7 @@ html[data-lots-window] body > :not(#lots-app) { display:none !important }
                  'organization.js', 'import-upnote.js', 'markdown.js', 'portable-format.js', 'portable.js', 'export.js', 'adapter.js', 'formula.js', 'popovers.js',
                  'xps.js', 'vendor/amr-core.min.js', 'media.js', 'attachments.js', 'table-editor.js', 'vendor/highlight.min.js', 'code-syntax.js', 'editor.js',
                  'library-state.js', 'note-tools.js', 'inspector.js', 'writing-settings.js', 'tutorial.js',
-                 'saved-searches.js', 'conflict-compare.js', 'find-replace.js', 'clipper.js', 'notebook-covers.js', 'app.js']:
+                 'move-tree.js', 'saved-searches.js', 'conflict-compare.js', 'find-replace.js', 'clipper.js', 'notebook-covers.js', 'app.js']:
         if name == 'menu-keys.js' or (folder / name).exists():
             tags.append(f'<script src="lots/{html.escape(name)}"></script>')
     markup = markup.replace('</body>', '\n'.join(tags) + '\n</body>')
@@ -229,7 +229,7 @@ def add_changes(archive, runtime_only, developer_id=False):
     archive.put('main.bundle.js', patch_main(archive.read('main.bundle.js')))
     code = archive.read('main-html.bundle.js')
     if not runtime_only:
-        for p in ['app/app.js', 'app/style.css', 'app/adapter.js', 'app/editor.js',
+        for p in ['app/app.js', 'app/style.css', 'app/move-tree.js', 'app/move-tree.css', 'app/adapter.js', 'app/editor.js',
                   'app/vendor/highlight.min.js', 'app/vendor/highlight-LICENSE.txt', 'app/code-syntax.js',
                   'app/editor.css', 'app/library-state.js', 'app/account.js', 'app/account.css',
                   'app/organization.js', 'app/privacy.js', 'app/writing-settings.js', 'app/tutorial.js',

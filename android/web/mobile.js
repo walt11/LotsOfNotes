@@ -1567,13 +1567,20 @@ async function moveNotes(rows, parent) {
         (review.to ? 'Everyone in the destination can see the moved notes and attachments.' : 'Moved notes become private.'),
         rows.length === 1 ? 'Move note' : 'Move notes',commit);
 }
-function chooseBook(label, fn, r, allowShared = false) {
-    const dest = books().filter((b) => lib.writable(b) && (allowShared || !shared(b)) &&
-        (!allowShared || b.id !== r?.f.parent_id) && !lib.ancestors(b).includes(r));
-    menu(label, [
-        ...(r?.type === 2 ? [['Top level', () => fn('')]] : []),
-        ...dest.map((b) => [lib.ancestors(b).reverse().map(nameOf).join(' › ') + (shared(b) ? ' · Shared' : ''), () => fn(b.id)]),
-    ]);
+function chooseBook(label, fn, r, {allowShared = false, movingBook = false} = {}) {
+    const dest = books().filter(b => lib.writable(b) && (allowShared || !shared(b)) &&
+        !lib.ancestors(b).includes(r)).map(b => ({
+            id:b.id, title:nameOf(b), parent:b.f.parent_id, shared:shared(b),
+            path:lib.ancestors(b).reverse().map(nameOf).join(' › '),
+        }));
+    if (movingBook) dest.unshift({id:'',title:'Top level',path:'Top level'});
+    const host = el('div');
+    const currentParent = movingBook || r?.type === 1 ? r.f.parent_id || '' : null;
+    window.LotsMoveTree(host,dest,currentParent,safe(b => {
+        close();
+        return fn(b.id);
+    }));
+    modal(label,host);
 }
 async function markdownSource(r) {
     const digest = await hash(r.body);
@@ -1928,7 +1935,7 @@ function actions(r) {
                             await move([lib.get(r.id)], parent_id);
                             refresh();
                         },
-                        r, r.type === 1,
+                        r, {allowShared:note, movingBook:r.type === 2},
                     ),
             ],
         writable &&
@@ -3563,7 +3570,7 @@ function batch() {
                 draw();
             }),
             button('Move to notebook', () =>
-                chooseBook('Move to notebook', parent_id => moveNotes(rows(true),parent_id), undefined, true),
+                chooseBook('Move to notebook', parent_id => moveNotes(rows(true),parent_id), undefined, {allowShared:true}),
             ),
             button('Add tag', () =>
                 ask('Add tag', 'Tag', async (t) => {
