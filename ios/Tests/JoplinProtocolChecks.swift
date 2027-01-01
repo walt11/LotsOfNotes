@@ -1286,6 +1286,40 @@
       func uploaded(_ ids: [String]) -> Int { ids.filter { ProtocolFixture.content[$0 + ".md"] != nil }.count }
 
       do {
+        let (store,sync,_) = try library(shared:true)
+        defer { try? FileManager.default.removeItem(at:store.directory); ProtocolFixture.incomingWrite = 1 }
+        try await sync.sync()
+        let home = try store.createNotebook(title:"Private")
+        let note = try store.createNote(notebookID:home.id,title:"Move with file")
+        let url = store.directory.appendingPathComponent("test.txt")
+        let bytes = Data("attachment".utf8)
+        try bytes.write(to:url)
+        let file = try store.attachFile(url,to:note.id)
+        _ = try store.saveNote(id:note.id,title:note.title,body:#"<a href=":/\#(file.id)">File</a>"#,expectedUpdatedAt:note.updatedAt)
+        try await sync.sync()
+        ProtocolFixture.incomingWrite = 0
+        do {
+          try await sync.checkMoveAccess(from:"",to:"incoming")
+          throw Failure.unexpected
+        } catch JoplinFault.message {}
+        ProtocolFixture.incomingWrite = 1
+        for (target,share) in [(folderID,"incoming"),(home.id,"")] {
+          let source = store.note(id:note.id)!
+          try await sync.checkMoveAccess(from:source.shareID,to:share)
+          let book = store.notebooks.first { $0.id == target }!
+          try store.moveReviewedNote(source,to:book)
+          try await sync.sync()
+          let remote = try JoplinWire.parse(ProtocolFixture.content[note.id+".md"]!,expectedID:note.id)
+          let newID = store.resourceIDs(in:remote).first!
+          try require(remote.fields["parent_id"] == target && remote.libraryShare == share &&
+            newID != file.id && ProtocolFixture.content[".resource/"+newID] == bytes &&
+            (ProtocolFixture.lastBinaryShare ?? "") == share && store.waitingCount == 0 && store.syncIssues == 0,
+            "shared move did not sync with the correct attachment access")
+        }
+        print("PASS: reviewed moves to a writable incoming share and back, revoked access and binary uploads")
+      }
+
+      do {
         let (store, sync, _) = try library()
         defer {
           ProtocolFixture.deltaPages = []

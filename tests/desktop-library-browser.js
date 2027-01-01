@@ -267,4 +267,26 @@ async function runDesktopLibraryRegression(ui, assert) {
   const late=refresh('fresh'); findNote(ids(6)); await late; await overtaken;
   assert(state.selected===ids(6),'a late refresh replaced the note opened by the user');
   Object.assign(api,{snapshot:originalSnapshot,createNote});
+  books.push({id:'team',title:'Team',shareId:'share1',shared:true});
+  await refresh();
+  findNote(ids(5));
+  const priorSave=api.saveNote, moves=[];
+  api.saveNote=async (...args)=>moves.push(args);
+  async function chooseTeam() {
+    await act('move');
+    const picker=$('#ln-to');
+    assert(picker && picker.textContent.includes('Team · Shared'),'writable shared destination');
+    picker.value='team';
+    $('.ln-dialog [type=submit]').click();
+    await new Promise(done=>setTimeout(done,30));
+    assert($('.ln-dialog').textContent.includes('attachments') && !moves.length,'review before sharing attachments');
+  }
+  await chooseTeam();
+  $('.ln-dialog [data-cancel]').click();
+  await chooseTeam();
+  $('.ln-dialog [type=submit]').click();
+  await new Promise(done=>setTimeout(done,70));
+  assert(moves.length===1 && moves[0][1].moveShare==='share1' && moves[0][1].expectedShare==='',
+      'only the confirmed move crosses the boundary');
+  api.saveNote=priorSave;
 }

@@ -333,6 +333,39 @@ extension LibraryStore {
       id: noteID, title: old.title, body: old.body, expectedUpdatedAt: expectedUpdatedAt,
       markupLanguage: old.markupLanguage, preserveCurrent: true)
   }
+  // Only the reviewed move path may cross a sharing boundary. Revalidate
+  // after downloads so a stale confirmation cannot expose a different edit.
+  func filesForMove(_ note: LibraryNote, to book: LibraryNotebook) throws -> [String] {
+    let row = try writableNote(note.id)
+    let target = try writableNotebook(book.id)
+    guard note.sameEditorContent(as: self.note(id:note.id)), notebooks.contains(book),
+          note.shareID != book.shareID, target.libraryShare == book.shareID,
+          row.libraryShare == note.shareID, !note.isConflict, !note.readOnly,
+          !Self.isTemplates(target) else { throw LibraryError.stale }
+    guard !isProtected(noteID:note.id) else {
+      throw LibraryError.moveBlocked("Remove the note or notebook lock before changing who can access this note.")
+    }
+    guard data.settings.sourceDrafts?[note.id] == nil else {
+      throw LibraryError.moveBlocked("Finish the Markdown draft before moving this note.")
+    }
+    return try resourceIDs(in:row).compactMap { id in
+      if data.items[id]?.type == 1 { return nil }
+      guard authorizedResource(id:id,noteID:note.id) != nil else { throw LibraryError.noLocalFile }
+      return syncResourceURL(id:id) == nil ? id : nil
+    }
+  }
+  func moveReviewedNote(_ note: LibraryNote, to book: LibraryNotebook) throws {
+    guard try filesForMove(note,to:book).isEmpty else { throw LibraryError.noLocalFile }
+    let original = try writableNote(note.id), target = try writableNotebook(book.id)
+    try transaction { state in
+      var moved = original
+      moved.body = try bodyForDestination(original,to:target,in:&state)
+      moved.fields["parent_id"] = target.id
+      moved.fields["share_id"] = target.libraryShare
+      moved.fields["is_shared"] = target.libraryShare.isEmpty ? "0" : "1"
+      enqueue(moved,in:&state)
+    }
+  }
   func moveNote(id: String, to notebookID: String) throws {
     var row = try writableNote(id)
     let target = try writableNotebook(notebookID)

@@ -8,7 +8,8 @@ const harness = new Function('LotsSearches','personalInbox',`
     const current={scope:'all',query:''},prefs={space:'personal'};
     const rows=['a','b','c','d'].map((id,i)=>({id,type:1,title:'Café '+id,body:'text',f:{parent_id:'book'+i,updated_time:i}}));
     const books=rows.map((row,i)=>({id:row.f.parent_id,type:2,title:'Inbox',f:{parent_id:i===1?'book0':'',share_id:i===2?'team':''}}));
-    const lib={org:{'member.d.book1':''},get:id=>books.find(b=>b.id===id),tags:()=>[],all:()=>rows,visible:()=>true,space:()=>prefs.space};
+    const lib={org:{'member.d.book1':''},get:id=>books.find(b=>b.id===id)||rows.find(n=>n.id===id),tags:()=>[],all:()=>rows,visible:()=>true,space:()=>prefs.space};
+    ${source.slice(source.indexOf('const secondaryMember ='),source.indexOf('const members ='))}
     const pinned=()=>false, starred=pinned, notes=()=>rows, plain=n=>n.body, links=()=>[], nameOf=x=>x.title;
     ${source.slice(source.indexOf('function sortKey('),source.indexOf('function list('))}
     ${source.slice(source.indexOf('const filters = {'),source.indexOf('function batch('))}

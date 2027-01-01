@@ -157,6 +157,7 @@ async function localClient(core) {
     require('../app/templates.js');
     window.LotsMarkdown={fromHTML:body=>body}; // Headless fixtures have no browser DOM.
     require('../app/export.js');
+    require('../app/portable-format.js');
     require('../app/adapter.js');
     let opened = false;
     window.notesAPI.ready.then(() => { opened = true; });
@@ -187,6 +188,11 @@ async function verifyEditor(api, core) {
     window.LotsAccount = {
         openSettings() { opened.push('settings'); }, openInvitations() { opened.push('invitations'); },
         openShare(id) { opened.push(id); },
+        async checkMoveAccess(from,to) {
+            // Synthetic notebook grants in this offline Joplin profile.
+            assert.ok([from,to].every(id => ['', 'c'.repeat(32), 'e'.repeat(32)].includes(id)));
+            return () => {};
+        },
     };
     await api.sync();
     await api.invitations();
@@ -490,15 +496,46 @@ async function verifyProtectedRecords(core, api, id) {
     const privateFolder = (await core.Note.load(id)).parent_id;
     const sharedFolder = await api.createNotebook('Household');
     await core.Folder.save({ id: sharedFolder, share_id: shareId });
-    await api.saveNote(id, { notebookId: sharedFolder });
+    async function reviewed(noteId, notebookId, moveShare) {
+        const row = await core.Note.load(noteId);
+        await api.saveNote(noteId, {notebookId, moveShare, expectedBook:row.parent_id,
+            expectedShare:row.share_id || ''}, row.updated_time);
+    }
+    await assert.rejects(api.saveNote(id,{notebookId:sharedFolder}), /Confirm/);
+    await assert.rejects(reviewed(id,sharedFolder,''), /Sharing changed/);
+    const fileNote = await api.createNote(privateFolder,'Move with file','',2);
+    core.testBridge.showOpenDialog=async()=>[path.join(core.Setting.value('profileDir'),'Readme.txt')];
+    const picked = await api.pickRichAttachment(fileNote);
+    await api.saveNote(fileNote,{body:'<a href=":/'+picked.id+'">File</a><code>:/'+picked.id+'</code>'});
+    await reviewed(fileNote,sharedFolder,shareId);
+    const moved = await core.Note.load(fileNote);
+    const [copy] = api.referenceIds(moved);
+    assert.notEqual(copy,picked.id);
+    assert.ok(moved.body.includes('<code>:/'+picked.id+'</code>'));
+    assert.equal((await core.Resource.load(copy)).share_id,shareId);
+    assert.equal((await core.Resource.load(picked.id)).share_id || '','');
+    assert.equal((await api.previewAttachment(copy,fileNote)).text,'UTF-8 attachment\n<literal>');
+    const otherShare = 'e'.repeat(32);
+    const otherFolder = await api.createNotebook('Other team');
+    await core.Folder.save({id:otherFolder,share_id:otherShare});
+    await reviewed(fileNote,otherFolder,otherShare);
+    const secondMove = await core.Note.load(fileNote);
+    const [secondCopy] = api.referenceIds(secondMove);
+    assert.equal(secondMove.share_id,otherShare);
+    assert.notEqual(secondCopy,copy);
+    assert.equal((await core.Resource.load(secondCopy)).share_id,otherShare);
+    assert.equal((await api.previewAttachment(secondCopy,fileNote)).text,'UTF-8 attachment\n<literal>');
+    await reviewed(fileNote,privateFolder,'');
+    assert.equal((await core.Resource.load(copy)).share_id,shareId);
+    await reviewed(id,sharedFolder,shareId);
     // Stock Synchronizer calls updateAllShareIds before uploads, including
     // updateNoteShareIds below. Verify transitions in both directions.
     await core.Folder.updateNoteShareIds();
     assert.equal((await core.Note.load(id)).share_id, shareId);
-    await api.saveNote(id, { notebookId: privateFolder });
+    await reviewed(id,privateFolder,'');
     await core.Folder.updateNoteShareIds();
     assert.equal((await core.Note.load(id)).share_id, '');
-    await api.saveNote(id, { notebookId: sharedFolder });
+    await reviewed(id,sharedFolder,shareId);
     await core.Folder.updateNoteShareIds();
     settings['sync.target'] = 9;
     settings['sync.userId'] = 'd'.repeat(32);

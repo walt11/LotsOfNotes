@@ -131,6 +131,16 @@ extension JoplinSync {
     let user = try await client.object("GET", "api/users/" + session.userID, session)
     sharePermissionOptions = NotebookAccess.bit(user["can_use_share_permissions"])
   }
+  func checkMoveAccess(from source:String, to destination:String) async throws {
+    let session = try requireSession()
+    try await requireShareSupport(session)
+    try await refreshPermissions(session)
+    for id in [source,destination] where !id.isEmpty {
+      guard writableShares[id] == true, !encryptedShares.contains(id) else {
+        throw JoplinFault.message("You need edit access to both notebooks to move this note.")
+      }
+    }
+  }
   func refreshInvitations() async throws {
     let session = try requireSession()
     try await refreshPermissions(session)

@@ -190,8 +190,33 @@ try{
     outdent.click();
     await w.flush();
     if(rich.querySelector('li ul') || !outdent.disabled)throw Error('Android outdent');
+    const team={...make(2,'Team',{share_id:'team',is_shared:'1'}),writableShare:true};
+    const denied=make(2,'Read only',{share_id:'denied',is_shared:'1'});
+    await lib.save(team,denied);
+    const clickMenu=async label=>{
+        const btn=[...d.querySelectorAll('#sheet button')].find(btn=>btn.textContent===label);
+        if(!btn)throw Error('Missing '+label+' in '+d.querySelector('#sheet').textContent.slice(0,220));
+        btn.click();
+        await new Promise(r=>setTimeout(r,70));
+    };
+    w.actions(lib.get(nested.id));
+    await clickMenu('Move to notebook');
+    if(d.querySelector('#sheet').textContent.includes('Read only'))throw Error('Read-only move offered');
+    await clickMenu('Team · Shared');
+    if(!d.querySelector('#sheet').textContent.includes('attachments'))throw Error('Missing access confirmation');
+    await clickMenu('Done');
+    if(lib.get(nested.id).f.parent_id!==book.id)throw Error('Cancelled move committed');
+    injectTest("prefs.connected=true;prefs.upload=true;verifyTarget=async()=>{};server.grants=async()=>new Set(['team']);scheduleSync=()=>window.moveScheduled=true");
+    w.actions(lib.get(nested.id));
+    await clickMenu('Move to notebook');
+    await clickMenu('Team · Shared');
+    await clickMenu('Move note');
+    if(!w.moveScheduled || lib.get(nested.id).f.share_id!=='team')throw Error('Shared move or upload scheduling');
+    const afterMove=new Library();
+    await afterMove.init();
+    if(afterMove.get(nested.id).f.parent_id!==team.id)throw Error('Move did not persist');
     frameTest.remove();
-    return 'PASS Android list depth, settings font selection, preview and reopening (memory bridge), '+checked+' preference choices, restore and undo, nested notebooks, a merge that keeps photo edits, pins, Quick Access, combined search and library reload';
+    return 'PASS Android shared move, cancellation, reopening, list depth, settings font selection, preview and reopening (memory bridge), '+checked+' preference choices, restore and undo, nested notebooks, a merge that keeps photo edits, pins, Quick Access, combined search and library reload';
  })()`)
  console.log(result)
 }finally{socket?.close();adb('forward','--remove','tcp:'+port)}

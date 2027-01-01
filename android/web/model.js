@@ -442,6 +442,82 @@ class Library {
     writable(r) {
         return this.visible(r) && !this.trash(r) && this.ancestors(r).every((i) => !readOnly(i));
     }
+    moveScope(row) {
+        const path = this.ancestors(row);
+        const shares = new Set(path.map(item => item.f.share_id).filter(Boolean));
+        const scope = [...shares][0] || '';
+        if (!this.writable(row) || this.get(row.id) !== row || path.at(-1)?.f.parent_id ||
+            shares.size > 1 || path.some(item => item.removed || (+item.f.is_shared && !item.f.share_id)) ||
+            (row.type === 1 && (!row.f.parent_id || (row.f.share_id || '') !== scope)))
+            throw Error('Sync and choose writable notebooks before moving.');
+        return scope;
+    }
+    // Capture the exact rows and access shown in the confirmation. Recheck both
+    // after asynchronous downloads and commit new files and notes together.
+    reviewMove(rows, book) {
+        const to = this.moveScope(book);
+        if (book.type !== 2 || !rows.length || rows.some(r => r.type !== 1)) throw Error('Select notes first.');
+        const from = rows.map(r => this.moveScope(r));
+        const crossing = from.some(s => s !== to);
+        const validate = () => {
+            if (this.moveScope(book) !== to || rows.some((r,i) => this.moveScope(r) !== from[i]))
+                throw Error('Notebook access changed. Review the move again.');
+            if (rows.some((r,i) => from[i] !== to && (this.protected(r) || this.prefs['draft.'+r.id])))
+                throw Error('Finish Markdown drafts and remove locks before changing notebook access.');
+        };
+        validate();
+        const commit = async (grants, copyFile) => {
+            const verify = async () => {
+                if (crossing) {
+                    const allowed = await grants();
+                    if ([...from,to].some(s => s && !allowed?.has(s)))
+                        throw Error('Could not verify edit access to both notebooks. Sync and try again.');
+                }
+                validate();
+            };
+            await verify();
+            const files = new Map(), copies = new Map(), items = [];
+            for (const [i,r] of rows.entries()) {
+                if (from[i] === to) continue;
+                for (const id of globalThis.LotsPortableFormat.references(r.body, +r.f.markup_language || 1)) {
+                    const file = this.get(id);
+                    if (file?.type === 1) continue;
+                    if (file?.type !== 4 || file.removed || this.trash(file) || this.protected(file) ||
+                        +file.f.encryption_blob_encrypted || +file.f.encryption_applied || +file.f.is_locked ||
+                        (file.f.share_id || '') !== from[i])
+                        throw Error('Sync to resolve missing or unavailable attachments before moving.');
+                    files.set(id,file);
+                }
+            }
+            const fields = { share_id:to, is_shared:to ? '1' : '0' };
+            for (const file of files.values()) {
+                const id = await copyFile(file);
+                if (!/^[a-f0-9]{32}$/.test(id) || this.get(id) || items.some(x => x.id === id))
+                    throw Error('Attachment copy failed.');
+                const item = make(4,file.title,{...fields, mime:file.f.mime || 'application/octet-stream',
+                    size:file.f.size, file_extension:file.f.file_extension || '', encryption_blob_encrypted:'0'},'',id);
+                item.writableShare = !!to;
+                copies.set(file.id,id);
+                items.push(item);
+            }
+            if (files.size) await verify();
+            if ([...files.values()].some(file => this.get(file.id) !== file))
+                throw Error('An attachment changed. Review the move again.');
+            const locks = new Set(this.prefs.locked);
+            rows.forEach((r,i) => {
+                if (r.f.parent_id === book.id) return;
+                const next = from[i] === to ? edit(r,{}, {parent_id:book.id}) :
+                    edit(r,{body:globalThis.LotsPortableFormat.remapResources(r.body,+r.f.markup_language || 1,copies),
+                        writableShare:!!to},{parent_id:book.id,...fields});
+                if (this.protected(r) && !this.protected(next)) locks.add(r.id);
+                items.push(next);
+            });
+            const locked = [...locks];
+            await this.save({...this.prefs,locked}, ...items);
+            this.prefs.locked = locked;
+        };
+        return { crossing, losing:from.some(s => s && s !== to), to, commit };
+    }
     async notebook(title, parent = '') {
         if (!title.trim() || (parent && !this.writable(this.get(parent))))
             throw Error('Choose a writable notebook.');
@@ -1527,7 +1603,7 @@ async function synchronize(lib, request, progress, status) {
             if (lib.get(row.id) !== row || unreadable.has(row.id) || row.paused) continue;
             const dependencies = [row.f.parent_id, row.f.note_id, row.f.tag_id].filter(Boolean);
             if (row.type === 1)
-                for (const match of row.body.matchAll(/:\/([0-9a-f]{32})/gi)) {
+                for (const match of row.body.matchAll(/(?::\/|data-resource-id=["'])([0-9a-f]{32})/gi)) {
                     if (lib.get(match[1])?.type === 4) dependencies.push(match[1]);
                 }
             if (!row.removed && dependencies.some((id) => lib.get(id)?.dirty && !lib.get(id)?.base)) {
@@ -1557,6 +1633,8 @@ async function synchronize(lib, request, progress, status) {
                 let confirmed = before.status === 404 ? deletion(id) : await prepareChange(id, before.body);
                 if (confirmed.incoming?.f.share_id)
                     confirmed.incoming.writableShare = !!lib.grants?.has(confirmed.incoming.f.share_id);
+                if (row.type === 1 && confirmed.incoming?.f.share_id && !confirmed.incoming.writableShare)
+                    throw Error('Verify edit access to the original shared notebook before uploading.');
                 if (row.removed) {
                     if (row.type === 2 && [...lib.rows.values()].some((child) => child.f.parent_id === id))
                         throw Error('Waiting for all nested items to be removed.');

@@ -320,3 +320,18 @@ test('Mac catches up once after in-flight saves and rechecks the account after w
     })),/access changed/);
     assert.equal(calls,4);
 });
+
+test('moving between shares requires current ownership or an accepted writable invitation on each side', async()=>{
+    const c=await client({'sync.target':9,'sync.userId':'user'});
+    const share=c.engine.share;
+    share.shares=[{id:'owned',user:{id:'user'}}];
+    share.shareInvitations=[{status:1,share:{id:'team'},can_read:1,can_write:1}];
+    const guard=await c.open.checkMoveAccess('owned','team');
+    guard();
+    share.refreshShareInvitations=async()=>{share.shareInvitations[0].can_write=0;};
+    await assert.rejects(c.open.checkMoveAccess('team','owned'),/edit access/);
+    await assert.rejects(c.open.checkMoveAccess('','team'),/edit access/);
+    await assert.rejects(c.open.checkMoveAccess('owned','missing'),/edit access/);
+    c.values['sync.userId']='different';
+    assert.throws(guard,/Access changed/);
+});

@@ -438,6 +438,69 @@
     // with the original content as well as Joplin's timestamp.
     const draftDigest = note => markdownDigest(JSON.stringify([note.title,note.body,note.markupLanguage ?? note.markup_language ?? 1]));
     let writeQueue = Promise.resolve();
+    async function folderScope(id, checkProtection = false) {
+        const seen = new Set();
+        let share = '';
+        while (id) {
+            const folder = await editableFolder(id);
+            if (checkProtection && window.LotsPrivacy?.isProtected?.(id))
+                throw Error('Remove the notebook lock before changing who can access this note.');
+            if (seen.has(id) || (Number(folder.is_shared) && !folder.share_id) ||
+                (share && folder.share_id && share !== folder.share_id))
+                throw Error('Sync before moving. Notebook sharing details are incomplete.');
+            seen.add(id);
+            share = folder.share_id || share;
+            id = folder.parent_id;
+        }
+        return share;
+    }
+
+    async function prepareMove(note, patch, changes, revision, epoch) {
+        const from = note.share_id || '', to = await folderScope(patch.parent_id);
+        if (from !== await folderScope(note.parent_id) ||
+            (changes.moveShare !== undefined && changes.moveShare !== to))
+            throw Error('Sharing changed. Review the destination again.');
+        if (from === to) return;
+        if (changes.moveShare !== to || changes.expectedShare !== from || changes.expectedBook !== note.parent_id ||
+            revision !== note.updated_time || Object.keys(patch).length !== 2)
+            throw Error('Confirm the change in notebook access first.');
+        const verifyAccount = await window.LotsAccount?.checkMoveAccess(from, to);
+        async function check() {
+            verifyAccount?.();
+            const current = await core.Note.load(note.id);
+            if (!current || !canEdit(current) || current.updated_time !== revision ||
+                current.parent_id !== note.parent_id || (current.share_id || '') !== from ||
+                draftDigest(current) !== draftDigest(note) || window.LotsPrivacy?.isNoteProtected?.(note.id) ||
+                await folderScope(note.parent_id, true) !== from || await folderScope(patch.parent_id) !== to ||
+                epoch !== previewEpoch)
+                throw Error('The note, lock or notebook access changed. Review the move again.');
+        }
+        await check();
+        const ids = [];
+        for (const id of referencesIn(note)) {
+            if (await core.Note.load(id)) continue;
+            await downloadAttachment(id, note.id);
+            ids.push(id);
+        }
+        if (ids.length) await window.LotsAccount?.checkMoveAccess(from,to);
+        const copies = new Map();
+        for (const id of ids) {
+            await check();
+            const file = await permittedResource(id, note.id);
+            if (!file || (file.share_id || '') !== from || file.encryption_blob_encrypted ||
+                await cacheFileStatus(resourceFile(file)) !== 'present') throw unavailableAttachment();
+            const copy = await core.Resource.duplicateResource(id, {share_id:to, is_shared:to ? 1 : 0});
+            if (await cacheFileStatus(resourceFile(copy)) !== 'present') throw unavailableAttachment();
+            copies.set(id,copy.id);
+        }
+        patch.body = globalThis.LotsPortableFormat.remapResources(note.body, note.markup_language, copies);
+        const mapped = referencesIn({...note, body:patch.body});
+        for (const [old,copy] of copies) if (mapped.has(old) || !mapped.has(copy)) throw unavailableAttachment();
+        patch.share_id = to;
+        patch.is_shared = to ? 1 : 0;
+        await check();
+    }
+
     function saveNote(id, changes, expectedUpdatedAt) {
         // The verified source must stay unchanged while awaiting the checkpoint.
         changes = { ...changes };
@@ -503,6 +566,7 @@
                 if (typeof changes.body === 'string') await finishPickedResources(id,changes.body);
                 return note.updated_time;
             }
+            if (patch.parent_id) await prepareMove(note,patch,changes,expectedUpdatedAt,epoch);
             const moveOnly = Object.keys(patch).length === 2 && 'parent_id' in patch;
             const saved = moveOnly
                 ? await core.Note.moveToFolder(id, patch.parent_id, {userSideValidation:true})

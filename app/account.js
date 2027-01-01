@@ -386,6 +386,22 @@
         const write = bit(row.can_write);
         return write === null ? 'Access not reported by server' : write ? 'Can edit' : 'Can view';
     }
+    async function checkMoveAccess(from, to) {
+        if (!engine?.share.enabled) throw Error('Connect to Joplin Server before changing notebook access.');
+        const verify = accountGuard(account());
+        const service = engine.share;
+        await service.refreshShares();
+        await service.refreshShareInvitations();
+        verify();
+        const user = engine.settings.value('sync.userId');
+        for (const id of [from,to].filter(Boolean)) {
+            const owner = user && service.shares.some(s => s.id === id && (s.user?.id || s.user_id) === user);
+            const member = service.shareInvitations.some(i => i.share?.id === id &&
+                Number(i.status) === 1 && role(i) === 'Can edit');
+            if (!owner && !member) throw Error('You need edit access to both notebooks. Sync and try again.');
+        }
+        return verify;
+    }
     function invitationSummary(invitation) {
         const share = invitation.share || {}, user = share.user || {};
         const title = share.folder?.title || share.folder_title || 'Notebook name unavailable';
@@ -670,5 +686,5 @@
         }};
     }
     connect();
-    window.LotsAccount=Object.freeze({reviewDeletion,cancelSync:()=>engine.health?.cancel(),openSettings,openShare,openInvitations,renderSettingsPage,attachmentDownloadMode,synchronize,syncFailure});
+    window.LotsAccount=Object.freeze({checkMoveAccess,reviewDeletion,cancelSync:()=>engine.health?.cancel(),openSettings,openShare,openInvitations,renderSettingsPage,attachmentDownloadMode,synchronize,syncFailure});
 })();

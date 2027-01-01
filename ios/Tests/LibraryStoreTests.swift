@@ -16,6 +16,42 @@ private func rejects(_ action: () throws -> Void) throws {
       "lots-store-test-" + UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: directory) }
     do {
+      let path = directory.appendingPathComponent("shared-move")
+      let db = try LibraryStore(directory:path)
+      let home = try db.createNotebook(title:"Home")
+      let a = try db.createNotebook(title:"Team A"), b = try db.createNotebook(title:"Team B")
+      try db.applySharedNotebook(id:a.id,shareID:"teamA")
+      try db.applySharedNotebook(id:b.id,shareID:"teamB")
+      let target = db.notebooks.first { $0.id == a.id }!
+      let temp = path.appendingPathComponent("test.txt")
+      try "attachment".write(to:temp,atomically:true,encoding:.utf8)
+      let draft = try db.createNote(notebookID:home.id,title:"Move me")
+      let file = try db.attachFile(temp,to:draft.id)
+      let original = try db.saveNote(id:draft.id,title:draft.title,
+          body:"<p><a href=\":/\(file.id)\">test</a><code>:/\(file.id)</code></p>",expectedUpdatedAt:draft.updatedAt)
+      try rejects { try db.moveNote(id:original.id,to:a.id) }
+      try db.applySharePermissions(["teamA":false,"teamB":true])
+      try rejects { try db.moveReviewedNote(original,to:target) }
+      try db.applySharePermissions(["teamA":true,"teamB":true])
+      var prior=file.id
+      for destination in [a,b,home] {
+        let current=db.note(id:draft.id)!
+        let book=db.notebooks.first { $0.id == destination.id }!
+        try db.moveReviewedNote(current,to:book)
+        let moved=db.note(id:draft.id)!
+        let fresh=db.resourceIDs(in:db.data.items[draft.id]!).first!
+        try check(moved.notebookID==book.id && moved.shareID==book.shareID && fresh != prior &&
+          moved.body.contains("<code>:/\(file.id)</code>") && db.authorizedResource(id:prior,noteID:draft.id)==nil &&
+          db.authorizedResource(id:fresh,noteID:draft.id) != nil, "Move changed the wrong references")
+        try check(try String(contentsOf:db.syncResourceURL(id:fresh)!,encoding:.utf8)=="attachment","Lost attachment")
+        try check(db.pendingSyncItems().contains { $0.item.id == fresh && $0.item.libraryShare == book.shareID },"File not queued")
+        prior=fresh
+      }
+      try check(try LibraryStore(directory:path).note(id:draft.id)?.notebookID==home.id,"Move did not persist")
+      try rejects { try db.moveReviewedNote(original,to:target) }
+      print("PASS: private to shared, between shares and back, file copies, permissions, stale review and reopen")
+    }
+    do {
       let folder = directory.appendingPathComponent("md-tests")
       let library = try LibraryStore(directory: folder)
       let book = try library.createNotebook(title:"Markdown QA")

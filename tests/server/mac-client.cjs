@@ -131,7 +131,7 @@ async function open(folder) {
         } },
     };
     window.LotsMarkdown = { fromHTML: (body) => body };
-    for (const name of ['organization', 'formula', 'editor', 'templates', 'export', 'adapter']) require('../../app/' + name + '.js');
+    for (const name of ['portable-format', 'organization', 'formula', 'editor', 'templates', 'export', 'adapter']) require('../../app/' + name + '.js');
     await window.notesAPI.ready;
 }
 
@@ -181,7 +181,12 @@ async function run(c) {
             await api.saveNote(c.id, { title: c.title ?? n.title, body: c.text ?? n.body }, n.updatedAt);
             return true;
         }
-        case 'move': await api.saveNote(c.id, { notebookId: c.parent }); return true;
+        case 'move': {
+            const n = await note(), dest = (await api.snapshot()).notebooks.find(b => b.id === c.parent);
+            await api.saveNote(c.id, {notebookId:c.parent, expectedBook:n.notebookId,
+                expectedShare:n.shareId, moveShare:dest?.shareId}, n.updatedAt);
+            return true;
+        }
         case 'trash': await api.trashNote(c.id); return true;
         case 'restore': await api.restoreNote(c.id); return true;
         case 'trashBook': await api.trashNotebook(c.id); return true;

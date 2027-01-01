@@ -102,8 +102,29 @@ extension LibraryView {
         case .moveNote(let id), .useTemplate(let id):
             if let note = store.note(id: id), privacy.allows(noteID: id, notebookID: note.notebookID) {
                 let usingTemplate: Bool = { if case .useTemplate = item { true } else { false } }()
-                let options = bookOptions(data,selected:usingTemplate ? nil : note.notebookID,share:usingTemplate ? nil : note.shareID)
-                MobileChoiceSheet(title:usingTemplate ? "Create note in" : "Move note to", context:usingTemplate ? "" : "Choose a notebook to move this note to. Existing links will still work.", options:options, recent:recentDestinations) { target in
+                let options = bookOptions(data,selected:usingTemplate ? nil : note.notebookID,share:nil,markShared:!usingTemplate)
+                MobileChoiceSheet(title:usingTemplate ? "Create note in" : "Move note to", context:usingTemplate ? "" : "Choose a notebook to move this note to. Existing links will still work.", options:options, recent:recentDestinations, review: { target in
+                    guard !usingTemplate, let book = data.byID[target], book.shareID != note.shareID else { return nil }
+                    let path = bookPath(book,data) + " › " + book.title
+                    var message = "Move “" + displayTitle(note) + "” to “" + path + "”?"
+                    if !book.shareID.isEmpty { message += " Everyone with access to the destination will be able to read the note and its attachments." }
+                    if !note.shareID.isEmpty { message += " People in the original notebook may lose access. Previously saved copies remain." }
+                    return MoveReview(message:message) {
+                        try await sync.checkMoveAccess(from:note.shareID,to:book.shareID)
+                        let files = try store.filesForMove(note,to:book)
+                        for file in files {
+                            try Task.checkCancellation()
+                            _ = try await sync.fetchAttachment(id:file)
+                        }
+                        if !files.isEmpty { try await sync.checkMoveAccess(from:note.shareID,to:book.shareID) }
+                        try Task.checkCancellation()
+                        try store.moveReviewedNote(note,to:book)
+                        guard let moved = store.note(id:id) else { throw LibraryError.unavailable }
+                        rememberDestination(target)
+                        space = book.spaceID ?? "personal"
+                        show(moved,scope:.notebook(target))
+                    }
+                }) { target in
                     let placed: LibraryNote
                     if usingTemplate { placed = try store.createFromTemplate(id: id, notebookID: target) }
                     else {
@@ -223,7 +244,7 @@ extension LibraryView {
     }
 
     private func bookOptions(_ data:LibraryCatalog,selected:String?,share:String?,excludingTree:String? = nil,
-                             avoidProtected:Bool = false,memberships:Set<String>? = nil) -> [MobileLibraryChoice] {
+                             avoidProtected:Bool = false,memberships:Set<String>? = nil,markShared:Bool = false) -> [MobileLibraryChoice] {
         data.allLiveBooks.map { item in
             let current = selected == item.id
             let reason: String?
@@ -233,7 +254,7 @@ extension LibraryView {
             else if let excludingTree, data.nestedUnder(item.id,parent:excludingTree) { reason = "Inside this notebook" }
             else if avoidProtected && item.locked { reason = "Protected notebook" }
             else { reason = nil }
-            return MobileLibraryChoice(id:item.id,title:item.title,subtitle:bookPath(item,data),
+            return MobileLibraryChoice(id:item.id,title:item.title,subtitle:bookPath(item,data) + (markShared && !item.shareID.isEmpty ? " · Shared" : ""),
                 selected:current || memberships?.contains(item.id) == true,reason:reason)
         }
     }
@@ -273,6 +294,12 @@ private struct MobileLibraryChoice: Identifiable {
     var reason: String?
 }
 
+private struct MoveReview: Identifiable {
+    let id = UUID()
+    let message: String
+    let perform: @MainActor () async throws -> Void
+}
+
 private struct MobileChoiceSheet: View {
     @Environment(\.dismiss) private var dismiss
     let title: String
@@ -282,7 +309,10 @@ private struct MobileChoiceSheet: View {
     var emptyTitle = "No available notebooks"
     var recent: [String] = []
     var nested = false
+    var review: ((String) -> MoveReview?)? = nil
     let onSelect: (String) throws -> Void
+    @State private var pending: MoveReview?
+    @State private var moving = false
     @State private var error: String?
     @State private var search = ""
 
@@ -291,7 +321,21 @@ private struct MobileChoiceSheet: View {
         else {
             NavigationStack {
                 choices.toolbar { ToolbarItem(placement:.cancellationAction) { Button(multiple ? "Done" : "Cancel") { dismiss() } } }
+                    .disabled(moving)
+                    .overlay { if moving { ProgressView("Preparing move…").padding().background(.regularMaterial, in: RoundedRectangle(cornerRadius:12)) } }
+                    .alert(item:$pending) { move in
+                        Alert(title:Text("Change notebook access?"),message:Text(move.message),
+                              primaryButton:.default(Text("Move note")) {
+                                moving = true
+                                Task { @MainActor in
+                                    defer { moving = false }
+                                    do { try await move.perform(); dismiss() }
+                                    catch { self.error = error.localizedDescription }
+                                }
+                              },secondaryButton:.cancel())
+                    }
             }
+            .interactiveDismissDisabled(moving)
         }
     }
 
@@ -331,6 +375,7 @@ private struct MobileChoiceSheet: View {
     private func rows(_ items:[MobileLibraryChoice]) -> some View {
         ForEach(items) { item in
             Button {
+                if let move = review?(item.id) { pending = move; return }
                 do { try onSelect(item.id); if !multiple { dismiss() } }
                 catch { self.error = error.localizedDescription }
             } label: {

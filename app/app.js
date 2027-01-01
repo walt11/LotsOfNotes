@@ -1818,15 +1818,35 @@
     }
     return parts.join(' / ');
   }
-  function notebookOptions(selected, rootOption = false) {
+  function notebookOptions(selected, rootOption = false, moving = false) {
     return (rootOption ? '<option value="">Top level</option>' : '') +
         state.notebooks.filter(b => !b.readOnly && !b.privacyLocked)
             .map(b => [b, notebookPath(b.id)])
             .sort((a, b) => inboxFirst(a[0],b[0]) || a[1].localeCompare(b[1]))
             .map(
                 ([b, name]) => '<option value="' + escape(b.id) + '" ' +
-                    (b.id === selected ? 'selected' : '') + '>' + escape(name) + '</option>')
+                    (b.id === selected ? 'selected' : '') + '>' + escape(name) + (moving && organization.scope(b.id) ? " · Shared" : "") + '</option>')
             .join('');
+  }
+  async function moveWithReview(id, target, done) {
+    await drafts.flush(id);
+    const live = state.notes.find(item => item.id === id), dest = book(target);
+    if (!live || !dest || live.readOnly || dest.readOnly || live.privacyLocked || dest.privacyLocked)
+      throw Error('Choose a writable notebook.');
+    const from = organization.noteScope(live), to = organization.scope(target);
+    if (from === null || to === null) throw Error('Sync before moving this note. Sharing details are incomplete.');
+    const changes = {notebookId:target, expectedBook:live.notebookId, expectedShare:from, moveShare:to,
+      expectedDigest:api.draftDigest?.(live)};
+    const revision = live.updatedAt;
+    const commit = async () => {
+      await api.saveNote(id, changes, revision);
+      await done(live, from === to);
+    };
+    if (from === to) return commit();
+    const warning = (from ? 'People in the original notebook will lose access through that notebook. ' : '') +
+        (to ? 'Everyone in the destination will see the note and its attachments.' : 'The note will become private.');
+    return modal('Change notebook access?', '<p>Move “' + escape(live.title) + '” to “' +
+        escape(notebookPath(target)) + '”?</p><p>' + warning + '</p>', 'Move note', commit);
   }
   const creatingDefault = new Map();
   async function defaultNotebook() {
@@ -3605,16 +3625,15 @@
         return modal(
             'Move note',
             '<p>Moving changes the home notebook. To keep the current home, choose Add to notebooks.</p><label for="ln-to">Notebook</label><select name="to" id="ln-to">' +
-                notebookOptions(n.notebookId) + '</select>',
+                notebookOptions(n.notebookId, false, true) + '</select>',
             'Move', async data => {
-              await drafts.flush(n.id);
               const target = String(data.get('to'));
-              const live = state.notes.find(item => item.id === n.id);
               const location = {...currentLocation(), ...capturePosition()}, space = state.spaceId;
-              await api.saveNote(n.id, {notebookId: target}, live.updatedAt);
-              selectView('book', target);
-              await refresh(n.id, true);
-              offerFilingUndo(live,location,space,false);
+              await moveWithReview(n.id, target, async (live, sameAccess) => {
+                selectView('book', target);
+                await refresh(n.id, true);
+                if (sameAccess) offerFilingUndo(live,location,space,false);
+              });
             });
       case 'empty-trash': {
         if (state.view !== 'trash' || state.query.trim()) return;
@@ -3973,13 +3992,19 @@
     const location = {...currentLocation(), ...capturePosition()}, space = state.spaceId;
     draggingNote = '';
     try {
+      if (!additional) {
+        await moveWithReview(note.id, dest.id, async (live, sameAccess) => {
+          await refresh();
+          if (space!==state.spaceId) return;
+          notify('Moved to ' + dest.title + '.');
+          if (sameAccess) offerFilingUndo(live,location,space,false);
+        });
+        return;
+      }
       await drafts.flush(note.id);
-      if (additional) await api.organization.setMembership(note.id, dest.id, true);
-      else await api.saveNote(note.id, {notebookId:dest.id}, note.updatedAt);
+      await api.organization.setMembership(note.id, dest.id, true);
       await refresh();
-      if (space!==state.spaceId) return;
-      notify((additional ? 'Added to ' : 'Moved to ') + dest.title + '.');
-      if (!additional) offerFilingUndo(note,location,space,false);
+      if (space===state.spaceId) notify('Added to ' + dest.title + '.');
     } catch (error) { report(error); }
   });
   function paneRange(which) {

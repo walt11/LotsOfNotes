@@ -117,13 +117,13 @@ struct LibrarySyncChange: Codable, Identifiable, Sendable, Equatable {
 }
 
 enum LibraryError: LocalizedError {
-  case trashBlocked(String)
+  case trashBlocked(String), moveBlocked(String)
   case unavailable, readOnly, stale, invalidName, invalidID, cycle, scope, noLocalFile, destination,
     damaged, newerVersion
   case disk(String), trashChanged, trashContents
   var errorDescription: String? {
     switch self {
-    case .trashBlocked(let details): return details
+    case .trashBlocked(let details), .moveBlocked(let details): return details
     case .unavailable: return "This item is unavailable or locked."
     case .readOnly: return "This notebook is read-only."
     case .trashChanged: return "Trash changed. Review its contents before deleting."

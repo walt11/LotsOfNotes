@@ -129,6 +129,10 @@
       });
     });
   }
+  function remapResources(text,language,copies) {
+    return transform(text,language,(key,prefix)=>
+      prefix+((prefix===':/' || !prefix) && copies.get(key) || key));
+  }
   function references(text,language) {
     const ids = new Set();
     transform(text,language,(key,prefix)=>{
@@ -182,6 +186,6 @@
     const functions={paths,validate,restore,render,subset,references};
     return JSON.stringify(functions[method](...args));
   }
-  globalThis.LotsPortableFormat=Object.freeze({paths,validate,restore,render,calls,organize,references,subset});
+  globalThis.LotsPortableFormat=Object.freeze({paths,validate,restore,render,calls,organize,references,remapResources,subset});
 })();
 

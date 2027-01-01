@@ -1852,3 +1852,69 @@ test('an upload the server returns with formatted numbers is confirmed', async (
     await assert.rejects(run(db, server((v) => v.replace('todo_due: 0', 'todo_due: 5'))), /paused/);
     assert.equal(db.syncQueue().waiting, 1);
 });
+
+require('../../app/portable-format.js');
+test('reviewed moves copy only referenced files and preserve unrelated text across shares',async () => {
+    const lib = new Memory(), home = await lib.notebook('Private');
+    const shared = share => ({...make(2,share,{share_id:share,is_shared:'1'}),writableShare:true});
+    const a = shared('a'), b = shared('b'), file = make(4,'Photo',{size:'3',mime:'image/png'});
+    await lib.save(a,b,file);
+    const note = await lib.note(home.id,'Move','<img src=":/'+file.id+'" data-resource-id="'+file.id+'"><code>:/'+file.id+'</code>');
+    const grants = async () => new Set(['a','b']);
+    const first = lib.reviewMove([note],a);
+    assert.ok(first.crossing);
+    await assert.rejects(first.commit(async()=>null), /access/);
+    await assert.rejects(first.commit(grants,async()=>{throw Error('missing file')}), /missing/);
+    let checks = 0;
+    await assert.rejects(first.commit(async()=>++checks === 1 ? grants() : null,async()=>make(4).id),/access/);
+    assert.equal(lib.get(note.id),note);
+    assert.equal(lib.all(4).length,1);
+    for (const dest of [a,b,home]) {
+        const before = lib.get(note.id);
+        const next = make(4).id;
+        await lib.reviewMove([before],dest).commit(grants,async()=>next);
+        const moved = lib.get(note.id);
+        assert.equal(moved.f.parent_id,dest.id);
+        assert.equal(moved.f.share_id,dest.f.share_id || '');
+        assert.equal(moved.body,'<img src=":/'+next+'" data-resource-id="'+next+'"><code>:/'+file.id+'</code>');
+        assert.equal(lib.get(next).f.share_id,moved.f.share_id);
+        assert.equal(lib.get(file.id),file);
+    }
+    assert.throws(()=>lib.reviewMove([note],a),/writable/);
+    const current = lib.get(note.id);
+    const pending = lib.reviewMove([current],a);
+    await lib.save(edit(current,{title:'New version'}));
+    await assert.rejects(pending.commit(grants),/writable/);
+    assert.equal(lib.get(note.id).f.parent_id,home.id);
+});
+test('a reviewed move syncs to a second Android library and back without a conflict',async()=>{
+    const lib = new Memory(), other = new Memory(), peer = mock(), blobs = new Map();
+    const call = async (op,data) => {
+        if (op !== 'attach') return peer.call(op,data);
+        blobs.set(data.id,data.share);
+        return {status:200};
+    };
+    call.grants = async()=>new Set(['shared']);
+    lib.prefs.upload = true;
+    const home = await lib.notebook('Home');
+    const shared = {...make(2,'Team',{share_id:'shared',is_shared:'1'}),writableShare:true};
+    await lib.save(shared);
+    const file = make(4,'Scan.png',{mime:'image/png',size:'3'});
+    await lib.save(file);
+    const note = await lib.note(home.id,'Move','<img src=":/'+file.id+'">');
+    await run(lib,call);
+    await run(other,call);
+    for (const dest of [shared,home]) {
+        const copy = make(4).id;
+        await lib.reviewMove([lib.get(note.id)],lib.get(dest.id)).commit(call.grants,async()=>copy);
+        await run(lib,call);
+        await run(other,call);
+        assert.equal(blobs.get(file.id),'');
+        assert.equal(blobs.get(copy),dest.f.share_id || '');
+        assert.equal(other.get(note.id).body,'<img src=":/'+copy+'">');
+        assert.equal(other.get(note.id).f.parent_id,dest.id);
+        assert.equal(other.get(note.id).f.share_id || '',dest.f.share_id || '');
+        assert.equal(lib.get(note.id).dirty,false);
+        assert.equal(other.all(1).length,1);
+    }
+});

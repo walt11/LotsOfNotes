@@ -222,7 +222,11 @@ const notes = () =>
                 !templates(lib.get(n.f.parent_id)) &&
                 !n.conflict,
         );
-const members = (n, id) => n.f.parent_id === id || lib.org['member.' + n.id + '.' + id] != null;
+const secondaryMember = (note, book, value) => note && book && value != null &&
+    (note.f.share_id || '') === (book.f.share_id || '') &&
+    (value === (note.f.share_id || '') || (!note.f.share_id && (value === 1 || value === '1')));
+const members = (n, id) => n.f.parent_id === id ||
+    secondaryMember(n,lib.get(id),lib.org['member.' + n.id + '.' + id]);
 // Notes per notebook, counted once for a whole list of notebooks.
 function noteCounts(rows) {
     const counts = new Map(), add = (id) => counts.set(id, (counts.get(id) || 0) + 1);
@@ -231,7 +235,7 @@ function noteCounts(rows) {
     for (const [key, value] of Object.entries(lib.org)) {
         if (value == null || !key.startsWith('member.')) continue;
         const [, note, book] = key.split('.');
-        if (homes.has(note) && homes.get(note) !== book) add(book);
+        if (homes.has(note) && homes.get(note) !== book && secondaryMember(lib.get(note),lib.get(book),value)) add(book);
     }
     return counts;
 }
@@ -726,7 +730,7 @@ function results(id=current.scope, raw=current.query, countOnly=false) {
                 const [,noteID,bookID] = key.split('.');
                 const book = lib.get(bookID);
                 if (book?.type === 2 && !book.removed && !+book.f.deleted_time &&
-                    bookID !== lib.get(noteID)?.f.parent_id) categorized.add(noteID);
+                    bookID !== lib.get(noteID)?.f.parent_id && secondaryMember(lib.get(noteID),book,value)) categorized.add(noteID);
             }
         }
         rows = rows.filter(n => {
@@ -1524,11 +1528,51 @@ async function move(rows, parent_id) {
     await lib.save({ ...prefs, locked }, ...moved);
     prefs.locked = locked;
 }
-function chooseBook(label, fn, r) {
-    const dest = books().filter((b) => lib.writable(b) && !shared(b) && !lib.ancestors(b).includes(r));
+async function moveNotes(rows, parent) {
+    const book = lib.get(parent);
+    const review = lib.reviewMove(rows,book);
+    const commit = async () => {
+        if (locked || busy || autoRunning) throw Error('Wait for sync to finish and try again.');
+        busy = true;
+        const progress = text('Checking access and preparing attachments…');
+        if (review.crossing) {
+            modal('Moving notes',progress);
+            sheet.querySelector('.sheetTop').hidden = true;
+        }
+        try {
+            await review.commit(async () => {
+                if (locked || !prefs.connected || !prefs.upload || prefs.encrypted)
+                    throw Error('Connect and enable two-way sync to change notebook access.');
+                await verifyTarget();
+                const access = await server.grants();
+                if (locked || prefs.encrypted) throw Error('Unlock the app and check notebook access.');
+                return access;
+            },async file => {
+                await ensureLocal(file);
+                return native('copyResource',{id:file.id});
+            });
+            if (current.note) render();
+            else refresh();
+        } finally {
+            if (progress.isConnected) close();
+            busy = false;
+        }
+        if (prefs.upload) scheduleSync(300);
+    };
+    if (!review.crossing) return commit();
+    confirmAction('Change notebook access?',
+        'Move ' + (rows.length === 1 ? '“'+nameOf(rows[0])+'”' : rows.length+' notes') +
+        ' to “' + lib.ancestors(book).reverse().map(nameOf).join(' › ') + '”? ' +
+        (review.losing ? 'Members of the original notebook lose access through that notebook. ' : '') +
+        (review.to ? 'Everyone in the destination can see the moved notes and attachments.' : 'Moved notes become private.'),
+        rows.length === 1 ? 'Move note' : 'Move notes',commit);
+}
+function chooseBook(label, fn, r, allowShared = false) {
+    const dest = books().filter((b) => lib.writable(b) && (allowShared || !shared(b)) &&
+        (!allowShared || b.id !== r?.f.parent_id) && !lib.ancestors(b).includes(r));
     menu(label, [
         ...(r?.type === 2 ? [['Top level', () => fn('')]] : []),
-        ...dest.map((b) => [lib.ancestors(b).reverse().map(nameOf).join(' › '), () => fn(b.id)]),
+        ...dest.map((b) => [lib.ancestors(b).reverse().map(nameOf).join(' › ') + (shared(b) ? ' · Shared' : ''), () => fn(b.id)]),
     ]);
 }
 async function markdownSource(r) {
@@ -1871,16 +1915,20 @@ function actions(r) {
                     ),
             ],
         writable &&
-            !shared(r) && [
+            (r.type === 1 || !shared(r)) && [
                 'Move to notebook',
                 () =>
                     chooseBook(
                         'Move to notebook',
                         async (parent_id) => {
+                            if (r.type === 1) {
+                                await flush();
+                                return moveNotes([lib.get(r.id)],parent_id);
+                            }
                             await move([lib.get(r.id)], parent_id);
                             refresh();
                         },
-                        r,
+                        r, r.type === 1,
                     ),
             ],
         writable &&
@@ -3486,7 +3534,7 @@ function searchFilters() {
     );
 }
 function batch() {
-    const all = results().filter((r) => r.type === 1 && lib.writable(r) && !shared(r));
+    const all = results().filter((r) => r.type === 1 && lib.writable(r));
     const selected = new Set();
     const selection = card();
     function draw() {
@@ -3499,7 +3547,8 @@ function batch() {
             }),
         );
     }
-    function rows() {
+    function rows(forMove = false) {
+        if (!forMove && [...selected].some(shared)) throw Error('Select only private notes for this action.');
         if (!selected.size) throw Error('Select notes first.');
         if ([...selected].some((r) => r !== lib.get(r.id) || !lib.writable(r)))
             throw Error('The selection changed. Select notes again.');
@@ -3514,10 +3563,7 @@ function batch() {
                 draw();
             }),
             button('Move to notebook', () =>
-                chooseBook('Move to notebook', async (parent_id) => {
-                    await move(rows(), parent_id);
-                    refresh();
-                }),
+                chooseBook('Move to notebook', parent_id => moveNotes(rows(true),parent_id), undefined, true),
             ),
             button('Add tag', () =>
                 ask('Add tag', 'Tag', async (t) => {

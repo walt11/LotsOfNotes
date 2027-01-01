@@ -478,7 +478,7 @@ extension LibraryStore {
     try installBlob(source, for: item)
     objectWillChange.send()
   }
-  @discardableResult func duplicate(
+  func bodyForDestination(
     _ source: JoplinSyncItem, to destination: JoplinSyncItem, in state: inout LibraryState
   ) throws -> String {
     var replacements = [String:String]()
@@ -495,8 +495,13 @@ extension LibraryStore {
         replacements[id] = resource.id
       }
     }
+    return try NoteReferences.remap(source,using:replacements)
+  }
+  @discardableResult func duplicate(
+    _ source: JoplinSyncItem, to destination: JoplinSyncItem, in state: inout LibraryState
+  ) throws -> String {
     let copy = Self.newRow(
-      1, title: source.title, body: try NoteReferences.remap(source,using:replacements),
+      1, title: source.title, body: try bodyForDestination(source,to:destination,in:&state),
       fields: [
         "parent_id": destination.id,
         "markup_language": source.fields["markup_language"] ?? "1",
